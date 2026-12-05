@@ -53,6 +53,7 @@ from .scan import (
     PROJECT_ROOTS,
     Item,
     ScanProgress,
+    is_project_output,
     project_last_touched,
     scan_dirs,
     walk_projects,
@@ -394,6 +395,12 @@ def _flag_project_folders(items) -> None:
             it.tier = "review"
             it.why = (f"⚠ {it.tracked} file(s) here are tracked by git: "
                       f"this is source, not build output")
+            continue
+        if name in REBUILDABLE and not is_project_output(it.path):
+            # Only the name matches: no package.json, Cargo.toml, pyvenv.cfg, …
+            it.label = f"Folder named {name}"
+            it.why = "no project files beside it, so it may not be build output"
+            it.source = "name-only"   # never pre-ticked (see _default_checked)
             continue
         it.touched = project_last_touched(it.path)
         if it.touched and name in REBUILDABLE:
@@ -1052,10 +1059,13 @@ def _select_tui(actionable):
                                   checked=_default_checked(it)))
 
     selected = questionary.checkbox(
-        "Tick what to clean (the ticked items are the ones that cost you nothing to rebuild):",
+        # Short, so it fits on one line: a prompt that wraps is redrawn as a
+        # new copy on every key press in terminals that can't report the
+        # cursor position (the "CPR" warning).
+        "Tick what to clean:",
         choices=choices,
         pointer="❯",
-        instruction="(↑↓ move · space = tick · a = all · i = invert · enter = confirm)",
+        instruction="(space tick · a all · i invert · enter done)",
         style=style,
     ).ask()
     return selected or []
@@ -1210,16 +1220,23 @@ def cmd_dedupe(args) -> int:
 
     free_before = _free_bytes()
     lines = []
-    # Each pair is read in full (both files) to prove they're identical first.
-    with _bytes_progress(con, sum(2 * f.size for _, f in todo), "Verifying and cloning") as advance:
+    # Every copy is read in full to prove it's identical first. A keeper shared
+    # by several copies is read once, not once per copy.
+    keepers = {keep.path: keep.size for keep, _ in todo}
+    to_read = sum(f.size for _, f in todo) + sum(keepers.values())
+    digests: dict[str, str] = {}
+    with _bytes_progress(con, to_read, "Verifying and cloning") as advance:
         for keep, f in todo:
             ok, reason = is_safe_to_trash(f.path)   # same safety floor as `clean`
             if not ok:
                 lines.append(f"  skipped (protected): {_short_path(f.path)} — {reason}")
-                advance(2 * f.size)
+                advance(f.size)
                 continue
             try:
-                if models.replace_with_clone(keep.path, f.path, on_bytes=advance):
+                if keep.path not in digests:
+                    digests[keep.path] = models.sha256_file(keep.path, on_bytes=advance)
+                if models.replace_with_clone(keep.path, f.path, on_bytes=advance,
+                                             keep_digest=digests[keep.path]):
                     models.record_clone(records, keep.path, f.path)
                     lines.append(f"  cloned: {f.title} ({models.STORE_NAMES[f.store]})")
                 else:

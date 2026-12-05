@@ -413,7 +413,7 @@ def test_ai_keep_is_respected_and_bad_entries_are_ignored():
 def test_ai_payload_uses_ids_and_hides_your_username():
     from disksage import classify
     payload = json.loads(classify.ai_payload(_unknown(os.path.join(HOME, "Library/Caches/foo"))))
-    assert payload == [{"id": 0, "path": "~/Library/Caches/foo", "size": "50.0 MB"}]
+    assert payload == [{"id": 0, "path": "~/Library/Caches/foo", "size": "52.4 MB"}]
     assert classify.tilde("/Users/xy/file", home="/Users/x") == "/Users/xy/file"
 
 
@@ -557,7 +557,7 @@ def test_a_cloud_key_in_the_shell_is_used_only_for_the_provider_you_chose(user_c
 
 def test_after_no_ai_a_scan_sends_nothing_and_does_not_ask_again(user_config, monkeypatch,
                                                                 capsys):
-    _make(os.path.join(HOME, "Library/Application Support/StealthStartup/blob.bin"),
+    _make(os.path.join(HOME, ".cache/StealthStartup/blob.bin"),
           os.urandom(3 * MB))
     user_config.parent.mkdir(parents=True)
     user_config.write_text("DISKSAGE_AI=off\n")           # what "No AI" in setup saves
@@ -572,7 +572,7 @@ def test_after_no_ai_a_scan_sends_nothing_and_does_not_ask_again(user_config, mo
 
 
 def test_asking_for_a_provider_turns_the_ai_on_for_that_run(user_config, monkeypatch, local_ai):
-    _make(os.path.join(HOME, "Library/Application Support/AskedForAI/blob.bin"),
+    _make(os.path.join(HOME, ".cache/AskedForAI/blob.bin"),
           os.urandom(3 * MB))
     local_ai("/ok/v1")
     monkeypatch.setenv("DISKSAGE_AI", "off")
@@ -710,7 +710,7 @@ def test_project_last_touched_uses_the_newest_marker():
 
 
 def test_scan_shows_results_and_suggests_setup_instead_of_asking(monkeypatch, capsys):
-    _make(os.path.join(HOME, "Library/Application Support/MysteryApp/blob.bin"),
+    _make(os.path.join(HOME, ".cache/MysteryApp/blob.bin"),
           os.urandom(3 * MB))
     monkeypatch.setattr(cli.llm, "resolve", lambda: None)
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("scan must not ask anything"))
@@ -1191,3 +1191,133 @@ def test_notes_shrink_before_paths_do():
     assert cli._path_and_note(it, 54) == ("~/Projects/old-react-app/node_modules", "9 months ago")
     assert cli._path_and_note(it, 37) == ("~/Projects/old-react-app/node_modules", "")
     assert cli._path_and_note(it, 30) == ("…/old-react-app/node_modules", "")
+
+
+# ---- 0.2.1: personal data, name-only folders, the AI request, coverage ----
+
+def test_macos_personal_data_is_protected():
+    for rel in ("Library/Application Support/AddressBook/AddressBook-v22.abcddb",
+                "Library/Application Support/CallHistoryDB/CallHistory.storedata",
+                "Library/Application Support/Knowledge/knowledgeC.db",
+                "Library/Safari/Bookmarks.plist",
+                "Library/Calendars/Calendar.sqlitedb"):
+        path = os.path.join(HOME, rel)
+        _make(path, b"x")
+        assert safety.is_safe_to_trash(path)[0] is False, rel
+        assert safety.is_safe_to_trash(os.path.dirname(path))[0] is False, rel
+
+
+def test_an_apps_whole_folder_is_kept_but_its_caches_are_offered():
+    from disksage.classify import annotate_known
+    app = os.path.join(HOME, "Library/Application Support/SomeGame")
+    _make(os.path.join(app, "saves", "world1.dat"), os.urandom(2 * MB))
+    _make(os.path.join(app, "GPUCache", "data_0"), os.urandom(2 * MB))
+    items = {i.path: i for i in scan_dirs(min_size=MB)}
+    unknown = annotate_known(list(items.values()))
+    assert items[app].tier == "keep" and items[app].source == "appdata"
+    assert items[app] not in unknown                      # not even sent to the AI
+    assert items[os.path.join(app, "GPUCache")].tier == "safe"
+
+
+def test_folders_that_only_share_a_build_name_are_never_pre_ticked():
+    import time
+    old = time.time() - 400 * 86400
+    paths = {}
+    for parent, name in (("Documents/Sales", "target"), ("Desktop/House", "build"),
+                         ("Documents/Notes", "venv"), ("Documents/Site", "node_modules")):
+        folder = os.path.join(HOME, parent, name)
+        _make(os.path.join(folder, "data.bin"), os.urandom(2 * MB))
+        os.utime(os.path.dirname(folder), (old, old))
+        paths[name] = folder
+    items = {}
+    for root in ("Documents", "Desktop"):
+        items.update(_classified(os.path.join(HOME, root)))
+    for name, path in paths.items():
+        assert cli._default_checked(items[path]) is False, name
+        assert items[path].label == f"Folder named {name}"
+
+
+def test_a_real_virtualenv_in_a_stale_project_is_pre_ticked():
+    import time
+    venv = _project("old-api", time.time() - 120 * 86400, folder=".venv",
+                    marker="requirements.txt")
+    _make(os.path.join(venv, "pyvenv.cfg"), b"home = /usr/bin\n")
+    item = _classified(os.path.join(HOME, "Projects", "old-api"))[venv]
+    assert item.label == "Python virtualenv"
+    assert cli._default_checked(item) is True
+
+
+def test_a_project_edited_today_is_not_stale_even_with_old_project_files():
+    import time
+    nm = _project("busy-app", time.time() - 400 * 86400)
+    _make(os.path.join(os.path.dirname(nm), "app.js"), b"// edited today")
+    item = _classified(os.path.join(HOME, "Projects", "busy-app"))[nm]
+    assert cli._default_checked(item) is False
+
+
+def test_the_npm_cache_is_found_and_safe():
+    from disksage.classify import annotate_known
+    cache = os.path.join(HOME, ".npm", "_cacache")
+    _make(os.path.join(cache, "content-v2", "blob"), os.urandom(2 * MB))
+    items = {i.path: i for i in scan_dirs(min_size=MB)}
+    annotate_known(list(items.values()))
+    assert items[cache].tier == "safe" and items[cache].label == "npm cache"
+
+
+def test_a_folder_named_pkgs_is_not_mistaken_for_condas_cache():
+    assert knowledge.look_up(os.path.join(HOME, "Projects/monorepo/pkgs")) is None
+    hit = knowledge.look_up(os.path.join(HOME, "miniconda3/pkgs"))
+    assert hit and hit.tier == "safe"
+
+
+def test_sizes_are_decimal_like_finder():
+    from disksage.classify import human
+    assert human(1_000_000_000) == "1.0 GB"
+    assert human(999) == "999 B"
+
+
+def test_the_model_from_the_config_file_is_used(user_config, monkeypatch):
+    user_config.parent.mkdir(parents=True)
+    user_config.write_text("DISKSAGE_PROVIDER=groq\nGROQ_API_KEY=k\n"
+                           "DISKSAGE_GROQ_MODEL=llama-3.3-70b-versatile\n")
+    monkeypatch.delenv("DISKSAGE_GROQ_MODEL", raising=False)
+    config.load()
+    assert llm.resolve()["model"] == "llama-3.3-70b-versatile"
+
+
+def test_requests_carry_a_user_agent_and_a_firewall_block_is_not_a_bad_key(monkeypatch):
+    import io
+    import urllib.error
+    seen = {}
+
+    def refuse(req, timeout=None, context=None):
+        seen["ua"] = req.get_header("User-agent")
+        raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {},
+                                     io.BytesIO(b"error code: 1010"))
+
+    monkeypatch.setenv("DISKSAGE_PROVIDER", "groq")
+    monkeypatch.setenv("GROQ_API_KEY", "k")
+    monkeypatch.delenv("DISKSAGE_AI", raising=False)
+    monkeypatch.setattr(llm.urllib.request, "urlopen", refuse)
+    res = llm.chat_json("system", "user")
+    assert seen["ua"].startswith("disksage/")
+    assert "firewall" in res.error and "key was rejected" not in res.error
+
+
+def test_the_ai_is_asked_in_batches(monkeypatch):
+    from disksage import classify
+    sizes = []
+
+    def reply(system, user):
+        batch = json.loads(user)
+        sizes.append(len(batch))
+        return llm.LLMResult(content=json.dumps(
+            {"items": [{"id": b["id"], "tier": "keep", "label": "x", "why": "y"}
+                       for b in batch]}))
+
+    monkeypatch.setattr(classify.llm, "chat_json", reply)
+    items = _unknown(*[f"/x/folder{i}" for i in range(95)])
+    outcome = classify.annotate_with_ai(items, batch=40)
+    assert sizes == [40, 40, 15]
+    assert outcome.ok and outcome.labeled == 95
+    assert all(i.tier == "keep" for i in items)

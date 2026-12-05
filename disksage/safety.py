@@ -46,6 +46,18 @@ PROTECTED_GLOBS = [
     os.path.join(HOME, "Library/CloudStorage*"),             # Dropbox, OneDrive, Google Drive
     # iPhone/iPad backups: real data. Manage them in Finder instead.
     os.path.join(HOME, "Library/Application Support/MobileSync*"),
+    # macOS's own personal data outside the app containers above: contacts,
+    # call history, Safari, calendars, accounts, privacy settings.
+    *(os.path.join(HOME, "Library/Application Support", name) + "*" for name in (
+        "AddressBook", "CallHistoryDB", "CallHistoryTransactions", "Knowledge",
+        "CloudDocs", "FileProvider", "iCloud", "com.apple.TCC",
+        "com.apple.sharedfilelist", "Dock", "SyncServices",
+    )),
+    *(os.path.join(HOME, "Library", name) + "*" for name in (
+        "Safari", "Calendars", "Accounts", "Cookies", "IdentityServices",
+        "Suggestions", "Reminders", "Passes", "PersonalizationPortrait",
+        "HomeKit", "Sharing", "Autosave Information",
+    )),
     # Credentials and tool config.
     os.path.join(HOME, ".ssh*"),
     os.path.join(HOME, ".gnupg*"),

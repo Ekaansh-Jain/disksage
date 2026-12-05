@@ -28,18 +28,28 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 
+from . import __version__
+
+# The model is read from model_env when a request is made, not when this module
+# loads: the user config (where `disksage setup` saves it) is loaded later.
 PROVIDERS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "api_key_env": "GROQ_API_KEY",
-        "model": os.environ.get("DISKSAGE_GROQ_MODEL", "openai/gpt-oss-20b"),
+        "model_env": "DISKSAGE_GROQ_MODEL",
+        "default_model": "openai/gpt-oss-20b",
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "api_key_env": "GEMINI_API_KEY",
-        "model": os.environ.get("DISKSAGE_GEMINI_MODEL", "gemini-flash-latest"),
+        "model_env": "DISKSAGE_GEMINI_MODEL",
+        "default_model": "gemini-flash-latest",
     },
 }
+
+# Groq sits behind Cloudflare, which refuses Python's default User-Agent
+# ("Python-urllib/3.x") with HTTP 403 "error code: 1010", whatever the key.
+USER_AGENT = f"disksage/{__version__} (+https://github.com/Ekaansh-Jain/disksage)"
 
 # Common local OpenAI-compatible servers, by default port.
 LOCAL_ENDPOINTS = [
@@ -56,7 +66,8 @@ def list_models(base_url: str, timeout: float = 1.5) -> list[str]:
     """Return the model ids a local/remote OpenAI server advertises (or [])."""
     try:
         url = base_url.rstrip("/") + "/models"
-        req = urllib.request.Request(url, headers={"Authorization": "Bearer local"})
+        req = urllib.request.Request(url, headers={"Authorization": "Bearer local",
+                                                   "User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.load(r)
         return [m.get("id") for m in data.get("data", []) if m.get("id")]
@@ -130,7 +141,8 @@ def resolve() -> dict | None:
     key = os.environ.get(p["api_key_env"], "")
     if not key:
         return None
-    return {"name": chosen, "base_url": p["base_url"], "api_key": key, "model": p["model"]}
+    model = os.environ.get(p["model_env"], "").strip() or p["default_model"]
+    return {"name": chosen, "base_url": p["base_url"], "api_key": key, "model": model}
 
 
 def describe() -> str:
@@ -156,7 +168,12 @@ def _ssl_context() -> ssl.SSLContext:
     return ssl.create_default_context(cafile=certifi.where())
 
 
-def _http_error(code: int) -> str:
+def _http_error(code: int, body: bytes = b"") -> str:
+    # A firewall in front of the API (Cloudflare's "error code: 1010") answers
+    # 403 without looking at the key: saying "key rejected" sends people to
+    # re-paste a key that was fine.
+    if code == 403 and b"error code" in body[:200].lower():
+        return "the provider's firewall refused the request (your key wasn't checked)"
     return {
         401: "the API key was rejected — check it with `disksage setup`",
         403: "the API key was rejected — check it with `disksage setup`",
@@ -187,7 +204,7 @@ def chat_json(system: str, user: str, timeout: float = 30.0) -> LLMResult:
     for _ in range(2):
         req = urllib.request.Request(
             url, data=json.dumps(body).encode(), method="POST",
-            headers={"Content-Type": "application/json",
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT,
                      "Authorization": f"Bearer {cfg['api_key']}"})
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=context) as resp:
@@ -198,7 +215,11 @@ def chat_json(system: str, user: str, timeout: float = 30.0) -> LLMResult:
             if exc.code in (400, 422) and "response_format" in body:
                 del body["response_format"]
                 continue
-            return LLMResult(error=_http_error(exc.code))
+            try:
+                body_text = exc.read(512)
+            except Exception:
+                body_text = b""
+            return LLMResult(error=_http_error(exc.code, body_text))
         except (TimeoutError, socket.timeout):
             return LLMResult(error="the AI request timed out")
         except (urllib.error.URLError, OSError):

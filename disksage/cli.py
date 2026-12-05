@@ -43,6 +43,7 @@ from .classify import annotate_known, annotate_with_ai, build_file_items, human
 from .safety import (
     empty_trash,
     git_risk,
+    in_synced_folder,
     is_safe_to_trash,
     remove_regenerable,
     tracked_file_count,
@@ -427,6 +428,59 @@ def _deletes_directly(it) -> bool:
     that could be yours (REVIEW, duplicates, AI-labelled items) goes to the
     Trash instead."""
     return it.tier == "safe" and it.source == "knowledge" and not getattr(it, "tracked", 0)
+
+
+def _rebuildable_project_folder(it) -> bool:
+    """A node_modules, venv, build, … folder that the built-in list recognised
+    and that belongs to a real project (not one that only shares the name), with
+    nothing in it that git tracks."""
+    return (it.kind == "dir" and it.tier == "review" and it.source == "knowledge"
+            and os.path.basename(it.path) in REBUILDABLE and not getattr(it, "tracked", 0))
+
+
+def _deletes_in_synced_folder(it) -> bool:
+    """Rebuildable project folders inside iCloud Drive (or Dropbox, …) are
+    deleted directly instead of going to the Trash. Moving tens of thousands of
+    files out of a synced folder waits on the sync service, sometimes for good,
+    and the Trash wouldn't give back anything the project can't rebuild."""
+    return _rebuildable_project_folder(it) and in_synced_folder(it.path)
+
+
+# How long one item may take before `clean` says what it's waiting for.
+SLOW_ITEM_SECONDS = 30
+
+
+def _run_watched(fn, path: str, con, label: str, warn_after: float | None = None):
+    """Run fn(path) in a background thread so a call stuck inside macOS can't
+    freeze the whole clean: after `warn_after` seconds, say what it's waiting
+    for, and Ctrl+C still works (the stuck call is abandoned, not half-done: a
+    move to the Trash happens completely or not at all)."""
+    warn_after = SLOW_ITEM_SECONDS if warn_after is None else warn_after
+    box: dict = {}
+
+    def work():
+        try:
+            fn(path)
+        except BaseException as exc:   # handed back to the caller below
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, daemon=True)
+    started = time.monotonic()
+    warned = False
+    with _status(con, label):
+        worker.start()
+        while worker.is_alive():
+            worker.join(0.25)
+            if not warned and worker.is_alive() and time.monotonic() - started > warn_after:
+                warned = True
+                where = ("it's in iCloud Drive, and macOS is waiting on iCloud"
+                         if in_synced_folder(path) else "macOS hasn't finished moving it")
+                _say(con, f"  [yellow]Still working on {_short_path(path)}: {where}. "
+                          f"Press Ctrl+C to stop; nothing is half-moved.[/yellow]",
+                     f"  Still working on {_short_path(path)}: {where}. "
+                     f"Press Ctrl+C to stop; nothing is half-moved.")
+    if "error" in box:
+        raise box["error"]
 
 
 # ---- scanning ----
@@ -915,13 +969,16 @@ def _clean(result: ScanResult, args, con) -> int:
 
     # ---- final review + one explicit confirmation before anything moves ----
     deletes = [i for i in queue if _deletes_directly(i)]
+    synced = [i for i in queue if i not in deletes and _deletes_in_synced_folder(i)]
     commands = [i for i in queue if i.kind == "command"]
-    trashes = [i for i in queue if i not in deletes and i not in commands]
+    trashes = [i for i in queue if i not in deletes and i not in synced and i not in commands]
     print(f"\n{'─' * 60}")
     print(f"About to clean {len(queue)} item(s), {human(sum(i.size for i in queue))}:")
     risky = 0
     for heading, group in (
             ("Delete (caches that rebuild themselves):", deletes),
+            ("Delete (project folders in iCloud Drive that rebuild with npm install, "
+             "a fresh venv or the next build; the Trash can stall on these):", synced),
             ("Move to the Trash (you can get these back):", trashes),
             ("Run Docker's own cleanup:", commands)):
         if not group:
@@ -937,9 +994,15 @@ def _clean(result: ScanResult, args, con) -> int:
             if risk:
                 line += f"\n        ⚠️  {risk}"
                 risky += 1
+            if group is trashes and it.kind != "command" and in_synced_folder(it.path):
+                line += ("\n        ☁  in iCloud Drive: removed from all your devices, "
+                         "and moving it may take minutes")
             print(line)
     if risky:
         print(f"\n  ⚠️  {risky} item(s) above carry a git warning — review them.")
+    if synced or any(in_synced_folder(i.path) for i in trashes if i.kind != "command"):
+        print("\n  ☁  Some items are in iCloud Drive. iCloud may take a while to sync the "
+              "change, and to give the space back.")
 
     if getattr(args, "dry_run", False):
         print("\nDry run: nothing was deleted or moved.")
@@ -966,13 +1029,11 @@ def _clean(result: ScanResult, args, con) -> int:
                 print(f"  skipped (protected): {_short_path(it.path)} — {reason}")
                 continue
             try:
-                if _deletes_directly(it):
-                    with _status(con, f"Deleting {step}…"):
-                        remove_regenerable(it.path)
+                if it in deletes or it in synced:
+                    _run_watched(remove_regenerable, it.path, con, f"Deleting {step}…")
                     print(f"  deleted: {_short_path(it.path)}")
                 else:
-                    with _status(con, f"Moving to the Trash {step}…"):
-                        trash(it.path)
+                    _run_watched(trash, it.path, con, f"Moving to the Trash {step}…")
                     trashed += it.size
                     print(f"  trashed: {_short_path(it.path)}")
                 done += 1
@@ -1090,7 +1151,9 @@ def _select_prompts(actionable):
             queue.extend(dups)
     for it in rest:
         tag = it.tier.upper() + (" 🤖" if it.source == "ai" else "")
-        verb = "Run this?" if it.kind == "command" else "Trash this?"
+        verb = ("Run this?" if it.kind == "command"
+                else "Delete this? (in iCloud Drive; it rebuilds)" if _deletes_in_synced_folder(it)
+                else "Trash this?")
         if _ask(f"{tag}  {human(it.size):>9}  {it.label}\n  {_display_path(it)}\n"
                 f"  {verb} [y/N] ") == "y":
             queue.append(it)

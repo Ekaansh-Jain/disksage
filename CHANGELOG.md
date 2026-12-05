@@ -2,6 +2,17 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.2] - 2026-12-06
+
+### Fixed
+
+- `clean` no longer hangs on project folders in iCloud Drive. With "Desktop & Documents Folders" turned on, moving a big `node_modules` or venv out of `~/Desktop` to the Trash waits on iCloud, and on one Mac it waited forever. Rebuildable project folders (a real project's `node_modules`, venv, `build`, …, with nothing git tracks) inside iCloud Drive or another synced folder are now deleted directly, under their own heading in the final review.
+
+### Added
+
+- Anything else in an iCloud Drive folder is marked in the final review: removing it removes it from all your devices, and it may take minutes.
+- If one item takes more than 30 seconds, `clean` says what it's waiting for, and Ctrl+C still stops it. Nothing is ever half-moved.
+
 ## [0.2.1] - 2026-12-06
 
 ### Fixed

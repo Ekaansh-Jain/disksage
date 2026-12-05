@@ -112,6 +112,59 @@ def is_safe_to_trash(path: str) -> tuple[bool, str]:
     return True, ""
 
 
+# ---- iCloud Drive ----
+# With "Desktop & Documents Folders" on, ~/Desktop and ~/Documents are iCloud
+# Drive folders that live at their usual paths. macOS marks such a folder (and
+# any other File Provider folder: Dropbox, OneDrive, …) with this attribute.
+# Removing something inside one removes it from every device, and moving a big
+# folder to the Trash can wait minutes, or forever, on the sync service.
+_FILE_PROVIDER_XATTR = b"com.apple.file-provider-domain-id"
+_XATTR_NOFOLLOW = 0x0001
+_libc = None
+_synced_dirs: dict[str, bool] = {}
+
+
+def _has_file_provider_xattr(folder: str) -> bool:
+    """True if `folder` carries the File Provider attribute (macOS only)."""
+    global _libc
+    if sys.platform != "darwin":
+        return False
+    try:
+        if _libc is None:
+            import ctypes
+            import ctypes.util
+            _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            _libc.getxattr.restype = ctypes.c_ssize_t
+            _libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p,
+                                       ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
+        return _libc.getxattr(os.fsencode(folder), _FILE_PROVIDER_XATTR, None, 0, 0,
+                              _XATTR_NOFOLLOW) >= 0
+    except (OSError, AttributeError):
+        return False
+
+
+def in_synced_folder(path: str) -> bool:
+    """True if `path` is inside a folder that iCloud Drive (or another File
+    Provider app) syncs. Checks the path's folders up to, not including, home."""
+    real = os.path.realpath(path).rstrip(os.sep)
+    folder = os.path.dirname(real) if not os.path.isdir(real) else real
+    seen = []
+    while folder.startswith(HOME + os.sep):
+        if folder in _synced_dirs:
+            found = _synced_dirs[folder]
+            break
+        seen.append(folder)
+        if _has_file_provider_xattr(folder):
+            found = True
+            break
+        folder = os.path.dirname(folder)
+    else:
+        found = False
+    for f in seen:
+        _synced_dirs[f] = found
+    return found
+
+
 def git_risk(path: str) -> str | None:
     """If path is (or contains) a git repo with work not on a remote, describe
     the risk. Returns None when there's nothing to lose."""

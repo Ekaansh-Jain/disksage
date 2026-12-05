@@ -1321,3 +1321,78 @@ def test_the_ai_is_asked_in_batches(monkeypatch):
     assert sizes == [40, 40, 15]
     assert outcome.ok and outcome.labeled == 95
     assert all(i.tier == "keep" for i in items)
+
+
+# ---- 0.2.2: iCloud Drive folders and items that take too long ----
+
+def test_synced_folders_are_found_by_the_file_provider_attribute(monkeypatch):
+    desktop = os.path.join(safety.HOME, "Desktop")
+    monkeypatch.setattr(safety, "_synced_dirs", {})
+    monkeypatch.setattr(safety, "_has_file_provider_xattr", lambda folder: folder == desktop)
+    _make(os.path.join(HOME, "Desktop", "proj", "venv", "pyvenv.cfg"), b"")
+    _make(os.path.join(HOME, "Downloads", "proj", "venv", "pyvenv.cfg"), b"")
+    assert safety.in_synced_folder(os.path.join(HOME, "Desktop", "proj", "venv"))
+    assert safety.in_synced_folder(os.path.join(HOME, "Desktop", "proj", "venv", "pyvenv.cfg"))
+    assert not safety.in_synced_folder(os.path.join(HOME, "Downloads", "proj", "venv"))
+
+
+def _synced_projects(monkeypatch):
+    """~/Projects behaves like an iCloud Drive folder for this test."""
+    projects = os.path.realpath(os.path.join(HOME, "Projects"))
+    monkeypatch.setattr(cli, "in_synced_folder",
+                        lambda p: os.path.realpath(p).startswith(projects + os.sep))
+
+
+def test_project_folders_in_icloud_are_deleted_directly_not_trashed(monkeypatch, capsys):
+    import time
+    nm = _project("synced-app", time.time() - 120 * 86400)
+    _synced_projects(monkeypatch)
+    trashed = []
+    monkeypatch.setattr(cli, "trash", trashed.append)
+    monkeypatch.setattr("builtins.input", _answer)
+    root = os.path.join(HOME, "Projects", "synced-app")
+    assert cli.main(["clean", "--no-ai", "--no-files", "--min-size", "1", "--root", root]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert not os.path.exists(nm) and trashed == []
+    assert "project folders in iCloud Drive" in out
+    assert "iCloud may take a while" in out
+
+
+def test_other_items_in_icloud_still_go_to_the_trash_with_a_warning(monkeypatch, capsys):
+    folder = os.path.join(HOME, "Projects", "loose", "node_modules")   # no package.json
+    _make(os.path.join(folder, "big.bin"), os.urandom(2 * MB))
+    _synced_projects(monkeypatch)
+    trashed = []
+    monkeypatch.setattr(cli, "trash", trashed.append)
+    monkeypatch.setattr("builtins.input", _answer)
+    root = os.path.join(HOME, "Projects", "loose")
+    assert cli.main(["clean", "--no-ai", "--no-files", "--min-size", "1", "--root", root]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert trashed == [folder]
+    assert "in iCloud Drive: removed from all your devices" in out
+
+
+def test_a_slow_item_says_what_it_is_waiting_for(monkeypatch, capsys):
+    import argparse
+    import time
+    _clutter()
+    trashed = []
+
+    def slow_trash(path):
+        time.sleep(0.8)
+        trashed.append(path)
+
+    monkeypatch.setattr(cli, "SLOW_ITEM_SECONDS", 0.2)
+    monkeypatch.setattr(cli, "trash", slow_trash)
+    monkeypatch.setattr("builtins.input",
+                        lambda prompt="": "yes" if "Type 'yes'" in prompt else "y")
+    folder = os.path.join(HOME, "Projects", "shop", "node_modules")
+    from disksage.scan import Item
+    item = Item(path=folder, size=3 * MB, tier="review", label="x", source="unknown")
+    result = cli.ScanResult(items=[item])
+    monkeypatch.setattr(cli, "_select_prompts", lambda actionable: [item])
+    monkeypatch.setattr(cli, "_tui_available", lambda: False)
+    assert cli._clean(result, argparse.Namespace(dry_run=False), None) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Still working on" in out and "Press Ctrl+C to stop" in out
+    assert trashed == [folder]

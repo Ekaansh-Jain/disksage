@@ -2,6 +2,13 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- `disksage downloads` tidies the loose files in `~/Downloads`. It groups them into exact copies (`report (1).pdf` with the same contents as `report.pdf`; the original stays), installers for apps already in `/Applications`, downloads that never finished, and everything else, least recently used first. Each file shows where it was downloaded from and when you last opened it, both read from what macOS records. Only the first three groups start ticked, everything goes to the Trash, and folders in Downloads are never offered: they may be projects or apps you unzipped. `--dry-run` and `--json` work as elsewhere.
+- `scan` mentions `disksage downloads` when `~/Downloads` has 20 or more loose files.
+
 ## [0.2.2] - 2026-12-06
 
 ### Fixed

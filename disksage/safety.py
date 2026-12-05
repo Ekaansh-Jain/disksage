@@ -24,6 +24,7 @@ import subprocess
 import sys
 from fnmatch import fnmatch
 
+from . import xattrs
 from .scan import is_package
 
 # Resolved, because every check below compares resolved paths (and so do the
@@ -119,28 +120,12 @@ def is_safe_to_trash(path: str) -> tuple[bool, str]:
 # Removing something inside one removes it from every device, and moving a big
 # folder to the Trash can wait minutes, or forever, on the sync service.
 _FILE_PROVIDER_XATTR = b"com.apple.file-provider-domain-id"
-_XATTR_NOFOLLOW = 0x0001
-_libc = None
 _synced_dirs: dict[str, bool] = {}
 
 
 def _has_file_provider_xattr(folder: str) -> bool:
     """True if `folder` carries the File Provider attribute (macOS only)."""
-    global _libc
-    if sys.platform != "darwin":
-        return False
-    try:
-        if _libc is None:
-            import ctypes
-            import ctypes.util
-            _libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
-            _libc.getxattr.restype = ctypes.c_ssize_t
-            _libc.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p,
-                                       ctypes.c_size_t, ctypes.c_uint32, ctypes.c_int]
-        return _libc.getxattr(os.fsencode(folder), _FILE_PROVIDER_XATTR, None, 0, 0,
-                              _XATTR_NOFOLLOW) >= 0
-    except (OSError, AttributeError):
-        return False
+    return xattrs.has(folder, _FILE_PROVIDER_XATTR)
 
 
 def in_synced_folder(path: str) -> bool:

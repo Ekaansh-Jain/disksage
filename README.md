@@ -47,6 +47,7 @@ disksage scan       # the same report without cleaning (--details lists every it
 disksage clean      # straight to the checklist; reuses a scan from the last 10 minutes
 disksage models     # every local model, and which ones are stored by more than one app
 disksage dedupe     # store duplicate models once, as APFS clones; every app keeps its file
+disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
 ```
 
 Add `--dry-run` to see what `clean` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
@@ -58,6 +59,20 @@ Add `--dry-run` to see what `clean` or `dedupe` would do without changing anythi
 - **It explains what it finds.** A built-in list covers known caches. Anything else can go to an optional AI (a cloud provider, or a local model through Ollama or LM Studio) that sees only paths and sizes. The AI can explain an item but can never mark it safe to delete.
 - **A safety floor the AI can't override.** Only your home folder. Never keychains, app containers, Mail, Messages, Photos and other libraries, iCloud Drive, cloud-sync folders, iPhone backups, credentials, or anything inside a macOS package. Folders with git-tracked files or unpushed commits are flagged and never pre-ticked. Project folders inside iCloud Drive are deleted directly, because moving them to the Trash can stall on iCloud, and anything else there is marked: removing it removes it from all your devices.
 - **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune` and `xcrun simctl delete unavailable` that free space while keeping what you still use.
+
+## Downloads
+
+`disksage downloads` lists the loose files in `~/Downloads`, with where each came from and when you last opened it, both from what macOS records:
+
+```text
+346 loose files in ~/Downloads, 833.0 MB
+    44.0 MB    31  Exact copies
+   178.1 MB     3  Installers
+   610.8 MB   312  Everything else
+  31 folder(s) left alone: they may be projects or apps you unzipped.
+```
+
+Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished start ticked. Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
 
 ## How it decides
 

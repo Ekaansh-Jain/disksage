@@ -1396,3 +1396,140 @@ def test_a_slow_item_says_what_it_is_waiting_for(monkeypatch, capsys):
     out = " ".join(capsys.readouterr().out.split())
     assert "Still working on" in out and "Press Ctrl+C to stop" in out
     assert trashed == [folder]
+
+
+# ---- 0.3.0: ~/Downloads ----
+
+def _downloads_dir(name="dl"):
+    root = os.path.join(HOME, name)
+    os.makedirs(root, exist_ok=True)
+    return root
+
+
+def _fake_xattrs(monkeypatch, opened=None, sites=None):
+    """Stand-ins for the two attributes macOS keeps on downloads."""
+    import plistlib
+    import struct
+
+    from disksage import downloads
+    opened, sites = opened or {}, sites or {}
+
+    def read(path, name, limit=0):
+        base = os.path.basename(path)
+        if name == b"com.apple.lastuseddate#PS" and base in opened:
+            return struct.pack("<qq", int(opened[base]), 0)
+        if name == b"com.apple.metadata:kMDItemWhereFroms" and base in sites:
+            return plistlib.dumps(sites[base], fmt=plistlib.FMT_BINARY)
+        return None
+    monkeypatch.setattr(downloads.xattrs, "read", read)
+
+
+def test_downloads_reads_when_a_file_was_opened_and_where_it_came_from(monkeypatch):
+    from disksage import downloads
+    root = _downloads_dir("dl-meta")
+    _make(os.path.join(root, "notes.pdf"), b"pdf")
+    _fake_xattrs(monkeypatch, opened={"notes.pdf": 1_700_000_000},
+                 sites={"notes.pdf": ["https://www.example.edu/files/notes.pdf",
+                                      "https://www.example.edu/course"]})
+    files, _ = downloads.collect(root)
+    assert files[0].opened == 1_700_000_000
+    assert files[0].origin == "example.edu"
+    assert downloads.short_site("itchio-mirror.abc123def456.r2.cloudflarestorage.com") \
+        == "cloudflarestorage.com"
+    assert downloads.short_site("vtop.vit.ac.in") == "vtop.vit.ac.in"
+
+
+def test_downloads_groups_copies_installers_and_unfinished_and_leaves_folders(monkeypatch):
+    import time
+
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    root = _downloads_dir("dl-groups")
+    body = os.urandom(4096)
+    _make(os.path.join(root, "slides.pptx"), body)
+    _make(os.path.join(root, "slides (1).pptx"), body)            # the same file again
+    _make(os.path.join(root, "report (1).pdf"), os.urandom(4096))  # a different file
+    _make(os.path.join(root, "report.pdf"), os.urandom(4096))
+    _make(os.path.join(root, "Docker.dmg"), b"dmg")
+    _make(os.path.join(root, "Mystery-2.1.dmg"), b"other dmg")
+    _make(os.path.join(root, "movie.mp4.crdownload"), b"half")
+    _make(os.path.join(root, "my-project", "package.json"), b"{}")  # a folder: left alone
+    _make(os.path.join(root, ".DS_Store"), b"x")
+    files, folders = downloads.collect(root)
+    old = time.time() - 3 * 86400
+    for f in files:
+        if f.name.endswith(".crdownload"):
+            f.added = old
+    files = {f.name: f for f in downloads.classify(files, apps={"docker": "Docker"})}
+    assert folders == 1 and ".DS_Store" not in files
+    assert files["slides (1).pptx"].group == downloads.COPY
+    assert files["slides (1).pptx"].original.endswith("slides.pptx")
+    assert files["slides.pptx"].group == downloads.OTHER           # the one that stays
+    assert files["report (1).pdf"].group == downloads.OTHER        # same name, other contents
+    assert files["Docker.dmg"].group == downloads.INSTALLED and files["Docker.dmg"].app == "Docker"
+    assert files["Mystery-2.1.dmg"].group == downloads.OTHER
+    assert files["movie.mp4.crdownload"].group == downloads.PARTIAL
+    ticked = {name for name, f in files.items() if f.ticked}
+    assert ticked == {"slides (1).pptx", "Docker.dmg", "movie.mp4.crdownload"}
+
+
+def test_installers_match_the_app_they_install():
+    from disksage import downloads
+    apps = {"googlechrome": "Google Chrome", "cursor": "Cursor", "safeexambrowser":
+            "Safe Exam Browser"}
+    assert downloads.installer_for("googlechrome.dmg", apps) == "Google Chrome"
+    assert downloads.installer_for("Cursor-darwin-arm64.dmg", apps) == "Cursor"
+    assert downloads.installer_for("SafeExamBrowser-3.4.1.dmg", apps) == "Safe Exam Browser"
+    assert downloads.installer_for("cursor-notes.pdf", apps) == ""      # not an installer
+    assert downloads.installer_for("Zoom.pkg", apps) == ""              # not installed
+
+
+def test_downloads_lists_the_least_recently_used_first(monkeypatch):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch, opened={"read-last-year.pdf": 1_600_000_000,
+                                      "read-yesterday.pdf": 1_900_000_000})
+    root = _downloads_dir("dl-order")
+    for name in ("read-yesterday.pdf", "read-last-year.pdf"):
+        _make(os.path.join(root, name), os.urandom(100))
+    files, _ = downloads.collect(root)
+    order = [f.name for f in downloads.classify(files, apps={})]
+    assert order == ["read-last-year.pdf", "read-yesterday.pdf"]
+
+
+def test_downloads_command_moves_only_what_you_picked(monkeypatch, capsys):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    monkeypatch.setattr(downloads, "installed_apps", lambda folders=None: {})
+    root = _downloads_dir("dl-cli")
+    body = os.urandom(4096)
+    _make(os.path.join(root, "paper.pdf"), body)
+    _make(os.path.join(root, "paper (1).pdf"), body)
+    _make(os.path.join(root, "essay.docx"), os.urandom(4096))
+    trashed = []
+    monkeypatch.setattr(cli, "trash", trashed.append)
+    monkeypatch.setattr(cli, "_tui_available", lambda: False)
+    answers = iter(["y", "yes"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers, "n"))
+    assert cli.main(["downloads", "--root", root]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert trashed == [os.path.join(os.path.realpath(root), "paper (1).pdf")]
+    assert "3 loose files" in out and "Exact copies" in out
+
+
+def test_downloads_dry_run_and_json_change_nothing(monkeypatch, capsys):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    monkeypatch.setattr(downloads, "installed_apps", lambda folders=None: {})
+    root = _downloads_dir("dl-dry")
+    body = os.urandom(4096)
+    _make(os.path.join(root, "a.pdf"), body)
+    _make(os.path.join(root, "a (1).pdf"), body)
+    monkeypatch.setattr(cli, "trash", lambda p: pytest.fail("moved something"))
+    monkeypatch.setattr(cli, "_tui_available", lambda: False)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    assert cli.main(["downloads", "--root", root, "--dry-run"]) == 0
+    assert "Dry run" in capsys.readouterr().out
+    assert cli.main(["downloads", "--root", root, "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    groups = {os.path.basename(f["path"]): f["group"] for f in data["files"]}
+    assert groups == {"a.pdf": "other", "a (1).pdf": "copy"}

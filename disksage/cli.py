@@ -11,6 +11,8 @@
                         (`--rescan` to scan again)
     disksage models     every local model, and the ones stored by more than one app
     disksage dedupe     store duplicate models once, as APFS clones
+    disksage downloads  the loose files in ~/Downloads: copies, installers you've
+                        used, and what you haven't opened in months
     disksage setup      pick an AI provider for unrecognized folders (optional)
     disksage doctor     show the AI provider and the local model servers it sees
 
@@ -38,7 +40,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 
-from . import __version__, config, knowledge, llm, models, tools
+from . import __version__, config, downloads, knowledge, llm, models, tools
 from .classify import annotate_known, annotate_with_ai, build_file_items, human
 from .safety import (
     empty_trash,
@@ -856,6 +858,12 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
         notes.append(f"Skipped {result.cloud_only_files} file(s) "
                      f"({human(result.cloud_only_bytes)}) that are only in iCloud or another "
                      f"cloud drive: deleting them wouldn't free space here.")
+    if not result.options.get("root"):
+        count, size = downloads.quick_count()
+        if count >= 20:
+            notes.append(f"~/Downloads has {count} loose files ({human(size)}). "
+                         f"`disksage downloads` finds the copies, the installers you've "
+                         f"used, and what you haven't touched in months.")
     tips = [c.display for c in tools.available() if c.tool != "docker"]
     if tips:
         notes.append("Your tools' own cleanups (they keep what you still use): "
@@ -1315,6 +1323,150 @@ def cmd_dedupe(args) -> int:
     return 0
 
 
+# ---- ~/Downloads ----
+
+DOWNLOAD_HEADINGS = {
+    downloads.COPY: "EXACT COPIES · the same contents as a file that stays",
+    downloads.INSTALLED: "INSTALLERS · the app is already installed",
+    downloads.PARTIAL: "UNFINISHED DOWNLOADS · stopped more than a day ago",
+    downloads.OTHER: "EVERYTHING ELSE · least recently used first",
+}
+
+
+def _download_note(f: downloads.DownloadFile) -> str:
+    if f.group == downloads.COPY:
+        return f"same as {os.path.basename(f.original)}"
+    if f.group == downloads.INSTALLED:
+        return f"{f.app} is installed"
+    if f.group == downloads.PARTIAL:
+        return f"started {_ago(f.added)}"
+    # No record of opening isn't proof of never opening (a PDF read in the
+    # browser leaves none), so only say what macOS actually recorded.
+    seen = f"opened {_ago(f.opened)}" if f.opened else f"downloaded {_ago(f.added)}"
+    return f"{seen} · {f.origin}" if f.origin else seen
+
+
+def _download_title(f: downloads.DownloadFile, width: int) -> str:
+    note = _download_note(f)
+    room = max(16, width - 9 - 2 - 11 - 2 - len(note) - 3)
+    name = f.name if len(f.name) <= room else f.name[:room - 1] + "…"
+    return f"{human(f.on_disk):>9}  {f.kind:<11}  {name}  · {note}"
+
+
+def _pick_downloads(files: list) -> list:
+    if _tui_available():
+        import questionary
+        from questionary import Choice, Separator
+        width = max(60, _columns() - 8)
+        choices = []
+        for group, heading in DOWNLOAD_HEADINGS.items():
+            members = [f for f in files if f.group == group]
+            if not members:
+                continue
+            if choices:
+                choices.append(Separator(" "))
+            choices.append(Separator(f"── {heading} · {len(members)} · "
+                                     f"{human(sum(f.on_disk for f in members))} ──"))
+            choices.extend(Choice(title=_download_title(f, width), value=f, checked=f.ticked)
+                           for f in members)
+        return questionary.checkbox("Tick what to move to the Trash:", choices=choices,
+                                    pointer="❯",
+                                    instruction="(space tick · a all · i invert · enter done)"
+                                    ).ask() or []
+    # No terminal to draw a checklist in: offer the groups that start ticked, in bulk.
+    picked = []
+    for group in (downloads.COPY, downloads.INSTALLED, downloads.PARTIAL):
+        members = [f for f in files if f.group == group]
+        if members and _ask(f"\nMove {len(members)} file(s) to the Trash: "
+                            f"{DOWNLOAD_HEADINGS[group].lower()} "
+                            f"({human(sum(f.on_disk for f in members))})? [y/N] ") == "y":
+            picked.extend(members)
+    rest = sum(1 for f in files if f.group == downloads.OTHER)
+    if rest:
+        print(f"The other {rest} file(s) can be picked one by one when you run "
+              "`disksage downloads` in a terminal.")
+    return picked
+
+
+def cmd_downloads(args) -> int:
+    """The loose files in ~/Downloads: copies, installers already installed,
+    unfinished downloads, and everything else by when you last used it."""
+    con = None if args.json else _console()
+    root = os.path.realpath(args.root) if args.root else downloads.DOWNLOADS
+    files, folders = downloads.collect(root)
+    files = downloads.classify(files)
+
+    if args.json:
+        print(json.dumps({
+            "folder": root, "folders_left_out": folders,
+            "files": [{"path": f.path, "group": f.group, "kind": f.kind,
+                       "bytes_on_disk": f.on_disk, "added": f.added, "last_opened": f.opened,
+                       "from": f.origin, "pre_ticked": f.ticked,
+                       **({"same_as": f.original} if f.original else {}),
+                       **({"installed_app": f.app} if f.app else {})}
+                      for f in files]}, indent=2))
+        return 0
+
+    if not files:
+        print(f"No loose files in {_short_path(root)}.")
+        return 0
+    total = sum(f.on_disk for f in files)
+    _say(con, f"[bold]{len(files)} loose files in {_short_path(root)}, {human(total)}[/bold]",
+         f"{len(files)} loose files in {_short_path(root)}, {human(total)}")
+    for group, heading in DOWNLOAD_HEADINGS.items():
+        members = [f for f in files if f.group == group]
+        if members:
+            print(f"  {human(sum(f.on_disk for f in members)):>9}  {len(members):>4}  "
+                  f"{heading.split(' · ')[0].capitalize()}")
+    stale = sum(1 for f in files if f.group == downloads.OTHER
+                and time.time() - f.last_seen > 90 * 86400)
+    if stale:
+        print(f"  {stale} of the rest were last opened or downloaded 3+ months ago.")
+    if folders:
+        print(f"  {folders} folder(s) left alone: they may be projects or apps you unzipped.")
+
+    picked = _pick_downloads(files)
+    if not picked:
+        print("\nNothing selected. Nothing changed.")
+        return 0
+
+    print(f"\n{'─' * 60}")
+    print(f"Move {len(picked)} file(s) to the Trash, {human(sum(f.on_disk for f in picked))}:")
+    for f in picked:
+        print(f"  {human(f.on_disk):>9}  {f.name}  · {_download_note(f)}")
+    if any(in_synced_folder(f.path) for f in picked):
+        print("\n  ☁  These are in iCloud Drive: they'll be removed from all your devices.")
+    if args.dry_run:
+        print("\nDry run: nothing was moved.")
+        return 0
+    if _ask(f"\nType 'yes' to move these {len(picked)} file(s) to the Trash: ") != "yes":
+        print("Aborted. Nothing was moved.")
+        return 0
+
+    free_before = _free_bytes()
+    trashed = moved = 0
+    try:
+        for n, f in enumerate(picked, 1):
+            ok, reason = is_safe_to_trash(f.path)
+            if not ok:
+                print(f"  skipped (protected): {f.name} — {reason}")
+                continue
+            try:
+                _run_watched(trash, f.path, con,
+                             f"Moving to the Trash {n}/{len(picked)} · {f.name}…")
+                trashed += f.on_disk
+                moved += 1
+            except Exception as e:
+                print(f"  FAILED: {f.name} — {e}")
+    except KeyboardInterrupt:
+        print(f"\nStopped after {moved} of {len(picked)} file(s). Nothing else was moved.")
+        _report_freed(free_before, trashed, offer_empty=False)
+        return 130
+    print(f"\nMoved {moved} file(s) to the Trash.")
+    _report_freed(free_before, trashed)
+    return 0
+
+
 def _scan_json(args) -> int:
     """`scan --json`: the same scan, as data for scripts and agents."""
     with contextlib.redirect_stdout(io.StringIO()):   # keep progress text out of the JSON
@@ -1350,13 +1502,20 @@ def main(argv=None) -> int:
             "  disksage clean --dry-run   show what clean would do, change nothing\n"
             "  disksage models       every local model, and the ones stored twice\n"
             "  disksage dedupe       reclaim duplicate models as APFS clones\n"
+            "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
             "  disksage setup        choose an AI provider / paste a key\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,models,dedupe,setup,doctor}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,models,dedupe,downloads,setup,doctor}")
 
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
+
+    dl = sub.add_parser("downloads", help="the loose files in ~/Downloads: copies, installers "
+                                          "you've used, and what you haven't opened in months")
+    dl.add_argument("--dry-run", action="store_true", help="show the plan, move nothing")
+    dl.add_argument("--json", action="store_true", help="print the list as JSON")
+    dl.add_argument("--root", default=None, help="look at this folder instead of ~/Downloads")
 
     mp = sub.add_parser("models", help="list local models (Ollama, LM Studio, Hugging Face) "
                                        "and find the ones stored more than once")
@@ -1411,6 +1570,8 @@ def _run(p, args) -> int:
         return cmd_doctor(args)
     if args.cmd == "models":
         return cmd_models(args)
+    if args.cmd == "downloads":
+        return cmd_downloads(args)
     if args.cmd == "dedupe":
         return cmd_dedupe(args)
 

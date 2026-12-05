@@ -20,6 +20,7 @@ threads could help there; set DISKSAGE_SCAN_WORKERS=4 to measure it.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import threading
@@ -87,6 +88,11 @@ SINGLETONS = [
     #  `disksage clean` offers to empty it at the end instead.)
     os.path.join(HOME, ".m2/repository"),
     os.path.join(HOME, ".gradle/caches"),
+    os.path.join(HOME, ".npm/_cacache"),
+    # conda's package cache, wherever the installer put it
+    *(os.path.join(HOME, d, "pkgs") for d in (
+        "miniconda3", "anaconda3", "miniforge3", "mambaforge",
+        "opt/miniconda3", "opt/anaconda3")),
     # local model stores — big, outside the usual cache/support dirs
     os.path.join(HOME, ".lmstudio/models"),
     os.path.join(HOME, ".ollama/models"),
@@ -307,9 +313,37 @@ def _once_each(paths, follow_symlinks: bool) -> list[str]:
     return out
 
 
+# What must sit beside a folder for it to be a project's rebuildable output,
+# rather than a folder that only shares the name (~/Documents/Sales/target).
+# Virtualenvs prove themselves instead: every one has a pyvenv.cfg inside.
+_OUTPUT_EVIDENCE = {
+    "node_modules": ("package.json",),
+    ".next": ("package.json",),
+    ".nuxt": ("package.json",),
+    "target": ("Cargo.toml", "pom.xml", "build.sbt", "project.clj"),
+    ".gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
+}
+_ANY_PROJECT = (*PROJECT_MARKERS, "CMakeLists.txt", "Makefile", "setup.cfg", "tsconfig.json")
+
+
+def is_project_output(cruft_dir: str) -> bool:
+    """True when a node_modules, venv, build, target, … folder really belongs to
+    a project that can rebuild it."""
+    real = os.path.realpath(cruft_dir).rstrip(os.sep)
+    name, project = os.path.basename(real), os.path.dirname(real)
+    if name in (".venv", "venv"):
+        return os.path.isfile(os.path.join(real, "pyvenv.cfg"))
+    evidence = _OUTPUT_EVIDENCE.get(name, _ANY_PROJECT)
+    return any(os.path.exists(os.path.join(project, m)) for m in evidence)
+
+
 def project_last_touched(cruft_dir: str) -> float:
     """When the project around a cruft folder (its parent) was last worked on,
-    as a Unix timestamp; 0.0 if unknown."""
+    as a Unix timestamp; 0.0 if unknown.
+
+    The project files (package.json, .git/index, …) only change when you add a
+    dependency or commit, so the files at the top of the project count too: a
+    project you edit every day without committing isn't stale."""
     project = os.path.dirname(os.path.realpath(cruft_dir).rstrip(os.sep))
     times = []
     for marker in PROJECT_MARKERS:
@@ -317,6 +351,14 @@ def project_last_touched(cruft_dir: str) -> float:
             times.append(os.stat(os.path.join(project, marker)).st_mtime)
         except OSError:
             pass
+    try:
+        with os.scandir(project) as it:
+            for entry in it:
+                with contextlib.suppress(OSError):
+                    if entry.is_file(follow_symlinks=False):
+                        times.append(entry.stat(follow_symlinks=False).st_mtime)
+    except OSError:
+        pass
     if not times:
         try:
             times.append(os.stat(project).st_mtime)

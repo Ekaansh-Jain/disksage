@@ -2,6 +2,25 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.1] - 2026-12-06
+
+### Fixed
+
+- The AI works with Groq again. Groq's firewall refuses Python's default User-Agent with HTTP 403, which disksage reported as "the API key was rejected" even for a valid key. Requests now send a disksage User-Agent, and a firewall refusal is no longer reported as a bad key.
+- The model set in `~/.config/disksage/.env` (`DISKSAGE_GROQ_MODEL`, `DISKSAGE_GEMINI_MODEL`) is used. It was read before the config file was loaded, so it was ignored.
+- macOS's own personal data is now protected: Contacts, call history, Safari, Calendars, Reminders, accounts, cookies and privacy settings could previously be moved to the Trash.
+- An app's whole folder in Application Support (a browser's profiles, a game's saves) is no longer offered for the Trash or counted in "Free up to". Only the caches found inside it are offered. On a test Mac this took 22 GB of app data out of the headline.
+- `node_modules`, `venv`, `build`, `target`, … are only pre-ticked when they belong to a project: a `package.json`, `Cargo.toml`, `pyvenv.cfg` or other project file must be there. A folder that only shares the name, like `~/Documents/Sales/target`, is listed as "Folder named target" and never pre-ticked.
+- A project counts as touched when any file at its top level changed, not only `package.json` or git's files, so a project you edit without committing isn't called stale.
+- The npm cache (`~/.npm/_cacache`) and conda's package cache are found. Both had rules but were never scanned. The conda rule no longer matches any folder called `pkgs`.
+- Sizes use decimal units (1 GB = 1,000,000,000 bytes) like Finder and the Storage screen, instead of binary units labelled "GB".
+
+### Changed
+
+- Unrecognized folders go to the AI 40 at a time, so a long list can't overflow one reply.
+- The checklist prompt is one short line. A long prompt wrapped, and terminals that can't report the cursor position redrew it as a new copy on every key press.
+- `dedupe` reads a model shared by several copies once instead of once per copy.
+
 ## [0.2.0] - 2026-11-07
 
 ### Added

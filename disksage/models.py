@@ -379,7 +379,8 @@ def _clonefile(src: str, dst: str) -> None:
         raise OSError(err, os.strerror(err), dst)
 
 
-def replace_with_clone(keep: str, duplicate: str, on_bytes=None) -> int:
+def replace_with_clone(keep: str, duplicate: str, on_bytes=None,
+                       keep_digest: str | None = None) -> int:
     """Turn `duplicate` into an APFS clone of `keep`. Both paths keep working and
     the duplicate's own blocks are freed.
 
@@ -387,7 +388,10 @@ def replace_with_clone(keep: str, duplicate: str, on_bytes=None) -> int:
     links, and have identical contents (by SHA-256, never trusting names). Keeps
     the duplicate's permissions and modification time, and swaps the file in one
     atomic rename. Returns the duplicate's allocated bytes (0 if nothing
-    changed); that's an upper bound, so report the measured free-space change."""
+    changed); that's an upper bound, so report the measured free-space change.
+
+    `keep_digest` is `keep`'s SHA-256 if the caller already read it (one keeper
+    can serve several copies); the duplicate is always read."""
     if sys.platform != "darwin":
         return 0
     keep_st, dup_st = os.stat(keep), os.stat(duplicate)
@@ -397,7 +401,8 @@ def replace_with_clone(keep: str, duplicate: str, on_bytes=None) -> int:
         return 0  # the same file, or other hard links keep the bytes alive anyway
     if keep_st.st_size != dup_st.st_size:
         return 0
-    if sha256_file(keep, on_bytes=on_bytes) != sha256_file(duplicate, on_bytes=on_bytes):
+    keep_digest = keep_digest or sha256_file(keep, on_bytes=on_bytes)
+    if keep_digest != sha256_file(duplicate, on_bytes=on_bytes):
         return 0
     tmp = os.path.join(os.path.dirname(duplicate),
                        f".{os.path.basename(duplicate)}.disksage-clone")

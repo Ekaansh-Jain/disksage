@@ -58,11 +58,13 @@ def tilde(path: str, home: str | None = None) -> str:
 
 
 def human(n: int) -> str:
+    """Decimal units (1 GB = 1,000,000,000 bytes), the way Finder and the
+    Storage screen count, so the numbers match what the Mac shows."""
     x = float(n)
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if x < 1024 or unit == "TB":
+        if x < 1000 or unit == "TB":
             return f"{x:.1f} {unit}" if unit != "B" else f"{int(x)} B"
-        x /= 1024
+        x /= 1000
     return f"{x:.1f} TB"
 
 
@@ -90,6 +92,17 @@ class AiOutcome:
     message: str = ""
 
 
+_APP_SUPPORT = os.path.join("Library", "Application Support")
+
+
+def is_app_data(path: str, home: str | None = None) -> bool:
+    """True for a folder directly inside ~/Library/Application Support."""
+    home = (home or os.path.expanduser("~")).rstrip(os.sep)
+    parent = os.path.dirname(path.rstrip(os.sep))
+    return parent in (os.path.join(home, _APP_SUPPORT),
+                      os.path.join(os.path.realpath(home), _APP_SUPPORT))
+
+
 def annotate_known(items: list[Item]) -> list[Item]:
     """Apply the knowledge base. Returns the items still unrecognized.
 
@@ -105,6 +118,13 @@ def annotate_known(items: list[Item]) -> list[Item]:
             it.tier, it.label, it.why, it.source = (
                 "review", "Cache (marked by its app)",
                 "the app tagged this folder as re-creatable (CACHEDIR.TAG)", "cachedir")
+        elif it.kind == "dir" and is_app_data(it.path):
+            # An app's whole folder in Application Support holds its settings,
+            # saves and profiles (a browser's passwords, a game's worlds). Only
+            # the caches found inside it are offered; the folder itself is kept.
+            it.tier, it.label, it.why, it.source = (
+                "keep", f"{os.path.basename(it.path)} app data",
+                "an app's own data; only the caches inside it are offered", "appdata")
         else:
             it.tier, it.label, it.why, it.source = (
                 "review", "unrecognized", "not in knowledge base", "unknown")
@@ -149,13 +169,23 @@ def _printable(value, limit: int) -> str:
     return "".join(ch for ch in text if ch.isprintable())[:limit]
 
 
-def annotate_with_ai(unknown: list[Item]) -> AiOutcome:
-    """Ask the LLM to label the unknown items. Never raises; reports outcome."""
+# Folders per request. One request for hundreds of folders can outgrow the
+# model's reply limit, and a cut-off reply labels nothing.
+AI_BATCH = 40
+
+
+def annotate_with_ai(unknown: list[Item], batch: int = AI_BATCH) -> AiOutcome:
+    """Ask the LLM to label the unknown items, `batch` at a time. Never raises;
+    reports outcome. Stops at the first failed request (a rejected key or a
+    rate limit would fail every later one too) and keeps what it labelled."""
     total = len(unknown)
-    res = llm.chat_json(SYSTEM, ai_payload(unknown))
-    if res.error:
-        return AiOutcome(ok=False, total=total, message=res.error)
-    labeled = apply_ai_labels(unknown, _extract_items(res.content or ""))
+    labeled = 0
+    for start in range(0, total, batch):
+        part = unknown[start:start + batch]
+        res = llm.chat_json(SYSTEM, ai_payload(part))
+        if res.error:
+            return AiOutcome(ok=False, labeled=labeled, total=total, message=res.error)
+        labeled += apply_ai_labels(part, _extract_items(res.content or ""))
     return AiOutcome(ok=True, labeled=labeled, total=total)
 
 

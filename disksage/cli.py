@@ -1346,11 +1346,24 @@ def _download_note(f: downloads.DownloadFile) -> str:
     return f"{seen} · {f.origin}" if f.origin else seen
 
 
+def _shorten(text: str, room: int, middle: bool = False) -> str:
+    if len(text) <= room:
+        return text
+    if middle:              # keep both ends: "same as FALLSEM2026…erial-I.pdf"
+        head = (room - 1) // 2 + 1
+        return text[:head] + "…" + text[len(text) - (room - 1 - head):]
+    return text[:room - 1] + "…"
+
+
 def _download_title(f: downloads.DownloadFile, width: int) -> str:
+    """One checklist row. The file's name gets the room first; the note after
+    it shrinks (to 16 characters at least) before the name is cut."""
+    lead = f"{human(f.on_disk):>9}  {f.kind:<11}  "
     note = _download_note(f)
-    room = max(16, width - 9 - 2 - 11 - 2 - len(note) - 3)
-    name = f.name if len(f.name) <= room else f.name[:room - 1] + "…"
-    return f"{human(f.on_disk):>9}  {f.kind:<11}  {name}  · {note}"
+    room = width - len(lead) - 4            # 4: the "  · " between name and note
+    note = _shorten(note, max(16, room - len(f.name)), middle=f.group == downloads.COPY)
+    name = _shorten(f.name, max(16, room - len(note)))
+    return f"{lead}{name}  · {note}"
 
 
 def _pick_downloads(files: list) -> list:

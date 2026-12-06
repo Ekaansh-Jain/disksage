@@ -2,11 +2,25 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [0.3.2] - 2026-12-06
+## [0.4.0] - 2026-12-06
+
+### Added
+
+- `disksage why` explains why free space rose by less than you deleted. It shows purgeable space (what macOS frees by itself when an app needs room), Time Machine and Software Update snapshots, what's in the Trash, iCloud Drive catching up, Docker's reclaimable space, and Xcode simulator runtimes you haven't used in 6 months, each with what would free it. It only reads, and `--json` works.
+- `disksage downloads --sort` files the loose files in `~/Downloads` into `PDFs/`, `Slides/`, `Images/`, `Installers/` and other folders. Nothing is deleted, no file overwrites another, unfinished and just-downloaded files stay put, and `disksage downloads` still finds sorted files. `--undo-sort` puts them all back.
+- `disksage watch --install` sets up a monthly (or `--every week`) macOS notification: free space and how much Downloads collected since last time. It never deletes anything. `--uninstall` removes it, and `disksage watch` prints the same text.
+- Xcode Archives and watchOS device support files are listed in `scan`, as yours to judge, and iOS device support files now have a label.
+- A Homebrew formula: each release now builds it from PyPI, installs and tests it on a Mac, and attaches it to the GitHub release (`packaging/brew_formula.py`).
+- The README shows a real `scan` (rendered from the demo home in `demo/`).
 
 ### Changed
 
 - On macOS, items go to the Trash through the system's own `FileManager.trashItem`, the way current Mac apps do it, instead of send2trash's deprecated Carbon call. Nothing extra to install: it's called with ctypes. If macOS refuses, the old route gets a try before the error is shown (it has worked on iCloud Drive where the new one didn't), and on other systems send2trash is used as before.
+- After `clean` or `downloads`, a line points to `disksage why` in case free space rose by less than expected.
+
+### Fixed
+
+- `scan` suggested `xcrun simctl delete unavailable` on Macs with only the Command Line Tools, where it fails: simctl comes with Xcode. It's suggested only when simctl is there.
 
 ## [0.3.1] - 2026-12-06
 

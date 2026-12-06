@@ -4,9 +4,7 @@
 
 disksage finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
 
-<!-- Record demo/demo.gif with demo/demo.tape (it uses a fake home folder) and put it here:
-<p align="center"><img src="demo/demo.gif" alt="disksage finding the same model stored by three apps" width="760"></p>
--->
+<p align="center"><img src="demo/scan.svg" alt="disksage scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
 
 ## Install
 
@@ -16,7 +14,7 @@ Needs macOS and Python 3.10 or newer.
 pipx install disksage
 ```
 
-Or run it once without installing anything: `uvx disksage`. To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
+With Homebrew: `brew install ekaansh-jain/disksage/disksage`. Or run it once without installing anything: `uvx disksage`. To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
 
 ## Use
 
@@ -48,6 +46,8 @@ disksage clean      # straight to the checklist; reuses a scan from the last 10 
 disksage models     # every local model, and which ones are stored by more than one app
 disksage dedupe     # store duplicate models once, as APFS clones; every app keeps its file
 disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
+disksage why        # deleted a lot but free space barely moved? this says what holds it
+disksage watch --install   # a monthly notification of how your disk changed
 ```
 
 Add `--dry-run` to see what `clean` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
@@ -58,7 +58,7 @@ Add `--dry-run` to see what `clean` or `dedupe` would do without changing anythi
 - **Numbers you can trust.** Sizes are bytes on disk. Hard links are counted once, sparse files count only what they use, and iCloud placeholders are skipped (they free nothing, and reading them would download them). After `clean` or `dedupe`, the last line is the measured change in free space.
 - **It explains what it finds.** A built-in list covers known caches. Anything else can go to an optional AI (a cloud provider, or a local model through Ollama or LM Studio) that sees only paths and sizes. The AI can explain an item but can never mark it safe to delete.
 - **A safety floor the AI can't override.** Only your home folder. Never keychains, app containers, Mail, Messages, Photos and other libraries, iCloud Drive, cloud-sync folders, iPhone backups, credentials, or anything inside a macOS package. Folders with git-tracked files or unpushed commits are flagged and never pre-ticked. Project folders inside iCloud Drive are deleted directly, because moving them to the Trash can stall on iCloud, and anything else there is marked: removing it removes it from all your devices.
-- **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune` and `xcrun simctl delete unavailable` that free space while keeping what you still use.
+- **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
 
 ## Downloads
 
@@ -73,6 +73,31 @@ Add `--dry-run` to see what `clean` or `dedupe` would do without changing anythi
 ```
 
 Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished (Safari's included) start ticked. When identical files are found, the one with the tidier name stays (`notes.pdf`, not `notes (1).pdf` or `notes copy.pdf`). Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
+
+`disksage downloads --sort` files the loose files into `PDFs/`, `Slides/`, `Images/`, `Installers/` and so on, inside Downloads. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `disksage downloads` still finds them there. `--undo-sort` puts everything back.
+
+## Where did my space go?
+
+Free space often rises by less than you deleted. `disksage why` shows what no folder scan can:
+
+```text
+33.7 GB free of 245.1 GB.
+  + 1.9 GB purgeable: macOS frees this by itself the moment an app needs room (snapshots, caches), so you have 35.6 GB to use.
+
+What can keep space after you delete things:
+  • 2 Time Machine local snapshot(s). Files deleted since a snapshot was taken stay on disk until it goes; …
+      tmutil thinlocalsnapshots / 999999999999 4
+  • 6 item(s) in the Trash, 2.4 GB. Their space comes back when the Trash is emptied.
+  • Desktop & Documents are in iCloud Drive. After deleting there, the space can take a while to come back while iCloud catches up.
+  • Xcode keeps 3 simulator runtime(s) not used in 6 months, 21.4 GB:
+    Remove them with: xcrun simctl runtime delete --notUsedSinceDays 180
+```
+
+It only reads. Docker's reclaimable space is listed too, from Docker's own numbers.
+
+## A monthly reminder
+
+`disksage watch --install` adds a macOS LaunchAgent that shows one notification a month (`--every week` for weekly): free space and how much Downloads collected since last time. It never deletes anything. `disksage watch` prints the same without a notification, and `disksage watch --uninstall` removes it.
 
 ## How it decides
 

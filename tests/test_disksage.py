@@ -1642,3 +1642,190 @@ def test_trash_falls_back_to_send2trash(monkeypatch):
     monkeypatch.setattr(s2t, "send2trash", also_fails)
     with pytest.raises(OSError, match="refused"):    # the clearer, macOS reason
         safety.trash("/x/three")
+
+
+# ---- 0.4.0: why, sort, watch ----
+
+def test_snapshots_are_sorted_by_who_made_them():
+    from disksage import space
+    out = ("Snapshots for volume group containing disk /:\n"
+           "com.apple.TimeMachine.2026-12-01-101010.local\n"
+           "com.apple.os.update-ABC\ncom.apple.os.update-MSUPrepareUpdate\n")
+    s = space.local_snapshots(out)
+    assert s.time_machine == ["com.apple.TimeMachine.2026-12-01-101010.local"]
+    assert len(s.system_update) == 2 and s.other == []
+
+
+def test_old_simulator_runtimes_are_found():
+    import time
+
+    from disksage import space
+    now = time.time()
+    data = {
+        "A": {"platformIdentifier": "com.apple.platform.iphonesimulator", "version": "17.5",
+              "sizeBytes": 7_000_000_000, "lastUsedAt": "2025-01-01T00:00:00Z", "deletable": True},
+        "B": {"platformIdentifier": "com.apple.platform.iphonesimulator", "version": "26.0",
+              "sizeBytes": 8_000_000_000,
+              "lastUsedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 86400)),
+              "deletable": True},
+        "C": {"platformIdentifier": "com.apple.platform.watchsimulator", "version": "10.0",
+              "sizeBytes": 3_000_000_000, "deletable": True},
+        "D": {"version": "1", "sizeBytes": 1, "deletable": False},
+    }
+    runtimes = space.simulator_runtimes(json.dumps(data))
+    assert {r.identifier for r in runtimes} == {"A", "B", "C"}
+    old = {r.identifier for r in space.old_runtimes(runtimes, now)}
+    assert old == {"A", "C"}                         # C was never used
+    assert any(r.name == "iphone 17.5" or r.name.endswith("17.5") for r in runtimes)
+
+
+def test_why_explains_what_holds_space():
+    from disksage import space, tools
+    r = space.Report(
+        space.Capacity(total=500 * 10**9, free=20 * 10**9, important=26 * 10**9),
+        space.Snapshots(time_machine=["com.apple.TimeMachine.x"],
+                        system_update=["com.apple.os.update-A", "com.apple.os.update-B"]),
+        space.TrashInfo(4, 3 * 10**9),
+        tools.DockerReport((("Images", "5GB", "4GB"),), 4 * 10**9),
+        [space.Runtime("iOS 17.5", "A", 7 * 10**9, None)],
+        synced_desktop=True)
+    text = " ".join(" ".join(cli._why_lines(r)).split())
+    assert "6.0 GB purgeable" in text and "26.0 GB to use" in text
+    assert "tmutil thinlocalsnapshots" in text
+    assert "1 extra snapshot" in text
+    assert "4 item(s) in the Trash, 3.0 GB" in text
+    assert "iCloud" in text and "Docker: 4.0 GB" in text
+    assert "simctl runtime delete --notUsedSinceDays 180" in text
+
+
+def test_why_runs_and_prints_json(monkeypatch, capsys):
+    from disksage import space
+    monkeypatch.setattr(space, "local_snapshots", lambda output=None: space.Snapshots())
+    monkeypatch.setattr(space, "simulator_runtimes", lambda output=None: None)
+    monkeypatch.setattr(space, "trash_info", lambda trash=None: space.TrashInfo(0, 0))
+    assert cli.main(["why", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["free_bytes"] > 0 and data["trash"]["items"] == 0
+    assert cli.main(["why"]) == 0
+    assert "free of" in capsys.readouterr().out
+
+
+def _old_file(path, data=b"x"):
+    import time
+    _make(path, data)
+    old = time.time() - 86400
+    os.utime(path, (old, old))
+
+
+def test_sort_files_downloads_by_kind_and_undo_puts_them_back(monkeypatch, tmp_path):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    log = str(tmp_path / "sort.json")
+    monkeypatch.setattr(downloads, "SORT_LOG", log)
+    root = os.path.realpath(_downloads_dir("dl-sort"))
+    for name in ("a.pdf", "b.pdf", "talk.pptx", "pic.png", "notes.weird"):
+        _old_file(os.path.join(root, name), os.urandom(64))
+    _old_file(os.path.join(root, "PDFs", "a.pdf"), b"already there")   # a name clash
+    _make(os.path.join(root, "fresh.pdf"))                             # may be downloading
+    _old_file(os.path.join(root, "x.zip.crdownload"))
+    files = downloads.classify(downloads.collect(root)[0], apps={})
+    moves = downloads.plan_sort(files, root)
+    targets = {os.path.relpath(d, root) for _, d in moves}
+    assert targets == {"PDFs/a 2.pdf", "PDFs/b.pdf", "Slides/talk.pptx", "Images/pic.png"}
+    done = downloads.apply_sort(moves, root, log)
+    assert len(done) == 4 and not os.path.exists(os.path.join(root, "b.pdf"))
+    # Sorted files are still found, and counted.
+    names = {f.name for f in downloads.collect(root)[0]}
+    assert {"a 2.pdf", "b.pdf", "talk.pptx", "fresh.pdf", "notes.weird"} <= names
+    assert downloads.quick_count(root)[0] >= 7
+    back, stuck = downloads.undo_sort(log)
+    assert back == 4 and stuck == []
+    for name in ("a.pdf", "b.pdf", "talk.pptx", "pic.png"):
+        assert os.path.exists(os.path.join(root, name))
+    assert os.path.exists(os.path.join(root, "PDFs", "a.pdf"))      # yours, untouched
+    assert not os.path.exists(os.path.join(root, "Slides"))          # made by sort, now empty
+    assert not os.path.exists(log)
+
+
+def test_sort_command_asks_first_and_dry_run_moves_nothing(monkeypatch, capsys, tmp_path):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    monkeypatch.setattr(downloads, "installed_apps", lambda folders=None: {})
+    monkeypatch.setattr(downloads, "SORT_LOG", str(tmp_path / "sort.json"))
+    root = os.path.realpath(_downloads_dir("dl-sort-cli"))
+    _old_file(os.path.join(root, "paper.pdf"))
+    assert cli.main(["downloads", "--root", root, "--sort", "--dry-run"]) == 0
+    assert "1  → PDFs/" in capsys.readouterr().out
+    assert os.path.exists(os.path.join(root, "paper.pdf"))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "no")
+    assert cli.main(["downloads", "--root", root, "--sort"]) == 0
+    assert os.path.exists(os.path.join(root, "paper.pdf"))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
+    assert cli.main(["downloads", "--root", root, "--sort"]) == 0
+    assert os.path.exists(os.path.join(root, "PDFs", "paper.pdf"))
+    assert cli.main(["downloads", "--undo-sort"]) == 0
+    assert os.path.exists(os.path.join(root, "paper.pdf"))
+
+
+def test_watch_reports_changes_since_last_time(monkeypatch, tmp_path, capsys):
+    from disksage import watch
+    last = watch.Check(1_000_000, 40 * 10**9, 500 * 10**9, 300, 10**9)
+    now = watch.Check(1_000_000 + 30 * 86400, 37 * 10**9, 500 * 10**9, 340, 2 * 10**9)
+    text = watch.message(now, last)
+    assert "37.0 GB free (−3.0 GB since 30 days ago)" in text
+    assert "340 loose files" in text and "(+40)" in text
+    state = str(tmp_path / "watch.json")
+    monkeypatch.setattr(watch, "STATE", state)
+    watch.save(now, state)
+    assert watch.load_last(state) == now
+    monkeypatch.setattr(watch, "measure", lambda now=None: last)
+    monkeypatch.setattr(watch, "AGENT", str(tmp_path / "agent.plist"))
+    assert cli.main(["watch"]) == 0
+    assert "disksage watch --install" in capsys.readouterr().out
+
+
+def test_watch_install_writes_a_monthly_agent_and_uninstall_removes_it(monkeypatch, tmp_path):
+    import plistlib
+
+    from disksage import watch
+    calls = []
+    monkeypatch.setattr(watch, "_launchctl", lambda *a: calls.append(a) or
+                        __import__("subprocess").CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(watch.sys, "platform", "darwin")
+    agent = str(tmp_path / "LaunchAgents" / "disksage.watch.plist")
+    ok, where = watch.install("month", agent)
+    assert ok and where == agent
+    data = plistlib.load(open(agent, "rb"))
+    assert data["ProgramArguments"][1:] == ["-m", "disksage", "watch", "--notify"]
+    assert data["StartCalendarInterval"] == {"Day": 1, "Hour": 10, "Minute": 0}
+    assert any(c[0] == "bootstrap" for c in calls)
+    assert watch.uninstall(agent) and not os.path.exists(agent)
+    assert not watch.uninstall(agent)
+
+
+def test_xcode_archives_and_device_support_are_known():
+    assert knowledge.look_up(os.path.join(HOME, "Library/Developer/Xcode/Archives")).tier == "review"
+    assert knowledge.look_up(
+        os.path.join(HOME, "Library/Developer/Xcode/iOS DeviceSupport")).label == "Xcode device support"
+
+
+def test_simctl_is_only_suggested_when_xcode_has_it(monkeypatch):
+    from disksage import tools
+    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(tools, "_has_simctl", lambda: False)        # Command Line Tools only
+    assert "xcrun" not in {c.tool for c in tools.available()}
+    monkeypatch.setattr(tools, "_has_simctl", lambda: True)
+    assert "xcrun" in {c.tool for c in tools.available()}
+
+
+def test_sort_works_from_inside_the_folder_with_no_log_yet(monkeypatch, tmp_path):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    monkeypatch.setattr(downloads, "SORT_LOG", str(tmp_path / "none-yet.json"))
+    root = os.path.realpath(_downloads_dir("dl-sort-cwd"))
+    _old_file(os.path.join(root, "x.pdf"))
+    monkeypatch.chdir(root)                    # realpath("") is now root
+    assert downloads.sorted_folders(root) == []
+    files = downloads.classify(downloads.collect(root)[0], apps={})
+    done = downloads.apply_sort(downloads.plan_sort(files, root), root)
+    assert [os.path.relpath(d, root) for _, d in done] == ["PDFs/x.pdf"]

@@ -23,6 +23,7 @@ never treated as "never opened".
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 import re
@@ -33,6 +34,7 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from . import dedup, xattrs
+from .models import STATE_DIR
 from .scan import dir_size, is_dataless, is_package, size_on_disk
 
 HOME = os.path.expanduser("~")
@@ -185,9 +187,17 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
         entries = list(os.scandir(root))
     except OSError:
         return [], 0
+    sorted_into = set(sorted_folders(root))
+    for folder in sorted_into:
+        try:
+            entries.extend(os.scandir(folder))   # files disksage filed away still count
+        except OSError:
+            pass
     for entry in entries:
         if entry.name.startswith("."):
             continue                       # .DS_Store, .localized, hidden files
+        if entry.path in sorted_into:
+            continue
         try:
             st = entry.stat(follow_symlinks=False)
         except OSError:
@@ -281,6 +291,14 @@ def quick_count(root: str = DOWNLOADS) -> tuple[int, int]:
     """Loose files directly in `root` and their bytes on disk, without reading
     any attribute: for the hint at the end of `scan`."""
     count = total = 0
+    for folder in [root, *sorted_folders(root)]:
+        c, t = _quick_count_one(folder)
+        count, total = count + c, total + t
+    return count, total
+
+
+def _quick_count_one(root: str) -> tuple[int, int]:
+    count = total = 0
     try:
         with os.scandir(root) as it:
             for entry in it:
@@ -296,3 +314,138 @@ def quick_count(root: str = DOWNLOADS) -> tuple[int, int]:
     except OSError:
         pass
     return count, total
+
+
+# ---- sorting into folders, and back ----
+
+SORT_FOLDERS = {
+    "PDF": "PDFs", "Document": "Documents", "Slides": "Slides",
+    "Spreadsheet": "Spreadsheets", "Image": "Images", "Video": "Videos",
+    "Audio": "Audio", "Archive": "Archives", "Installer": "Installers",
+}
+SORT_LOG = os.path.join(STATE_DIR, "downloads-sort.json")
+RECENT = 600   # a file changed in the last 10 minutes may still be downloading
+
+
+def _load_log(log: str | None = None) -> dict:
+    try:
+        log = log or SORT_LOG
+        with open(log) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _same_root(data: dict, root: str) -> bool:
+    """True if the log is about `root`. (An empty root must never match:
+    realpath("") is the current folder.)"""
+    logged = data.get("root")
+    return (isinstance(logged, str) and bool(logged)
+            and os.path.realpath(logged) == os.path.realpath(root)
+            and isinstance(data.get("moves"), list) and isinstance(data.get("folders"), list))
+
+
+def sorted_folders(root: str, log: str | None = None) -> list[str]:
+    """The folders `sort` created in `root` that still exist."""
+    data = _load_log(log)
+    if not _same_root(data, root):
+        return []
+    return [f for f in data.get("folders", []) if os.path.isdir(f)]
+
+
+def _free_name(path: str, taken: set[str]) -> str:
+    """`path`, or "name 2.ext", "name 3.ext", … if that's taken."""
+    stem, ext = os.path.splitext(path)
+    n, candidate = 1, path
+    while candidate in taken or os.path.lexists(candidate):
+        n += 1
+        candidate = f"{stem} {n}{ext}"
+    return candidate
+
+
+def plan_sort(files: list[DownloadFile], root: str,
+              now: float | None = None) -> list[tuple[str, str]]:
+    """(from, to) for each loose file directly in `root` with a kind to file it
+    under. Unfinished downloads, files changed in the last few minutes and
+    files of no known kind stay where they are."""
+    now = time.time() if now is None else now
+    moves, taken = [], set()
+    for f in sorted(files, key=lambda f: f.name.lower()):
+        if os.path.dirname(f.path) != root or f.group == PARTIAL:
+            continue
+        folder = SORT_FOLDERS.get(f.kind)
+        if not folder:
+            continue
+        try:
+            if now - os.lstat(f.path).st_mtime < RECENT:
+                continue
+        except OSError:
+            continue
+        target = _free_name(os.path.join(root, folder, f.name), taken)
+        taken.add(target)
+        moves.append((f.path, target))
+    return moves
+
+
+def apply_sort(moves: list[tuple[str, str]], root: str,
+               log: str | None = None) -> list[tuple[str, str]]:
+    """Move the files, never over an existing one, and add each move to the
+    log `undo_sort` reads. Returns the moves that happened."""
+    log = log or SORT_LOG
+    data = _load_log(log)
+    if not _same_root(data, root):
+        data = {"root": root, "moves": [], "folders": []}
+    done = []
+    try:
+        for src, dst in moves:
+            folder = os.path.dirname(dst)
+            if not os.path.isdir(folder):
+                os.makedirs(folder)
+            if folder not in data["folders"]:
+                data["folders"].append(folder)
+            if os.path.lexists(dst) or not os.path.lexists(src):
+                continue
+            os.rename(src, dst)
+            done.append((src, dst))
+            data["moves"].append([src, dst])
+    finally:
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        with open(log, "w") as fh:
+            json.dump(data, fh, indent=1)
+    return done
+
+
+def undo_sort(log: str | None = None) -> tuple[int, list[str]]:
+    """Put every sorted file back where it was. Returns how many moved back,
+    and the names of the ones that couldn't (moved or renamed since, or a
+    new file took the old name). Empty folders `sort` made are removed."""
+    log = log or SORT_LOG
+    data = _load_log(log)
+    back, stuck = 0, []
+    for src, dst in reversed(data.get("moves", [])):
+        if not os.path.lexists(dst):
+            continue                          # gone since: deleted or moved by you
+        if os.path.lexists(src):
+            stuck.append(os.path.basename(dst))
+            continue
+        try:
+            os.rename(dst, src)
+            back += 1
+        except OSError:
+            stuck.append(os.path.basename(dst))
+    for folder in data.get("folders", []):
+        try:
+            leftovers = [n for n in os.listdir(folder) if n != ".DS_Store"]
+            if not leftovers:
+                for junk in os.listdir(folder):
+                    os.remove(os.path.join(folder, junk))
+                os.rmdir(folder)
+        except OSError:
+            pass
+    if not stuck:
+        try:
+            os.remove(log)
+        except OSError:
+            pass
+    return back, stuck

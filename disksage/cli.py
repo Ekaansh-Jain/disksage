@@ -1534,81 +1534,140 @@ def cmd_downloads(args) -> int:
 
 # ---- where space went ----
 
+_PLACE_NAMES = {
+    "~/Library/Application Support": "apps' data",
+    "~/Library/Caches": "apps' caches",
+    "~/Library/Developer": "Xcode, simulators and dev tools",
+    "~/Library/Mobile Documents": "iCloud Drive files kept on this Mac",
+    "~/Library/CloudStorage": "Dropbox, OneDrive, Google Drive files",
+    "~/Library/Python": "Python packages installed with --user",
+    "~/Library/Logs": "logs",
+    "~/.cache": "tools' caches",
+    "~/.lmstudio": "LM Studio models",
+    "~/.ollama": "Ollama models",
+    "~/.npm": "npm's cache",
+    "~/.cargo": "Rust tools and crates",
+    "~/.rustup": "Rust toolchains",
+    "~/.gradle": "Gradle caches",
+    "~/.m2": "Maven packages",
+    "~/.docker": "Docker settings and build cache",
+    "~/.pyenv": "Python versions (pyenv)",
+    "~/.nvm": "Node versions (nvm)",
+    "~/.vscode": "VS Code extensions",
+    "~/.cursor": "Cursor extensions",
+    "~/.conda": "conda environments",
+    "~/miniconda3": "conda",
+    "~/anaconda3": "conda",
+    "/Applications": "apps",
+    "/Library": "apps' shared data, fonts and drivers",
+    "/opt/homebrew": "Homebrew",
+    "/usr/local": "Homebrew (Intel) and other installs",
+}
+_WHY_ROWS = 10
+
+
 def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
-    """The `why` report as lines of text: what holds space, and how to free it."""
+    """The `why` report: where the used space is, then what keeps space after
+    deleting, then what to do."""
     now = time.time() if now is None else now
     cap = r.capacity
-    lines = [f"{human(cap.free)} free of {human(cap.total)}."]
+    used = cap.total - cap.free
+    lines = [f"Your disk: {human(cap.total)}  ·  {human(used)} used  ·  {human(cap.free)} free"]
     if cap.purgeable >= 100 * 10**6:
-        lines.append(f"  + {human(cap.purgeable)} purgeable: macOS frees this by itself the moment "
-                     "an app needs room (snapshots, caches), so you have "
+        lines.append(f"  macOS can free {human(cap.purgeable)} more by itself when an app needs "
+                     "room, so you really have "
                      f"{human(cap.free + cap.purgeable)} to use.")
-    lines.append("")
-    lines.append("What can keep space after you delete things:")
+    todo: list[str] = []
+    vol = r.volumes
+    prepared_update = bool(r.snapshots and any("MSUPrepareUpdate" in n
+                                               for n in r.snapshots.system_update))
 
-    snaps = r.snapshots
-    if snaps is None:
-        pass
-    elif snaps.time_machine:
-        lines.append(f"  • {len(snaps.time_machine)} Time Machine local snapshot(s). Files deleted "
-                     "since a snapshot was taken stay on disk until it goes; macOS removes them "
-                     "after about a day, or sooner when space runs low. To remove them now "
-                     "(they're also local restore points):")
-        lines.append("      tmutil thinlocalsnapshots / 999999999999 4")
-    else:
-        lines.append("  • Time Machine local snapshots: none.")
-    if snaps and len(snaps.system_update) > 1:
-        # macOS always keeps one: the system starts from it.
-        extra = len(snaps.system_update) - 1
-        lines.append(f"  • {extra} extra snapshot(s) from macOS Software Update, besides the one "
-                     "macOS starts from. They usually go once a waiting update is installed and "
-                     "the Mac restarts (System Settings > General > Software Update).")
-    if snaps and snaps.other:
-        lines.append(f"  • {len(snaps.other)} other local snapshot(s): "
-                     + ", ".join(snaps.other[:3]))
+    lines += ["", f"Where the {human(used)} is"]
+    if vol:
+        lines.append(f"  {human(vol.get('system', 0)):>9}  macOS itself (locked; it can't be "
+                     "changed or cleaned)")
+        lines.append(f"  {human(vol.get('preboot', 0)):>9}  macOS startup files"
+                     + (" and a downloaded macOS update" if prepared_update else ""))
+        extra = vol.get("vm", 0) + vol.get("update", 0)
+        if extra:
+            lines.append(f"  {human(extra):>9}  memory swap and update workspace "
+                         "(macOS manages these)")
+        lines.append(f"  {human(vol['data']):>9}  your apps and files:")
+    shown = r.places[:_WHY_ROWS]
+    for place in shown:
+        where = _short_path(place.path)
+        name = _PLACE_NAMES.get(where, "")
+        line = f"  {human(place.size):>9}    {where}" + (f"  · {name}" if name else "")
+        lines.append(line)
+        big = [(n, b) for n, b in place.parts if b >= 500 * 10**6]
+        if big:
+            lines.append(" " * 15 + "biggest: " + ", ".join(f"{n} {human(b)}" for n, b in big))
+    rest = r.places[_WHY_ROWS:]
+    if rest:
+        lines.append(f"  {human(sum(p.size for p in rest)):>9}    {len(rest)} other places")
+    if vol and r.unmeasured >= 10**9:
+        lines.append(f"  {human(r.unmeasured):>9}    not measured: Mail, Messages, sandboxed "
+                     "apps' data (~/Library/Containers), Docker, and system files "
+                     "macOS keeps private")
 
+    lines += ["", "Why deleting files might not free space"]
     t = r.trash
     if t.items is None:
-        lines.append("  • The Trash: couldn't look (macOS didn't allow it).")
+        lines.append("  ?  The Trash: macOS didn't let disksage look.")
     elif t.items == 0:
-        lines.append("  • The Trash is empty.")
+        lines.append("  ✓  The Trash is empty.")
     else:
-        size = f", {human(t.size)}" if t.size else ""
-        lines.append(f"  • {t.items} item(s) in the Trash{size}. Their space comes back when "
-                     "the Trash is emptied.")
-
+        size = f" ({human(t.size)})" if t.size else ""
+        lines.append(f"  !  {t.items} item(s) in the Trash{size} still use space.")
+        todo.append("Empty the Trash (Finder > Empty Trash).")
+    snaps = r.snapshots
+    if snaps is not None:
+        if snaps.time_machine:
+            lines.append(f"  !  {len(snaps.time_machine)} Time Machine snapshot(s) keep files you "
+                         "deleted since they were taken. macOS removes them within a day.")
+            todo.append("Or remove the Time Machine snapshots now (they're also restore "
+                        "points): tmutil thinlocalsnapshots / 999999999999 4")
+        else:
+            lines.append("  ✓  No Time Machine snapshots are keeping deleted files.")
+        if prepared_update:
+            lines.append("  !  macOS has downloaded an update and is waiting to install it. "
+                         "Its files and snapshot hold space until then.")
+            todo.append("Install the waiting update: System Settings > General > "
+                        "Software Update, then restart.")
     if r.synced_desktop:
-        lines.append("  • Desktop & Documents are in iCloud Drive. After deleting there, the "
-                     "space can take a while to come back while iCloud catches up.")
-
-    if r.docker:
-        lines.append(f"  • Docker: {human(r.docker.reclaimable)} reclaimable by Docker's own count. "
-                     "Docker's disk image never shrinks by itself; `disksage clean` offers "
-                     "Docker's cleanup (volumes are never touched).")
-
+        lines.append("  i  Desktop and Documents sync with iCloud. Space from files you "
+                     "delete there comes back once iCloud has synced the change.")
+    if r.docker and r.docker.reclaimable >= 10**9:
+        lines.append(f"  !  Docker could free {human(r.docker.reclaimable)} (its own count). "
+                     "Its disk image doesn't shrink by itself.")
+        todo.append("Clear Docker's unused images and build cache: run `disksage clean` "
+                    "and tick Docker.")
     if r.runtimes:
         old = space.old_runtimes(r.runtimes, now)
         if old:
-            lines.append(f"  • Xcode keeps {len(old)} simulator runtime(s) not used in "
-                         f"{space.OLD_RUNTIME_DAYS // 30} months, "
-                         f"{human(sum(x.size for x in old))}:")
-            for x in sorted(old, key=lambda x: -x.size)[:6]:
-                used = f"last used {_ago(x.last_used)}" if x.last_used else "never used"
-                lines.append(f"      {human(x.size):>9}  {x.name}  · {used}")
-            lines.append(f"    Remove them with: xcrun simctl runtime delete "
-                         f"--notUsedSinceDays {space.OLD_RUNTIME_DAYS}")
-        else:
-            lines.append(f"  • Xcode simulator runtimes: {len(r.runtimes)}, all used recently.")
-    lines.append("")
-    lines.append("Snapshots and purgeable space have no exact size macOS will report without "
-                 "admin rights, so this can't add them up to the last byte.")
+            size = human(sum(x.size for x in old))
+            lines.append(f"  !  {len(old)} Xcode simulator(s) you haven't used in "
+                         f"{space.OLD_RUNTIME_DAYS // 30} months take {size}.")
+            todo.append(f"Remove old simulators: xcrun simctl runtime delete "
+                        f"--notUsedSinceDays {space.OLD_RUNTIME_DAYS}")
+
+    todo.append("Run `disksage` to clear caches and old project folders in the places above.")
+    lines += ["", "What you can do"]
+    lines += [f"  {n}. {step}" for n, step in enumerate(todo, 1)]
     return lines
 
 
 def cmd_why(args) -> int:
     """Where space goes that no folder shows: purgeable space, snapshots, the
     Trash, iCloud, Docker and Xcode. Only reads."""
-    r = space.report()
+    con = None if args.json else _console()
+    measuring = (con.status("Measuring your folders…", spinner="dots") if con
+                 else contextlib.nullcontext())
+    with measuring as status:
+        def on_place(path):
+            if status is not None:
+                status.update(f"Measuring {_short_path(path)}…")
+        r = space.report(on_place)
     if args.json:
         cap = r.capacity
         print(json.dumps({
@@ -1618,6 +1677,10 @@ def cmd_why(args) -> int:
             "docker_reclaimable_bytes": r.docker.reclaimable if r.docker else None,
             "simulator_runtimes": [asdict(x) for x in r.runtimes] if r.runtimes else None,
             "icloud_desktop_and_documents": r.synced_desktop,
+            "volumes_used_bytes": r.volumes,
+            "places": [{"path": p.path, "bytes": p.size,
+                        **({"biggest": dict(p.parts)} if p.parts else {})} for p in r.places],
+            "unmeasured_bytes": r.unmeasured,
         }, indent=2))
         return 0
     print("\n".join(_why_lines(r)))

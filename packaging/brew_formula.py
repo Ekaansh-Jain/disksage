@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Write the Homebrew formula for a disksage release published on PyPI.
 
-    python3 packaging/brew_formula.py 0.4.0 > Formula/disksage.rb
+    python3 packaging/brew_formula.py 0.4.0 [dist/disksage-0.4.0-py3-none-any.whl] > disksage.rb
 
 Homebrew installs Python apps into their own virtualenv from source archives,
 so the formula lists every dependency as a `resource` with its sdist's URL and
 sha256. This reads them from PyPI: the version of each dependency is the
 newest one that a fresh install of disksage resolves to (read with
-`pip install --dry-run --report`). Standard library only, besides pip.
+`pip install --dry-run --report`). Give the wheel a release just built and
+the dependencies are resolved from it, so pip never waits for PyPI's index
+to list the new version (it can lag the JSON API by many minutes).
+Standard library only, besides pip.
 """
 
 from __future__ import annotations
@@ -16,6 +19,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 
 HEADER = '''class Disksage < Formula
@@ -44,20 +48,29 @@ end
 '''
 
 
-def sdist(name: str, version: str) -> tuple[str, str]:
-    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json", timeout=30) as r:
-        data = json.load(r)
+def sdist(name: str, version: str, tries: int = 1) -> tuple[str, str]:
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/{version}/json",
+                                        timeout=30) as r:
+                data = json.load(r)
+            break
+        except OSError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(15)
     for f in data["urls"]:
         if f["packagetype"] == "sdist":
             return f["url"], f["digests"]["sha256"]
     raise SystemExit(f"{name} {version} has no source archive on PyPI")
 
 
-def resolved(version: str) -> dict[str, str]:
-    """{name: version} of everything `pip install disksage==version` brings."""
+def resolved(requirement: str) -> dict[str, str]:
+    """{name: version} of everything installing `requirement` brings."""
     with tempfile.NamedTemporaryFile(suffix=".json") as report:
         subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--dry-run",
-                        "--ignore-installed", "--report", report.name, f"disksage=={version}"],
+                        "--ignore-installed", "--no-cache-dir", "--report", report.name,
+                        requirement],
                        check=True)
         data = json.load(open(report.name))
     return {item["metadata"]["name"].lower(): item["metadata"]["version"]
@@ -65,12 +78,13 @@ def resolved(version: str) -> dict[str, str]:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
     version = sys.argv[1]
-    url, sha = sdist("disksage", version)
+    requirement = sys.argv[2] if len(sys.argv) == 3 else f"disksage=={version}"
+    url, sha = sdist("disksage", version, tries=20)
     out = [HEADER.format(url=url, sha256=sha)]
-    for name, ver in sorted(resolved(version).items()):
+    for name, ver in sorted(resolved(requirement).items()):
         if name == "disksage":
             continue
         r_url, r_sha = sdist(name, ver)

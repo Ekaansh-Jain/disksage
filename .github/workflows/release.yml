@@ -80,14 +80,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.x"
-      - name: Write the formula (waits for PyPI to list the release)
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+      - name: Write the formula (dependencies resolved from the wheel just built)
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          for i in $(seq 1 20); do
-            python packaging/brew_formula.py "$version" > disksage.rb && break
-            sleep 15
-          done
-          test -s disksage.rb && cat disksage.rb
+          python packaging/brew_formula.py "${GITHUB_REF_NAME#v}" dist/*.whl > disksage.rb
+          cat disksage.rb
       - name: Install it from a local tap and run its test
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"

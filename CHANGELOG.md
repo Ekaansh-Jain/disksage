@@ -2,6 +2,13 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-06
+
+### Fixed
+
+- `disksage why` no longer lists tiny places (a 4 KB `~/.gitconfig`) as rows. Places under 100 MB are added up into one "other places" line.
+- The Homebrew formula's test checks for what `why` prints now, so the formula is built and tested again on each release. 0.4.1's formula installed fine, but its test still looked for the old wording.
+
 ## [0.4.1] - 2026-12-06
 
 ### Changed

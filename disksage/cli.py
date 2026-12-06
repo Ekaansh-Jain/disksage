@@ -1593,7 +1593,8 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
             lines.append(f"  {human(extra):>9}  memory swap and update workspace "
                          "(macOS manages these)")
         lines.append(f"  {human(vol['data']):>9}  your apps and files:")
-    shown = r.places[:_WHY_ROWS]
+    # Rows for places that matter (100 MB and up); the rest is one line.
+    shown = [p for p in r.places[:_WHY_ROWS] if p.size >= 100 * 10**6]
     for place in shown:
         where = _short_path(place.path)
         name = _PLACE_NAMES.get(where, "")
@@ -1602,9 +1603,10 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
         big = [(n, b) for n, b in place.parts if b >= 500 * 10**6]
         if big:
             lines.append(" " * 15 + "biggest: " + ", ".join(f"{n} {human(b)}" for n, b in big))
-    rest = r.places[_WHY_ROWS:]
+    rest = r.places[len(shown):]
     if rest:
-        lines.append(f"  {human(sum(p.size for p in rest)):>9}    {len(rest)} other places")
+        lines.append(f"  {human(sum(p.size for p in rest)):>9}    {len(rest)} other "
+                     f"place{'s' if len(rest) != 1 else ''}")
     if vol and r.unmeasured >= 10**9:
         lines.append(f"  {human(r.unmeasured):>9}    not measured: Mail, Messages, sandboxed "
                      "apps' data (~/Library/Containers), Docker, and system files "

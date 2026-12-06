@@ -1899,3 +1899,23 @@ def test_sort_works_from_inside_the_folder_with_no_log_yet(monkeypatch, tmp_path
     files = downloads.classify(downloads.collect(root)[0], apps={})
     done = downloads.apply_sort(downloads.plan_sort(files, root), root)
     assert [os.path.relpath(d, root) for _, d in done] == ["PDFs/x.pdf"]
+
+
+def test_why_folds_tiny_places_into_one_line():
+    from disksage import space
+    places = [space.Place("/Applications", 9 * 10**9),
+              space.Place(os.path.join(HOME, ".gitconfig"), 4096),
+              space.Place(os.path.join(HOME, ".bazelrc"), 4096)]
+    text = " ".join(" ".join(cli._why_lines(_why_report(places=places))).split())
+    assert "9.0 GB /Applications" in text
+    assert ".gitconfig" not in text and "2 other places" in text
+
+
+def test_the_homebrew_test_matches_what_why_prints():
+    import pathlib
+    import re
+    formula = pathlib.Path(__file__).parent.parent / "packaging" / "brew_formula.py"
+    expected = re.search(r'assert_match "([^"]+)", shell_output\("#\{bin\}/disksage why"\)',
+                         formula.read_text()).group(1)
+    assert expected in "\n".join(cli._why_lines(_why_report()))
+

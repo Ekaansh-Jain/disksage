@@ -361,6 +361,11 @@ def _setup_local(questionary) -> dict:
 def cmd_doctor(args=None) -> int:
     """Show the active provider and which local servers are reachable."""
     _echo(f"Active AI provider: {llm.describe()}")
+    reminder = watch.status()
+    if reminder.installed:
+        _echo(f"Reminder: once a {reminder.every or 'month'}"
+              + (f", but it can't run: {reminder.broken}. `disksage watch` fixes it."
+                 if reminder.broken else ", working."))
     _echo("Scanning local ports (Ollama, LM Studio, llama.cpp, Jan, …)…")
     servers = llm.detect_local_servers()
     if not servers:
@@ -1118,6 +1123,9 @@ def _clean(result: ScanResult, args, con) -> int:
                       + (f" ({last})" if last else ""))
                 done += 1
                 continue
+            if not os.path.lexists(it.path):
+                _echo(f"  already gone: {_short_path(it.path)} (removed since the scan)")
+                continue
             ok, reason = is_safe_to_trash(it.path)   # safety floor, re-checked at execution
             if not ok:
                 _echo(f"  skipped (protected): {_short_path(it.path)} — {reason}")
@@ -1615,6 +1623,14 @@ def cmd_downloads(args) -> int:
         _echo(f"  {_n(folders, 'folder')} left alone: they may be projects or apps you unzipped.")
 
     picked = _pick_downloads(files)
+    lonely = downloads.last_copies(picked, files)
+    if lonely:
+        names = ", ".join(f.name for f in lonely[:3]) + (" …" if len(lonely) > 3 else "")
+        _echo(f"\n⚠️  You ticked every copy of {_n(len(lonely), 'file')} ({names}), so no "
+              "copy would be left.")
+        if _ask(f"Keep one copy of {_v(len(lonely), 'it', 'each')}? [Y/n] ") not in ("n", "no"):
+            picked = [f for f in picked if f not in lonely]
+            _echo(f"Keeping {names}.")
     if not picked:
         _echo("\nNothing selected. Nothing changed.")
         return 0
@@ -1636,6 +1652,9 @@ def cmd_downloads(args) -> int:
     trashed = moved = 0
     try:
         for n, f in enumerate(picked, 1):
+            if not os.path.lexists(f.path):
+                _echo(f"  already gone: {f.name}")
+                continue
             ok, reason = is_safe_to_trash(f.path)
             if not ok:
                 _echo(f"  skipped (protected): {f.name} — {reason}")
@@ -1865,6 +1884,14 @@ def cmd_watch(args) -> int:
     if args.uninstall:
         _echo("Reminder removed." if watch.uninstall() else "There was no reminder set up.")
         return 0
+    reminder = watch.status()
+    if reminder.broken and not args.notify:
+        # Typically a `brew upgrade` that deleted the version it ran from.
+        # Point it at the disksage running now, on the same schedule.
+        ok, msg = watch.install(reminder.every or "month")
+        _echo(f"The reminder couldn't run ({reminder.broken}). "
+              + ("Fixed it: it now starts this disksage." if ok
+                 else f"Couldn't fix it: {msg}. Run disksage watch --install."))
     now, last = watch.measure(), watch.load_last()
     text = watch.message(now, last)
     watch.save(now)
@@ -1872,8 +1899,11 @@ def cmd_watch(args) -> int:
         watch.notify(text)
     else:
         _echo(text)
-        if not os.path.exists(watch.AGENT):
+        if not reminder.installed:
             _echo("Get this as a monthly notification: disksage watch --install")
+        else:
+            _echo(f"The reminder is on: once a {reminder.every or 'month'}. "
+                  "To stop it: disksage watch --uninstall")
     return 0
 
 

@@ -316,6 +316,18 @@ def _quick_count_one(root: str) -> tuple[int, int]:
     return count, total
 
 
+def last_copies(picked: list[DownloadFile], files: list[DownloadFile]) -> list[DownloadFile]:
+    """The files in `picked` that are the one that stays of a set of exact
+    copies, when every copy of them is picked too: moving all of them leaves
+    no copy of the file at all (ticking "all" in the checklist does that)."""
+    chosen = {f.path for f in picked}
+    copies: dict[str, list[str]] = {}
+    for f in files:
+        if f.group == COPY and f.original:
+            copies.setdefault(f.original, []).append(f.path)
+    return [f for f in picked if f.path in copies and all(c in chosen for c in copies[f.path])]
+
+
 # ---- sorting into folders, and back ----
 
 SORT_FOLDERS = {
@@ -406,14 +418,29 @@ def apply_sort(moves: list[tuple[str, str]], root: str,
                 data["folders"].append(folder)
             if os.path.lexists(dst) or not os.path.lexists(src):
                 continue
-            os.rename(src, dst)
-            done.append((src, dst))
+            # Logged before it happens, so a crash or power cut mid-sort can
+            # always be undone: a logged move that never happened has no
+            # file at `dst`, and undo skips it.
             data["moves"].append([src, dst])
+            _save_log(data, log)
+            try:
+                os.rename(src, dst)
+            except OSError:
+                data["moves"].pop()
+                raise
+            done.append((src, dst))
     finally:
-        os.makedirs(os.path.dirname(log), exist_ok=True)
-        with open(log, "w") as fh:
-            json.dump(data, fh, indent=1)
+        _save_log(data, log)
     return done
+
+
+def _save_log(data: dict, log: str) -> None:
+    """Write the log whole or not at all (a half-written log can't be undone)."""
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    tmp = f"{log}.{os.getpid()}.tmp"
+    with open(tmp, "w") as fh:
+        json.dump(data, fh, indent=1)
+    os.replace(tmp, log)
 
 
 def undo_sort(log: str | None = None) -> tuple[int, list[str]]:

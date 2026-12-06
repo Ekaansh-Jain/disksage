@@ -2044,3 +2044,113 @@ def test_wrapping_keeps_quoted_commands_whole(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_columns", lambda: 36)
     cli._echo("~/Downloads has 313 loose files. `disksage downloads` finds them.")
     assert "`disksage downloads`" in capsys.readouterr().out
+
+
+# ---- 0.4.3: edge cases ----
+
+def _identical_downloads(tmp_path):
+    from disksage import downloads
+    root = tmp_path / "dl"
+    root.mkdir()
+    data = os.urandom(300_000)
+    (root / "report.pdf").write_bytes(data)
+    (root / "report (1).pdf").write_bytes(data)
+    os.utime(root / "report.pdf", (1_700_000_000, 1_700_000_000))
+    files, _ = downloads.collect(str(root))
+    return downloads, downloads.classify(files)
+
+
+def test_ticking_every_copy_of_a_download_is_noticed(tmp_path):
+    downloads, files = _identical_downloads(tmp_path)
+    keeper = next(f for f in files if f.group != downloads.COPY)
+    copy = next(f for f in files if f.group == downloads.COPY)
+    assert downloads.last_copies(files, files) == [keeper]       # "tick all"
+    assert downloads.last_copies([copy], files) == []            # the default: a copy stays
+    assert downloads.last_copies([keeper], files) == []          # its copy stays
+
+
+def test_downloads_keeps_one_copy_when_all_are_ticked(monkeypatch, tmp_path, capsys):
+    downloads, files = _identical_downloads(tmp_path)
+    monkeypatch.setattr(cli, "_pick_downloads", lambda fs: list(fs))
+    trashed = []
+    monkeypatch.setattr(cli, "trash", trashed.append)
+    monkeypatch.setattr(cli, "is_safe_to_trash", lambda p: (True, ""))
+    monkeypatch.setattr(cli, "_report_freed", lambda *a, **k: None)
+    answers = iter(["", "yes"])                    # Enter keeps one; then confirm
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert cli.main(["downloads", "--root", str(tmp_path / "dl")]) == 0
+    assert [os.path.basename(p) for p in trashed] == ["report (1).pdf"]
+    assert "every copy" in capsys.readouterr().out
+
+
+def test_reminder_uses_homebrews_stable_path():
+    from disksage import watch
+    cellar = "/opt/homebrew/Cellar/disksage/0.4.2/libexec/bin/python"
+    assert watch.stable_python(cellar, exists=lambda p: True) == \
+        "/opt/homebrew/opt/disksage/libexec/bin/python"
+    assert watch.stable_python(cellar, exists=lambda p: False) == cellar
+    venv = "/Users/me/.local/pipx/venvs/disksage/bin/python"
+    assert watch.stable_python(venv) == venv
+
+
+def test_reminder_logs_errors_instead_of_hiding_them():
+    import plistlib
+
+    from disksage import watch
+    data = plistlib.loads(watch.agent_plist("month", python="/x/python"))
+    assert data["StandardErrorPath"] == watch.LOG != os.devnull
+
+
+def test_broken_reminder_is_detected_and_repaired(monkeypatch, tmp_path, capsys):
+    from disksage import watch
+    agent = tmp_path / "disksage.watch.plist"
+    agent.write_bytes(watch.agent_plist("week", python="/gone/Cellar/disksage/0.4.2/python"))
+    st = watch.status(str(agent))
+    assert st.installed and st.every == "week" and "no longer exists" in st.broken
+    assert watch.status(str(tmp_path / "none.plist")).installed is False
+
+    monkeypatch.setattr(watch, "AGENT", str(agent))
+    repaired = []
+    monkeypatch.setattr(watch, "install", lambda every: repaired.append(every) or (True, ""))
+    monkeypatch.setattr(watch, "measure", lambda: watch.Check(0, 1, 2, 0, 0))
+    monkeypatch.setattr(watch, "save", lambda c: None)
+    assert cli.main(["watch"]) == 0
+    assert repaired == ["week"] and "Fixed it" in capsys.readouterr().out
+
+
+def test_items_gone_since_the_scan_say_so(monkeypatch, capsys):
+    gone = os.path.join(HOME, "was-here", "node_modules")
+    it = cli.Item(path=gone, size=30 * MB, kind="dir", tier="review", label="Node packages",
+                  why="", source="knowledge")
+    result = cli.ScanResult(items=[it])
+    monkeypatch.setattr(cli, "_tui_available", lambda: False)
+    monkeypatch.setattr(cli, "_select_prompts", lambda items: list(items))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "yes")
+    monkeypatch.setattr(cli, "_report_freed", lambda *a, **k: None)
+    args = cli.argparse.Namespace(dry_run=False)
+    assert cli._clean(result, args, None) == 0
+    out = capsys.readouterr().out
+    assert "already gone" in out and "protected" not in out
+
+
+def test_sort_log_is_written_before_each_move(monkeypatch, tmp_path):
+    from disksage import downloads
+    root = tmp_path / "dl"
+    root.mkdir()
+    for name in ("a.pdf", "b.pdf"):
+        (root / name).write_bytes(b"x")
+    log = str(tmp_path / "sort.json")
+    moves = [(str(root / n), str(root / "PDFs" / n)) for n in ("a.pdf", "b.pdf")]
+    real_rename, count = os.rename, []
+
+    def crash_on_second(src, dst):
+        count.append(src)
+        if len(count) == 2:
+            raise KeyboardInterrupt          # power cut, Ctrl+C, …
+        real_rename(src, dst)
+    monkeypatch.setattr(downloads.os, "rename", crash_on_second)
+    with pytest.raises(KeyboardInterrupt):
+        downloads.apply_sort(moves, str(root), log=log)
+    monkeypatch.setattr(downloads.os, "rename", real_rename)
+    assert downloads.undo_sort(log=log) == (1, [])
+    assert sorted(os.listdir(root)) == ["a.pdf", "b.pdf"]

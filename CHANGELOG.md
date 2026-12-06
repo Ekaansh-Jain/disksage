@@ -19,6 +19,10 @@ Notable changes to disksage. The format follows [Keep a Changelog](https://keepa
 
 ### Fixed
 
+- `disksage downloads` no longer lets every copy of a file go: ticking "all" ticked the copy meant to stay as well. When every copy of a file is ticked, it asks to keep one (Enter keeps it).
+- The monthly reminder survives `brew upgrade`. It started the Python inside Homebrew's versioned folder, which the upgrade deletes, and failed without a word. It now starts Homebrew's stable path, writes errors to a log instead of discarding them, and `disksage watch` repairs a reminder that can't run. `disksage doctor` says whether the reminder works.
+- Something you deleted between the scan and `clean` shows as "already gone", not "skipped (protected)".
+- `downloads --sort` writes its undo record before each move, all at once, so a crash or power cut mid-sort can still be undone.
 - "Yours to judge" in the summary was white, so it disappeared on a light terminal. Every color is now one the terminal's own theme sets, light or dark, and both checklists use the same colors.
 
 ## [0.4.2] - 2026-12-06

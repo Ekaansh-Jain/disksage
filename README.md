@@ -14,7 +14,15 @@ Needs macOS and Python 3.10 or newer.
 pipx install disksage
 ```
 
-With Homebrew: `brew install ekaansh-jain/disksage/disksage`. Or run it once without installing anything: `uvx disksage`. To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
+Or run it once without installing anything: `uvx disksage`.
+
+With Homebrew (it asks you to trust a tap that isn't Homebrew's own once):
+
+```bash
+brew tap ekaansh-jain/disksage
+brew trust ekaansh-jain/disksage
+brew install disksage
+``` To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
 
 ## Use
 
@@ -78,22 +86,33 @@ Exact copies (the contents match a file that stays), installers for apps you alr
 
 ## Where did my space go?
 
-Free space often rises by less than you deleted. `disksage why` shows what no folder scan can:
+`disksage why` measures where your disk's space is, then lists what can keep space after you delete files, and what to do about each:
 
 ```text
-33.7 GB free of 245.1 GB.
-  + 1.9 GB purgeable: macOS frees this by itself the moment an app needs room (snapshots, caches), so you have 35.6 GB to use.
+Your disk: 245.1 GB  ·  211.5 GB used  ·  33.6 GB free
 
-What can keep space after you delete things:
-  • 2 Time Machine local snapshot(s). Files deleted since a snapshot was taken stay on disk until it goes; …
-      tmutil thinlocalsnapshots / 999999999999 4
-  • 6 item(s) in the Trash, 2.4 GB. Their space comes back when the Trash is emptied.
-  • Desktop & Documents are in iCloud Drive. After deleting there, the space can take a while to come back while iCloud catches up.
-  • Xcode keeps 3 simulator runtime(s) not used in 6 months, 21.4 GB:
-    Remove them with: xcrun simctl runtime delete --notUsedSinceDays 180
+Where the 211.5 GB is
+    18.0 GB  macOS itself (locked; it can't be changed or cleaned)
+    15.7 GB  macOS startup files and a downloaded macOS update
+   171.9 GB  your apps and files:
+    40.1 GB    ~/Library/Application Support  · apps' data
+               biggest: Claude 12.7 GB, Google 12.5 GB, minecraft 2.6 GB
+    17.1 GB    ~/Desktop
+     9.0 GB    /Applications  · apps
+    …
+    69.9 GB    not measured: Mail, Messages, sandboxed apps' data (~/Library/Containers), …
+
+Why deleting files might not free space
+  ✓  The Trash is empty.
+  ✓  No Time Machine snapshots are keeping deleted files.
+  !  macOS has downloaded an update and is waiting to install it. Its files and snapshot hold space until then.
+
+What you can do
+  1. Install the waiting update: System Settings > General > Software Update, then restart.
+  2. Run `disksage` to clear caches and old project folders in the places above.
 ```
 
-It only reads. Docker's reclaimable space is listed too, from Docker's own numbers.
+It takes about half a minute, and only reads. It never opens other apps' private data (Mail, Messages, `~/Library/Containers`), so that part is shown as one unmeasured total. Docker's reclaimable space and old Xcode simulators are listed when you have them.
 
 ## A monthly reminder
 

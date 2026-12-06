@@ -2,6 +2,13 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.1] - 2026-12-06
+
+### Changed
+
+- `disksage why` now says where your space is, with sizes. It shows macOS's own parts (the locked system, startup files and downloaded updates, swap), then your apps and files folder by folder, with the biggest apps inside `~/Library/Application Support`, and one total for what macOS keeps private (Mail, Messages, sandboxed apps). Below that, a ✓ or ! for each thing that can keep space after you delete, and numbered steps for what to do. It takes about half a minute and only reads.
+- When macOS has downloaded an update and is waiting to install it, `why` says so: its files and snapshot hold space until it's installed.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added

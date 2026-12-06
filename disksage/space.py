@@ -1,4 +1,4 @@
-"""`disksage why`: where space goes that no folder shows.
+"""`disksage why`: where your disk's space is, and what keeps it after you delete.
 
 After a big clean, free space often rises by less than what was deleted.
 The usual reasons are outside any folder a scan can see:
@@ -204,6 +204,105 @@ def old_runtimes(runtimes: list[Runtime], now: float | None = None,
     return [r for r in runtimes if r.last_used is None or now - r.last_used > days * 86400]
 
 
+# ---- where the used space is ----
+
+# The startup disk's volumes, as df reports them. Every one shares the same
+# space, so their used sizes add up to what the disk has used.
+VOLUMES = {
+    "/": "system",
+    "/System/Volumes/Preboot": "preboot",
+    "/System/Volumes/VM": "vm",
+    "/System/Volumes/Update": "update",
+    "/System/Volumes/Data": "data",
+}
+
+# ~/Library folders that hold other apps' private data. Reading them makes
+# macOS ask for permission (or is slow, or both), so they're never measured.
+PRIVATE_LIBRARY = {
+    "Containers", "Group Containers", "Mail", "Messages", "Safari", "Cookies",
+    "Calendars", "Accounts", "IdentityServices", "Suggestions", "Reminders", "Passes",
+    "PersonalizationPortrait", "HomeKit", "Sharing", "Metadata", "Biome", "Daemon Containers",
+}
+# Folders outside home worth measuring: apps, shared app data, package managers.
+SYSTEM_PLACES = ("/Applications", "/Library", "/opt/homebrew", "/usr/local")
+
+
+def volumes(output: str | None = None) -> dict[str, int] | None:
+    """Used bytes of each volume on the startup disk, by role (see VOLUMES).
+    None when df can't say (not macOS)."""
+    if output is None:
+        if sys.platform != "darwin":
+            return None
+        try:
+            output = subprocess.run(["df", "-k", *VOLUMES], capture_output=True, text=True,
+                                    timeout=15).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+    used = {}
+    for line in output.splitlines()[1:]:
+        fields = line.split()
+        if len(fields) >= 6 and fields[-1] in VOLUMES and fields[2].isdigit():
+            used[VOLUMES[fields[-1]]] = int(fields[2]) * 1024
+    return used if "data" in used else None
+
+
+@dataclass
+class Place:
+    path: str
+    size: int
+    parts: list[tuple[str, int]] = field(default_factory=list)   # biggest inside, for app data
+
+
+def measure_places(on_place=None) -> list[Place]:
+    """Bytes on disk of everything in your home folder (each top-level item,
+    and ~/Library's folders one by one, except other apps' private data),
+    plus /Applications, /Library and package managers. Hard links count once.
+    `on_place(path)` is called before each one, for progress."""
+    seen: set[tuple[int, int]] = set()
+    places: list[Place] = []
+
+    def measure(path: str, parts: bool = False) -> None:
+        if on_place:
+            on_place(path)
+        try:
+            if os.path.islink(path):
+                return
+            if parts and os.path.isdir(path):
+                inner = []
+                with os.scandir(path) as it:
+                    children = list(it)
+                for child in children:
+                    inner.append((child.name, dir_size(child.path, seen=seen)))
+                inner.sort(key=lambda x: -x[1])
+                places.append(Place(path, sum(n for _, n in inner), inner[:3]))
+            else:
+                places.append(Place(path, dir_size(path, seen=seen)))
+        except OSError:
+            pass
+
+    try:
+        home_entries = sorted(os.scandir(HOME), key=lambda e: e.name)
+    except OSError:
+        home_entries = []
+    for entry in home_entries:
+        if entry.name in ("Library", ".Trash"):
+            continue
+        measure(entry.path)
+    library = os.path.join(HOME, "Library")
+    try:
+        library_entries = sorted(os.scandir(library), key=lambda e: e.name)
+    except OSError:
+        library_entries = []
+    for entry in library_entries:
+        if entry.name in PRIVATE_LIBRARY or not entry.is_dir(follow_symlinks=False):
+            continue
+        measure(entry.path, parts=entry.name == "Application Support")
+    for path in SYSTEM_PLACES:
+        if os.path.isdir(path):
+            measure(path)
+    return sorted((p for p in places if p.size > 0), key=lambda p: -p.size)
+
+
 @dataclass
 class Report:
     capacity: Capacity
@@ -212,10 +311,22 @@ class Report:
     docker: tools.DockerReport | None
     runtimes: list[Runtime] | None
     synced_desktop: bool
+    volumes: dict[str, int] | None = None
+    places: list[Place] = field(default_factory=list)
+
+    @property
+    def unmeasured(self) -> int:
+        """Data-volume bytes no measured folder accounts for: other apps'
+        private data, system files outside the measured places, and space
+        snapshots keep."""
+        if not self.volumes:
+            return 0
+        return max(0, self.volumes["data"] - sum(p.size for p in self.places))
 
 
-def report() -> Report:
+def report(on_place=None) -> Report:
     from .safety import in_synced_folder
     return Report(capacity(), local_snapshots(), trash_info(), tools.docker_report(),
                   simulator_runtimes(),
-                  any(in_synced_folder(os.path.join(HOME, d)) for d in ("Desktop", "Documents")))
+                  any(in_synced_folder(os.path.join(HOME, d)) for d in ("Desktop", "Documents")),
+                  volumes(), measure_places(on_place))

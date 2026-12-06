@@ -1679,23 +1679,89 @@ def test_old_simulator_runtimes_are_found():
     assert any(r.name == "iphone 17.5" or r.name.endswith("17.5") for r in runtimes)
 
 
-def test_why_explains_what_holds_space():
+def _why_report(**kw):
     from disksage import space, tools
-    r = space.Report(
-        space.Capacity(total=500 * 10**9, free=20 * 10**9, important=26 * 10**9),
-        space.Snapshots(time_machine=["com.apple.TimeMachine.x"],
-                        system_update=["com.apple.os.update-A", "com.apple.os.update-B"]),
-        space.TrashInfo(4, 3 * 10**9),
-        tools.DockerReport((("Images", "5GB", "4GB"),), 4 * 10**9),
-        [space.Runtime("iOS 17.5", "A", 7 * 10**9, None)],
-        synced_desktop=True)
-    text = " ".join(" ".join(cli._why_lines(r)).split())
-    assert "6.0 GB purgeable" in text and "26.0 GB to use" in text
-    assert "tmutil thinlocalsnapshots" in text
-    assert "1 extra snapshot" in text
-    assert "4 item(s) in the Trash, 3.0 GB" in text
-    assert "iCloud" in text and "Docker: 4.0 GB" in text
+    base = dict(
+        capacity=space.Capacity(total=500 * 10**9, free=20 * 10**9, important=26 * 10**9),
+        snapshots=space.Snapshots(time_machine=["com.apple.TimeMachine.x"],
+                                  system_update=["com.apple.os.update-A",
+                                                 "com.apple.os.update-MSUPrepareUpdate"]),
+        trash=space.TrashInfo(4, 3 * 10**9),
+        docker=tools.DockerReport((("Images", "5GB", "4GB"),), 4 * 10**9),
+        runtimes=[space.Runtime("iOS 17.5", "A", 7 * 10**9, None)],
+        synced_desktop=True,
+        volumes={"system": 18 * 10**9, "preboot": 15 * 10**9, "vm": 2 * 10**9,
+                 "update": 10**9, "data": 444 * 10**9},
+        places=[space.Place(os.path.join(HOME, "Library/Application Support"), 40 * 10**9,
+                            [("Claude", 13 * 10**9), ("Google", 12 * 10**9), ("tiny", 10**6)]),
+                space.Place(os.path.join(HOME, "Desktop"), 17 * 10**9),
+                space.Place("/Applications", 9 * 10**9)])
+    base.update(kw)
+    return space.Report(**base)
+
+
+def test_why_says_where_the_space_is_and_what_to_do():
+    text = "\n".join(cli._why_lines(_why_report()))
+    flat = " ".join(text.split())
+    # Where it is: macOS's own parts, then folders, then what couldn't be read.
+    assert "480.0 GB used" in flat and "really have 26.0 GB" in flat
+    assert "18.0 GB macOS itself" in flat
+    assert "15.0 GB macOS startup files and a downloaded macOS update" in flat
+    assert "40.0 GB ~/Library/Application Support · apps' data" in flat
+    assert "biggest: Claude 13.0 GB, Google 12.0 GB" in flat and "tiny" not in flat
+    assert "17.0 GB ~/Desktop" in flat
+    assert "378.0 GB not measured" in flat                     # 444 - 66 measured
+    # Why space can stay used, then numbered steps.
+    assert "4 item(s) in the Trash (3.0 GB)" in flat
+    assert "macOS has downloaded an update" in flat
+    assert "Docker could free 4.0 GB" in flat
+    assert "1 Xcode simulator(s)" in flat
+    steps = text.split("What you can do", 1)[1].strip().splitlines()
+    assert steps[0].strip().startswith("1. Empty the Trash")
+    assert "tmutil thinlocalsnapshots" in text and "Software Update" in text
     assert "simctl runtime delete --notUsedSinceDays 180" in text
+    assert steps[-1].strip().endswith("in the places above.")
+
+
+def test_why_with_nothing_holding_space_says_so():
+    from disksage import space
+    text = " ".join(" ".join(cli._why_lines(_why_report(
+        snapshots=space.Snapshots(system_update=["com.apple.os.update-A"]),
+        trash=space.TrashInfo(0, 0), docker=None, runtimes=None, synced_desktop=False,
+    ))).split())
+    assert "✓ The Trash is empty." in text
+    assert "✓ No Time Machine snapshots" in text
+    assert "downloaded an update" not in text and "a downloaded macOS update" not in text
+    assert "1. Run `disksage`" in text
+
+
+def test_volumes_are_read_from_df():
+    from disksage import space
+    out = ("Filesystem 1024-blocks Used Available Capacity iused ifree %iused Mounted on\n"
+           "/dev/disk3s1s1 239362496 17572040 32873484 35% 453127 328734840 0% /\n"
+           "/dev/disk3s2 239362496 15313576 32873484 32% 1599 328734840 0% /System/Volumes/Preboot\n"
+           "/dev/disk3s5 239362496 167829924 32873484 84% 2261107 328734840 1% /System/Volumes/Data\n")
+    assert space.volumes(out) == {"system": 17572040 * 1024, "preboot": 15313576 * 1024,
+                                  "data": 167829924 * 1024}
+    assert space.volumes("nonsense") is None
+
+
+def test_places_measure_home_and_skip_private_app_data(monkeypatch):
+    from disksage import space
+    home = tempfile.mkdtemp(dir=HOME, prefix=".why_home_")
+    monkeypatch.setattr(space, "HOME", home)
+    monkeypatch.setattr(space, "SYSTEM_PLACES", ())
+    _make(os.path.join(home, "Desktop", "big.bin"), os.urandom(200_000))
+    _make(os.path.join(home, "Library/Application Support/Claude/vm.img"), os.urandom(300_000))
+    _make(os.path.join(home, "Library/Application Support/Small/x"), os.urandom(5_000))
+    _make(os.path.join(home, "Library/Containers/com.secret/data"), os.urandom(400_000))
+    _make(os.path.join(home, ".Trash", "old"), os.urandom(100_000))
+    seen = []
+    places = {os.path.relpath(p.path, home): p for p in space.measure_places(seen.append)}
+    assert set(places) == {"Desktop", "Library/Application Support"}
+    assert places["Library/Application Support"].parts[0][0] == "Claude"
+    assert places["Library/Application Support"].size >= 305_000
+    assert not any("Containers" in s or ".Trash" in s for s in seen)
 
 
 def test_why_runs_and_prints_json(monkeypatch, capsys):
@@ -1703,11 +1769,15 @@ def test_why_runs_and_prints_json(monkeypatch, capsys):
     monkeypatch.setattr(space, "local_snapshots", lambda output=None: space.Snapshots())
     monkeypatch.setattr(space, "simulator_runtimes", lambda output=None: None)
     monkeypatch.setattr(space, "trash_info", lambda trash=None: space.TrashInfo(0, 0))
+    monkeypatch.setattr(space, "measure_places", lambda on_place=None: [
+        space.Place(os.path.join(HOME, "Desktop"), 10**9)])
     assert cli.main(["why", "--json"]) == 0
     data = json.loads(capsys.readouterr().out)
     assert data["free_bytes"] > 0 and data["trash"]["items"] == 0
+    assert data["places"][0]["bytes"] == 10**9
     assert cli.main(["why"]) == 0
-    assert "free of" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "Your disk:" in out and "What you can do" in out
 
 
 def _old_file(path, data=b"x"):

@@ -2,6 +2,12 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-06
+
+### Changed
+
+- On macOS, items go to the Trash through the system's own `FileManager.trashItem`, the way current Mac apps do it, instead of send2trash's deprecated Carbon call. Nothing extra to install: it's called with ctypes. If macOS refuses, the old route gets a try before the error is shown (it has worked on iCloud Drive where the new one didn't), and on other systems send2trash is used as before.
+
 ## [0.3.1] - 2026-12-06
 
 ### Fixed

@@ -199,8 +199,26 @@ def tracked_file_count(path: str, timeout: float = 8.0) -> int:
 
 
 def trash(path: str) -> None:
-    """Reversible delete. Raises on failure so the caller can report it."""
+    """Reversible delete. Raises on failure so the caller can report it.
+
+    On macOS this uses the system's own FileManager.trashItem (as Finder-era
+    apps do today); send2trash is the fallback, and the only way elsewhere.
+    Where macOS refuses, send2trash's older route sometimes still works (it
+    has on iCloud Drive), so it gets a turn before the error is reported."""
     from send2trash import send2trash
+
+    from . import mactrash
+    try:
+        mactrash.trash(path)
+        return
+    except mactrash.Unavailable:
+        pass
+    except OSError as native:
+        try:
+            send2trash(path)
+        except Exception:
+            raise native from None
+        return
     send2trash(path)
 
 

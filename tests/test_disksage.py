@@ -1598,3 +1598,47 @@ def test_long_names_show_in_full_and_the_note_gives_way():
     title = cli._download_title(f, 140)
     assert "x " + name in title
     assert len(title) <= 140 and "same as FALLSEM" in title and "…" in title
+
+
+# ---- 0.3.2: the Trash ----
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS only")
+def test_native_trash_moves_a_file_to_the_trash():
+    from disksage import mactrash
+    d = tempfile.mkdtemp(dir=HOME, prefix=".reclaim_test_")
+    path = os.path.join(d, f"disksage-native-trash-{os.getpid()}.txt")
+    _make(path, b"bye")
+    landed = mactrash.trash(path)
+    try:
+        assert not os.path.exists(path)
+        assert os.path.exists(landed) and "/.Trash" in landed
+    finally:
+        if landed and os.path.exists(landed):
+            os.remove(landed)               # don't leave test files in your Trash
+    with pytest.raises(OSError):
+        mactrash.trash(path)               # gone: macOS says why
+
+
+def test_trash_falls_back_to_send2trash(monkeypatch):
+    import send2trash as s2t
+
+    from disksage import mactrash, safety
+    calls = []
+    monkeypatch.setattr(s2t, "send2trash", calls.append)
+
+    def unavailable(path):
+        raise mactrash.Unavailable("not macOS")
+    monkeypatch.setattr(mactrash, "trash", unavailable)
+    safety.trash("/x/one")
+
+    def refused(path):
+        raise OSError("refused")
+    monkeypatch.setattr(mactrash, "trash", refused)
+    safety.trash("/x/two")
+    assert calls == ["/x/one", "/x/two"]
+
+    def also_fails(path):
+        raise RuntimeError("legacy failed too")
+    monkeypatch.setattr(s2t, "send2trash", also_fails)
+    with pytest.raises(OSError, match="refused"):    # the clearer, macOS reason
+        safety.trash("/x/three")

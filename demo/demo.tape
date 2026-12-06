@@ -26,3 +26,8 @@ Type "disksage scan --no-ai"
 Sleep 400ms
 Enter
 Sleep 7s
+
+Type "disksage why"
+Sleep 400ms
+Enter
+Sleep 5s

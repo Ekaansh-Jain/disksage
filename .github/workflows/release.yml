@@ -66,3 +66,37 @@ jobs:
         run: >
           gh release create "$GITHUB_REF_NAME" dist/*
           --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+
+  # Builds the Homebrew formula from what was just published, installs it on a
+  # Mac and runs its test, then attaches it to the release. Copy it into the
+  # tap repo (Ekaansh-Jain/homebrew-disksage, Formula/disksage.rb) to ship it.
+  homebrew:
+    needs: github-release
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+      - name: Write the formula (waits for PyPI to list the release)
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for i in $(seq 1 20); do
+            python packaging/brew_formula.py "$version" > disksage.rb && break
+            sleep 15
+          done
+          test -s disksage.rb && cat disksage.rb
+      - name: Install it from a local tap and run its test
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew tap-new --no-git disksage/ci
+          cp disksage.rb "$(brew --repository)/Library/Taps/disksage/homebrew-ci/Formula/disksage.rb"
+          brew install --build-from-source disksage/ci/disksage
+          brew test disksage/ci/disksage
+      - name: Attach the formula to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" disksage.rb --repo "$GITHUB_REPOSITORY"

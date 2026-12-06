@@ -1,0 +1,147 @@
+"""`disksage watch`: a reminder, never a cleaner.
+
+`--install` adds a macOS LaunchAgent that runs `disksage watch --notify` once
+a month (or week). That run only measures: free space, and what ~/Downloads
+has collected since last time. It shows one notification and deletes
+nothing. `--uninstall` removes the agent.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import asdict, dataclass
+
+from . import downloads
+from .classify import human
+from .models import STATE_DIR
+
+HOME = os.path.expanduser("~")
+LABEL = "disksage.watch"
+AGENT = os.path.join(HOME, "Library/LaunchAgents", f"{LABEL}.plist")
+STATE = os.path.join(STATE_DIR, "watch.json")
+SCHEDULES = {
+    "month": {"Day": 1, "Hour": 10, "Minute": 0},
+    "week": {"Weekday": 1, "Hour": 10, "Minute": 0},
+}
+
+
+@dataclass
+class Check:
+    when: float
+    free: int
+    total: int
+    downloads_files: int
+    downloads_bytes: int
+
+
+def measure(now: float | None = None) -> Check:
+    usage = shutil.disk_usage(HOME)
+    count, size = downloads.quick_count()
+    return Check(time.time() if now is None else now, usage.free, usage.total, count, size)
+
+
+def load_last(state: str | None = None) -> Check | None:
+    try:
+        with open(state or STATE) as fh:
+            return Check(**json.load(fh))
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def save(check: Check, state: str | None = None) -> None:
+    state = state or STATE
+    os.makedirs(os.path.dirname(state), exist_ok=True)
+    with open(state, "w") as fh:
+        json.dump(asdict(check), fh)
+
+
+def _signed(n: int) -> str:
+    return ("+" if n >= 0 else "−") + human(abs(n))
+
+
+def message(now: Check, last: Check | None) -> str:
+    """One or two short lines: how things changed since the last check."""
+    free = f"{human(now.free)} free"
+    if last:
+        free += f" ({_signed(now.free - last.free)} since {_when(last.when, now.when)})"
+    parts = [free]
+    if now.downloads_files:
+        dl = f"Downloads: {now.downloads_files} loose files, {human(now.downloads_bytes)}"
+        if last and now.downloads_files > last.downloads_files:
+            dl += f" (+{now.downloads_files - last.downloads_files})"
+        parts.append(dl)
+    return ". ".join(parts) + ". Run `disksage` to see what can go."
+
+
+def _when(then: float, now: float) -> str:
+    days = int((now - then) // 86400)
+    return "yesterday" if days <= 1 else f"{days} days ago"
+
+
+def notify(text: str, title: str = "disksage") -> bool:
+    """A macOS notification. The text goes in as an argument, never into the
+    script itself, so no quoting can break it."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        result = subprocess.run(
+            ["osascript", "-e", "on run argv", "-e",
+             "display notification (item 1 of argv) with title (item 2 of argv)",
+             "-e", "end run", text, title],
+            capture_output=True, timeout=15)
+        return result.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def agent_plist(every: str = "month", python: str | None = None) -> bytes:
+    return plistlib.dumps({
+        "Label": LABEL,
+        "ProgramArguments": [python or sys.executable, "-m", "disksage", "watch", "--notify"],
+        "StartCalendarInterval": SCHEDULES[every],
+        "ProcessType": "Background",
+        "LowPriorityIO": True,
+        "StandardOutPath": os.devnull,
+        "StandardErrorPath": os.devnull,
+    })
+
+
+def _launchctl(*args: str) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(["launchctl", *args], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def install(every: str = "month", agent: str | None = None) -> tuple[bool, str]:
+    """Write the LaunchAgent and load it. Returns (succeeded, message)."""
+    agent = agent or AGENT
+    if sys.platform != "darwin":
+        return False, "the reminder uses a macOS LaunchAgent; it's only available on macOS"
+    os.makedirs(os.path.dirname(agent), exist_ok=True)
+    domain = f"gui/{os.getuid()}"
+    _launchctl("bootout", f"{domain}/{LABEL}")          # an older one, if any
+    with open(agent, "wb") as fh:
+        fh.write(agent_plist(every))
+    loaded = _launchctl("bootstrap", domain, agent)
+    if loaded is None or loaded.returncode != 0:
+        err = (loaded.stderr.strip() if loaded else "") or "launchctl failed"
+        return False, f"saved {agent}, but macOS didn't load it ({err})"
+    return True, agent
+
+
+def uninstall(agent: str | None = None) -> bool:
+    """Unload and remove the LaunchAgent. True if there was one."""
+    agent = agent or AGENT
+    existed = os.path.exists(agent)
+    if sys.platform == "darwin":
+        _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+    if existed:
+        os.remove(agent)
+    return existed

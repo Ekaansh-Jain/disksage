@@ -40,7 +40,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 
-from . import __version__, config, downloads, knowledge, llm, models, tools
+from . import __version__, config, downloads, knowledge, llm, models, space, tools, watch
 from .classify import annotate_known, annotate_with_ai, build_file_items, human
 from .safety import (
     empty_trash,
@@ -1184,6 +1184,7 @@ def _report_freed(free_before: int, trashed: int, offer_empty: bool = True) -> N
             else:
                 print(f"Couldn't empty the Trash ({err}). You can empty it from the Dock.")
     print(f"Disk: {_free_space()}")
+    print("Less than you expected? `disksage why` shows what can hold on to space.")
 
 
 # ---- local models: inventory and clone-based dedupe ----
@@ -1401,13 +1402,64 @@ def _pick_downloads(files: list) -> list:
     return picked
 
 
+def _sort_downloads(files: list, root: str, args) -> int:
+    """File the loose files into a folder per kind. Moves only; `--undo-sort`
+    puts them back."""
+    moves = downloads.plan_sort(files, root)
+    if not moves:
+        print(f"Nothing to sort in {_short_path(root)}.")
+        return 0
+    by_folder: dict[str, int] = {}
+    for _, dst in moves:
+        name = os.path.basename(os.path.dirname(dst))
+        by_folder[name] = by_folder.get(name, 0) + 1
+    print(f"Sort {len(moves)} loose file(s) in {_short_path(root)} into folders:")
+    for name, count in sorted(by_folder.items(), key=lambda kv: -kv[1]):
+        print(f"  {count:>5}  → {name}/")
+    left = sum(1 for f in files if os.path.dirname(f.path) == root) - len(moves)
+    if left:
+        print(f"  {left} file(s) stay: unfinished, just downloaded, or of no common kind.")
+    renamed = [dst for src, dst in moves if os.path.basename(src) != os.path.basename(dst)]
+    if renamed:
+        print(f"  {len(renamed)} get a number added, because the folder already has that name.")
+    print("Nothing is deleted. `disksage downloads` still finds them there, and "
+          "`disksage downloads --undo-sort` puts them back.")
+    if args.dry_run:
+        print("\nDry run: nothing was moved.")
+        return 0
+    if _ask(f"\nType 'yes' to sort these {len(moves)} file(s): ") != "yes":
+        print("Aborted. Nothing was moved.")
+        return 0
+    done = downloads.apply_sort(moves, root)
+    print(f"Sorted {len(done)} file(s).")
+    if len(done) < len(moves):
+        print(f"{len(moves) - len(done)} changed while sorting and stayed where they were.")
+    return 0
+
+
+def _undo_sort() -> int:
+    back, stuck = downloads.undo_sort()
+    if not back and not stuck:
+        print("Nothing to undo: `disksage downloads --sort` hasn't moved anything.")
+        return 0
+    print(f"Put {back} file(s) back where they were.")
+    if stuck:
+        print(f"{len(stuck)} stayed, because a file with the same name is in the old place: "
+              + ", ".join(stuck[:5]) + (" …" if len(stuck) > 5 else ""))
+    return 0
+
+
 def cmd_downloads(args) -> int:
     """The loose files in ~/Downloads: copies, installers already installed,
     unfinished downloads, and everything else by when you last used it."""
     con = None if args.json else _console()
     root = os.path.realpath(args.root) if args.root else downloads.DOWNLOADS
+    if args.undo_sort:
+        return _undo_sort()
     files, folders = downloads.collect(root)
     files = downloads.classify(files)
+    if args.sort:
+        return _sort_downloads(files, root, args)
 
     if args.json:
         print(json.dumps({
@@ -1480,6 +1532,125 @@ def cmd_downloads(args) -> int:
     return 0
 
 
+# ---- where space went ----
+
+def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
+    """The `why` report as lines of text: what holds space, and how to free it."""
+    now = time.time() if now is None else now
+    cap = r.capacity
+    lines = [f"{human(cap.free)} free of {human(cap.total)}."]
+    if cap.purgeable >= 100 * 10**6:
+        lines.append(f"  + {human(cap.purgeable)} purgeable: macOS frees this by itself the moment "
+                     "an app needs room (snapshots, caches), so you have "
+                     f"{human(cap.free + cap.purgeable)} to use.")
+    lines.append("")
+    lines.append("What can keep space after you delete things:")
+
+    snaps = r.snapshots
+    if snaps is None:
+        pass
+    elif snaps.time_machine:
+        lines.append(f"  • {len(snaps.time_machine)} Time Machine local snapshot(s). Files deleted "
+                     "since a snapshot was taken stay on disk until it goes; macOS removes them "
+                     "after about a day, or sooner when space runs low. To remove them now "
+                     "(they're also local restore points):")
+        lines.append("      tmutil thinlocalsnapshots / 999999999999 4")
+    else:
+        lines.append("  • Time Machine local snapshots: none.")
+    if snaps and len(snaps.system_update) > 1:
+        # macOS always keeps one: the system starts from it.
+        extra = len(snaps.system_update) - 1
+        lines.append(f"  • {extra} extra snapshot(s) from macOS Software Update, besides the one "
+                     "macOS starts from. They usually go once a waiting update is installed and "
+                     "the Mac restarts (System Settings > General > Software Update).")
+    if snaps and snaps.other:
+        lines.append(f"  • {len(snaps.other)} other local snapshot(s): "
+                     + ", ".join(snaps.other[:3]))
+
+    t = r.trash
+    if t.items is None:
+        lines.append("  • The Trash: couldn't look (macOS didn't allow it).")
+    elif t.items == 0:
+        lines.append("  • The Trash is empty.")
+    else:
+        size = f", {human(t.size)}" if t.size else ""
+        lines.append(f"  • {t.items} item(s) in the Trash{size}. Their space comes back when "
+                     "the Trash is emptied.")
+
+    if r.synced_desktop:
+        lines.append("  • Desktop & Documents are in iCloud Drive. After deleting there, the "
+                     "space can take a while to come back while iCloud catches up.")
+
+    if r.docker:
+        lines.append(f"  • Docker: {human(r.docker.reclaimable)} reclaimable by Docker's own count. "
+                     "Docker's disk image never shrinks by itself; `disksage clean` offers "
+                     "Docker's cleanup (volumes are never touched).")
+
+    if r.runtimes:
+        old = space.old_runtimes(r.runtimes, now)
+        if old:
+            lines.append(f"  • Xcode keeps {len(old)} simulator runtime(s) not used in "
+                         f"{space.OLD_RUNTIME_DAYS // 30} months, "
+                         f"{human(sum(x.size for x in old))}:")
+            for x in sorted(old, key=lambda x: -x.size)[:6]:
+                used = f"last used {_ago(x.last_used)}" if x.last_used else "never used"
+                lines.append(f"      {human(x.size):>9}  {x.name}  · {used}")
+            lines.append(f"    Remove them with: xcrun simctl runtime delete "
+                         f"--notUsedSinceDays {space.OLD_RUNTIME_DAYS}")
+        else:
+            lines.append(f"  • Xcode simulator runtimes: {len(r.runtimes)}, all used recently.")
+    lines.append("")
+    lines.append("Snapshots and purgeable space have no exact size macOS will report without "
+                 "admin rights, so this can't add them up to the last byte.")
+    return lines
+
+
+def cmd_why(args) -> int:
+    """Where space goes that no folder shows: purgeable space, snapshots, the
+    Trash, iCloud, Docker and Xcode. Only reads."""
+    r = space.report()
+    if args.json:
+        cap = r.capacity
+        print(json.dumps({
+            "total_bytes": cap.total, "free_bytes": cap.free, "purgeable_bytes": cap.purgeable,
+            "snapshots": asdict(r.snapshots) if r.snapshots else None,
+            "trash": asdict(r.trash),
+            "docker_reclaimable_bytes": r.docker.reclaimable if r.docker else None,
+            "simulator_runtimes": [asdict(x) for x in r.runtimes] if r.runtimes else None,
+            "icloud_desktop_and_documents": r.synced_desktop,
+        }, indent=2))
+        return 0
+    print("\n".join(_why_lines(r)))
+    return 0
+
+
+def cmd_watch(args) -> int:
+    """A reminder: what changed since last time, as a notification or text.
+    Never deletes anything."""
+    if args.install:
+        ok, msg = watch.install(args.every)
+        if not ok:
+            print(f"Couldn't set up the reminder: {msg}")
+            return 1
+        print(f"Done. Once a {args.every}, macOS will show how your disk changed "
+              f"(nothing is ever deleted).\nSaved as {_short_path(msg)}. "
+              "To stop: disksage watch --uninstall")
+        return 0
+    if args.uninstall:
+        print("Reminder removed." if watch.uninstall() else "There was no reminder set up.")
+        return 0
+    now, last = watch.measure(), watch.load_last()
+    text = watch.message(now, last)
+    watch.save(now)
+    if args.notify:
+        watch.notify(text)
+    else:
+        print(text)
+        if not os.path.exists(watch.AGENT):
+            print("Get this as a monthly notification: disksage watch --install")
+    return 0
+
+
 def _scan_json(args) -> int:
     """`scan --json`: the same scan, as data for scripts and agents."""
     with contextlib.redirect_stdout(io.StringIO()):   # keep progress text out of the JSON
@@ -1516,10 +1687,12 @@ def main(argv=None) -> int:
             "  disksage models       every local model, and the ones stored twice\n"
             "  disksage dedupe       reclaim duplicate models as APFS clones\n"
             "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
+            "  disksage why          where space went: snapshots, purgeable, Trash, Xcode\n"
+            "  disksage watch --install   a monthly reminder of how your disk changed\n"
             "  disksage setup        choose an AI provider / paste a key\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,models,dedupe,downloads,setup,doctor}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,models,dedupe,downloads,why,watch,setup,doctor}")
 
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
@@ -1529,6 +1702,22 @@ def main(argv=None) -> int:
     dl.add_argument("--dry-run", action="store_true", help="show the plan, move nothing")
     dl.add_argument("--json", action="store_true", help="print the list as JSON")
     dl.add_argument("--root", default=None, help="look at this folder instead of ~/Downloads")
+    dl.add_argument("--sort", action="store_true",
+                    help="file loose files into PDFs/, Slides/, Installers/, … (nothing deleted)")
+    dl.add_argument("--undo-sort", action="store_true",
+                    help="put the files `--sort` moved back where they were")
+
+    wa = sub.add_parser("watch", help="how your disk changed since last time; --install "
+                                      "for a monthly notification (never deletes)")
+    wa.add_argument("--install", action="store_true", help="remind me with a notification")
+    wa.add_argument("--every", choices=sorted(watch.SCHEDULES), default="month",
+                    help="how often, with --install (default month)")
+    wa.add_argument("--uninstall", action="store_true", help="stop the reminder")
+    wa.add_argument("--notify", action="store_true", help=argparse.SUPPRESS)
+
+    wp = sub.add_parser("why", help="where space went: purgeable space, snapshots, the Trash, "
+                                    "iCloud, Docker and Xcode (only reads)")
+    wp.add_argument("--json", action="store_true", help="print the report as JSON")
 
     mp = sub.add_parser("models", help="list local models (Ollama, LM Studio, Hugging Face) "
                                        "and find the ones stored more than once")
@@ -1587,6 +1776,10 @@ def _run(p, args) -> int:
         return cmd_downloads(args)
     if args.cmd == "dedupe":
         return cmd_dedupe(args)
+    if args.cmd == "why":
+        return cmd_why(args)
+    if args.cmd == "watch":
+        return cmd_watch(args)
 
     if getattr(args, "provider", None):
         os.environ["DISKSAGE_PROVIDER"] = args.provider

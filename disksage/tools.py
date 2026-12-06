@@ -55,9 +55,19 @@ NATIVE_CLEANUPS = (
 )
 
 
+def _has_simctl() -> bool:
+    """xcrun comes with the Command Line Tools too, but simctl only with Xcode."""
+    try:
+        return subprocess.run(["xcrun", "--find", "simctl"], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def available() -> list[NativeCleanup]:
-    """The cleanups whose tool is installed."""
-    return [c for c in NATIVE_CLEANUPS if shutil.which(c.tool)]
+    """The cleanups whose tool is installed (for xcrun: that simctl is)."""
+    return [c for c in NATIVE_CLEANUPS if shutil.which(c.tool)
+            and (c.tool != "xcrun" or _has_simctl())]
 
 
 @dataclass(frozen=True)

@@ -31,6 +31,7 @@ printf '{"name": "old-react-app"}\n' > "$DEMO/Projects/old-react-app/package.jso
 blob "$DEMO/Projects/old-react-app/node_modules/.cache/bundle.bin" 140
 printf '[project]\nname = "ml-experiments"\n' > "$DEMO/Projects/ml-experiments/pyproject.toml"
 blob "$DEMO/Projects/ml-experiments/.venv/lib/python3.12/site-packages/torch/lib/libtorch.dylib" 260
+printf 'home = /usr/bin\nversion = 3.12.4\n' > "$DEMO/Projects/ml-experiments/.venv/pyvenv.cfg"
 stale "$DEMO/Projects/old-react-app/package.json" "$DEMO/Projects/ml-experiments/pyproject.toml"
 
 # The same model, downloaded by three apps. `cat` makes real copies, not clones.
@@ -56,6 +57,15 @@ rm "$DEMO/model.tmp"
 
 # A big file that's yours: disksage must call it REVIEW, never SAFE
 blob "$DEMO/Documents/datasets/survey-2025.parquet" 150
+
+# ~/Downloads: a PDF downloaded twice, a download that never finished, old slides
+mkdir -p "$DEMO/Downloads"
+blob "$DEMO/Downloads/lecture-notes.pdf" 6
+cat "$DEMO/Downloads/lecture-notes.pdf" > "$DEMO/Downloads/lecture-notes (1).pdf"
+blob "$DEMO/Downloads/dataset.zip.crdownload" 40
+blob "$DEMO/Downloads/kickoff-deck.pptx" 12
+blob "$DEMO/Downloads/receipt.pdf" 1
+stale "$DEMO/Downloads/"*
 
 echo "Demo home ready at $DEMO ($(du -sh "$DEMO" | cut -f1))."
 echo "Scan it with:  HOME=$DEMO disksage"

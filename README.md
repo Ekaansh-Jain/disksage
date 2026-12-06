@@ -72,7 +72,7 @@ Add `--dry-run` to see what `clean` or `dedupe` would do without changing anythi
   31 folder(s) left alone: they may be projects or apps you unzipped.
 ```
 
-Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished start ticked. Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
+Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished (Safari's included) start ticked. When identical files are found, the one with the tidier name stays (`notes.pdf`, not `notes (1).pdf` or `notes copy.pdf`). Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
 
 ## How it decides
 

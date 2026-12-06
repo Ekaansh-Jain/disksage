@@ -2,6 +2,18 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.1] - 2026-12-06
+
+### Fixed
+
+- When identical files are found in `~/Downloads`, the one that stays is the one with the tidier name: `main.tex` over `main 2.tex`, `notes.pdf` over `notes copy.pdf` or `notes (1).pdf`, even if the copy arrived first.
+- Two identical installers for an app you already have are both listed as installers. Before, one was listed as a copy of the other while that other was ticked too, so the "file that stays" didn't stay.
+- Long file names show in full in the `downloads` checklist. The note after a name (such as "same as …") is shortened first.
+
+### Added
+
+- Safari's unfinished downloads (`file.zip.download` folders that stopped more than a day ago) are offered with the other unfinished downloads. Ones that may still be running are left alone.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added

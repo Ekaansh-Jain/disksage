@@ -13,7 +13,12 @@ Only loose files directly in ~/Downloads are offered. Folders are left alone:
 they may be projects you work in or apps you unzipped. Everything goes to the
 Trash. Only three kinds of file start ticked: exact copies (the contents match
 a file that stays), installers for apps already in /Applications, and
-downloads that never finished.
+downloads that never finished (Safari's "file.download" folders included).
+
+Neither attribute is documented by Apple. The last-opened date is a 16-byte
+timespec in practice, and it's only written when an app opens the file
+through macOS: a PDF read in the browser leaves no record. So no record is
+never treated as "never opened".
 """
 
 from __future__ import annotations
@@ -28,13 +33,15 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from . import dedup, xattrs
-from .scan import is_dataless, is_package, size_on_disk
+from .scan import dir_size, is_dataless, is_package, size_on_disk
 
 HOME = os.path.expanduser("~")
 DOWNLOADS = os.path.join(HOME, "Downloads")
 
 # Downloads still in progress, or abandoned: Chrome, Firefox and others.
 PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".opdownload")
+# Safari keeps an unfinished download in a folder named "file.zip.download".
+SAFARI_PARTIAL = ".download"
 PARTIAL_AFTER = 86400   # older than a day: not a download that's still running
 
 INSTALLER_SUFFIXES = (".dmg", ".pkg", ".mpkg")
@@ -54,6 +61,9 @@ _KINDS = {
 
 # "report (1).pdf", "report (2).pdf": the browser's name for a second download.
 _COPY_NAME = re.compile(r" \(\d+\)(\.[^.]*)?$")
+# Any name a second copy gets: "report (1)" (browsers), "report 2" (Safari,
+# Finder), "report copy" (Finder). Matched against the name without extension.
+_SECOND_COPY = re.compile(r"( \(\d+\)| copy( \d+)?| \d+)$", re.IGNORECASE)
 
 # Why a file is offered. The first three start ticked.
 COPY, INSTALLED, PARTIAL, OTHER = "copy", "installed", "partial", "other"
@@ -183,7 +193,11 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
         except OSError:
             continue
         if stat.S_ISDIR(st.st_mode):
-            folders += 1                   # a project, an unzipped app: not ours to judge
+            partial = _safari_partial(entry.path, st) if entry.name.endswith(SAFARI_PARTIAL) else None
+            if partial:
+                files.append(partial)
+            else:
+                folders += 1               # a project, an unzipped app: not ours to judge
             continue
         if not stat.S_ISREG(st.st_mode) or is_package(entry.name) or is_dataless(st):
             continue                       # links, sockets, iCloud placeholders
@@ -193,11 +207,35 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
     return files, folders
 
 
+def _safari_partial(path: str, st: os.stat_result,
+                    now: float | None = None) -> DownloadFile | None:
+    """A Safari download that stopped more than a day ago, as one item; None
+    while it may still be running. Its age is the last time anything inside
+    it changed."""
+    now = time.time() if now is None else now
+    last = st.st_mtime
+    try:
+        with os.scandir(path) as it:
+            for entry in it:
+                try:
+                    last = max(last, entry.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    continue
+    except OSError:
+        return None
+    if now - last <= PARTIAL_AFTER:
+        return None
+    # size 0: never compared for copies.
+    return DownloadFile(path, 0, dir_size(path), last, group=PARTIAL)
+
+
 def _keeper(paths: list[str], by_path: dict[str, DownloadFile]) -> str:
-    """Which of several identical files stays: the one without " (1)" in its
-    name, then the one downloaded first."""
-    return min(paths, key=lambda p: (bool(_COPY_NAME.search(os.path.basename(p))),
-                                     by_path[p].added, p))
+    """Which of several identical files stays: one whose name isn't a second
+    copy's ("main.tex", not "main 2.tex", "main copy.tex" or "main (1).tex"),
+    then the one downloaded first."""
+    def second_copy(p):
+        return bool(_SECOND_COPY.search(os.path.splitext(os.path.basename(p))[0]))
+    return min(paths, key=lambda p: (second_copy(p), by_path[p].added, p))
 
 
 def classify(files: list[DownloadFile], apps: dict[str, str] | None = None,
@@ -213,6 +251,14 @@ def classify(files: list[DownloadFile], apps: dict[str, str] | None = None,
         if f.name.lower().endswith(PARTIAL_SUFFIXES) and now - f.added > PARTIAL_AFTER:
             f.group = PARTIAL
 
+    # Installers first: two copies of an installed app's installer can both
+    # go, and neither may be called "the one that stays".
+    for f in files:
+        if f.group == OTHER:
+            f.app = installer_for(f.name, apps)
+            if f.app:
+                f.group = INSTALLED
+
     whole = [(f.path, f.size) for f in files if f.group == OTHER]
     for group in dedup.find_duplicates(whole):
         keep = _keeper(group, by_path)
@@ -220,12 +266,6 @@ def classify(files: list[DownloadFile], apps: dict[str, str] | None = None,
             if path != keep:
                 by_path[path].group = COPY
                 by_path[path].original = keep
-
-    for f in files:
-        if f.group == OTHER:
-            f.app = installer_for(f.name, apps)
-            if f.app:
-                f.group = INSTALLED
 
     order = {COPY: 0, INSTALLED: 1, PARTIAL: 2, OTHER: 3}
     return sorted(files, key=lambda f: (order[f.group],

@@ -1533,3 +1533,68 @@ def test_downloads_dry_run_and_json_change_nothing(monkeypatch, capsys):
     data = json.loads(capsys.readouterr().out)
     groups = {os.path.basename(f["path"]): f["group"] for f in data["files"]}
     assert groups == {"a.pdf": "other", "a (1).pdf": "copy"}
+
+
+# ---- 0.3.1 ----
+
+def test_the_copy_that_stays_has_the_tidiest_name(monkeypatch):
+    import time
+
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    root = _downloads_dir("dl-keeper")
+    body, other = os.urandom(4096), os.urandom(4096)
+    _make(os.path.join(root, "main 2.tex"), body)          # arrived first, but a second copy
+    _make(os.path.join(root, "main.tex"), body)
+    _make(os.path.join(root, "notes copy.pdf"), other)
+    _make(os.path.join(root, "notes.pdf"), other)
+    files, _ = downloads.collect(root)
+    for f in files:
+        f.added = time.time() - (100 if "2" in f.name or "copy" in f.name else 0)
+    files = {f.name: f for f in downloads.classify(files, apps={})}
+    assert files["main.tex"].group == downloads.OTHER
+    assert files["main 2.tex"].group == downloads.COPY
+    assert files["notes.pdf"].group == downloads.OTHER
+    assert files["notes copy.pdf"].group == downloads.COPY
+
+
+def test_identical_installers_never_point_at_a_file_also_being_trashed(monkeypatch):
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    root = _downloads_dir("dl-two-installers")
+    body = os.urandom(4096)
+    _make(os.path.join(root, "Docker.dmg"), body)
+    _make(os.path.join(root, "Docker (1).dmg"), body)
+    files = downloads.classify(downloads.collect(root)[0], apps={"docker": "Docker"})
+    assert {f.group for f in files} == {downloads.INSTALLED}
+    assert all(not f.original for f in files)
+
+
+def test_safari_unfinished_downloads_are_offered(monkeypatch):
+    import time
+
+    from disksage import downloads
+    _fake_xattrs(monkeypatch)
+    root = _downloads_dir("dl-safari")
+    _make(os.path.join(root, "big.zip.download", "big.zip"), os.urandom(8192))
+    _make(os.path.join(root, "fresh.zip.download", "fresh.zip"), os.urandom(10))
+    _make(os.path.join(root, "a-project", "README.md"), b"hi")
+    old = time.time() - 3 * 86400
+    for path in ("big.zip.download/big.zip", "big.zip.download"):
+        os.utime(os.path.join(root, path), (old, old))
+    files, folders = downloads.collect(root)
+    files = {f.name: f for f in downloads.classify(files, apps={}, now=time.time())}
+    assert folders == 2                          # the project, and the download still running
+    assert files["big.zip.download"].group == downloads.PARTIAL
+    assert files["big.zip.download"].on_disk >= 8192
+    assert "fresh.zip.download" not in files
+
+
+def test_long_names_show_in_full_and_the_note_gives_way():
+    from disksage import downloads
+    name = "FALLSEM2026-27_VL_BCSE302L_00100_TH_2026-07-14_Reference-Material-I.pdf"
+    f = downloads.DownloadFile(os.path.join(HOME, "dl", "x " + name), 10, 4096, 0,
+                               group=downloads.COPY, original=os.path.join(HOME, "dl", name))
+    title = cli._download_title(f, 140)
+    assert "x " + name in title
+    assert len(title) <= 140 and "same as FALLSEM" in title and "…" in title

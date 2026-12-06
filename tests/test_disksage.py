@@ -1066,7 +1066,7 @@ def test_bare_disksage_in_a_terminal_scans_once_then_cleans(monkeypatch, capsys)
     monkeypatch.setattr(cli, "trash", lambda path: None)
 
     def answers(prompt=""):
-        if "Review and clean now" in prompt:
+        if "Pick what to clean" in prompt:
             return ""                    # Enter means yes
         if "known caches" in prompt:
             return "y"
@@ -1944,7 +1944,7 @@ def test_help_lists_the_main_commands_first():
     listed = [line.split()[0] for line in text.split("positional arguments:")[1]
               .split("options:")[0].splitlines()[2:] if line.startswith("    ")
               and not line.startswith("     ")]
-    assert listed[:3] == ["scan", "clean", "why"] and listed[-2:] == ["setup", "doctor"]
+    assert listed[:3] == ["scan", "clean", "why"] and listed[-3:] == ["setup", "doctor", "help"]
     assert "read-only report" in text
 
 
@@ -1956,3 +1956,91 @@ def test_why_wraps_long_lines_under_their_own_text():
     assert all(p.startswith(" " * 15) for p in cli._why_wrap(row, 50)[1:])
     assert cli._why_wrap("short", 50) == ["short"]
 
+
+
+# ---- 0.4.3: wrapping, plain words, help ----
+
+def test_long_lines_wrap_under_their_own_text(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_wrapping", lambda: True)
+    monkeypatch.setattr(cli, "_columns", lambda: 40)
+    cli._echo("  ☁  Some items are in iCloud Drive. iCloud may take a while to sync.")
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) > 1 and all(len(line) < 40 for line in lines)
+    assert all(line.startswith("     ") and line[5] != " " for line in lines[1:])
+
+
+def test_wrapping_never_splits_a_path(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_wrapping", lambda: True)
+    monkeypatch.setattr(cli, "_columns", lambda: 30)
+    path = "~/Library/Application Support/Google/Chrome/Profile 1/Service Worker"
+    cli._echo(f"  trashed: {path}")
+    out = capsys.readouterr().out
+    assert "~/Library/Application" in out and "Support/Google/Chrome/Profile" in out
+
+
+def test_piped_output_is_not_wrapped(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_wrapping", lambda: False)
+    text = "word " * 50
+    cli._echo(text)
+    assert capsys.readouterr().out == text + "\n"
+
+
+def test_rich_lines_wrap_with_a_hanging_indent(monkeypatch):
+    from rich.console import Console
+    monkeypatch.setattr(cli, "_wrapping", lambda: True)
+    con = Console(width=40, record=True, color_system=None)
+    cli._say(con, "  [dim]~/Downloads has 312 loose files. `disksage downloads` finds "
+                  "the copies.[/dim]", "")
+    lines = con.export_text().splitlines()
+    assert len(lines) > 1 and all(line.startswith("  ") for line in lines)
+
+
+def test_hang_lines_up_after_sizes_and_markers():
+    assert cli._hang_of("    18.0 GB  macOS itself") == 13
+    assert cli._hang_of("  1. Install the update") == 5
+    assert cli._hang_of("  ✓  The Trash is empty.") == 5
+    assert cli._hang_of("Plain sentence here") == 0
+
+
+def test_tier_words_say_what_happens():
+    assert {tag.strip() for _, tag in cli.TIER_STYLE.values()} == {"CACHE", "COPY", "CHECK", "KEEP"}
+    assert "white" not in cli.BUCKET_STYLE.values()
+
+
+def test_trash_errors_are_explained():
+    assert "cancelled" in cli._trash_error("29:40: execution error: Finder got an error: (-128)")
+    assert "Automation" in cli._trash_error("Not authorized to send Apple events (-1743)")
+    assert "Finder said" in cli._trash_error("something odd")
+
+
+def test_free_space_unchanged_says_its_in_the_trash(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_free_bytes", lambda: 100)
+    cli._report_freed(100, 5 * MB, offer_empty=False)
+    out = capsys.readouterr().out
+    assert "0 B" not in out and "in the Trash" in out
+
+
+def test_help_guide_and_command_help(capsys):
+    assert cli.main(["help"]) == 0
+    out = capsys.readouterr().out
+    for word in ("CACHE", "COPY", "CHECK", "KEEP", "Undo", "Put Back", "disksage why"):
+        assert word in out
+    assert cli.main(["help", "clean"]) == 0
+    assert "--dry-run" in capsys.readouterr().out
+    assert cli.main(["help", "nope"]) == 2
+
+
+def test_checklist_rows_fit_narrow_terminals():
+    it = cli.Item(path=os.path.join(HOME, "a/very/long/path/to/some/project/node_modules"),
+              size=5 * MB, kind="dir", tier="review", label="Node packages for a project",
+              why="", source="knowledge")
+    for cols in (60, 80, 120):
+        label, path = cli._choice_widths(cols)
+        assert 6 + len(cli._choice_title(it, path, label)) <= cols
+
+
+def test_wrapping_keeps_quoted_commands_whole(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_wrapping", lambda: True)
+    monkeypatch.setattr(cli, "_columns", lambda: 36)
+    cli._echo("~/Downloads has 313 loose files. `disksage downloads` finds them.")
+    assert "`disksage downloads`" in capsys.readouterr().out

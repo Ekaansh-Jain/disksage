@@ -2,6 +2,25 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.3] - 2026-12-06
+
+### Added
+
+- `disksage help` is a short guide: where to start, what every command does, what the words in the lists mean, what disksage never does, and how to undo. `disksage help clean` (or any command) shows that command's options.
+
+### Changed
+
+- Long lines wrap under their own text in every command, not only `why`, and never in the middle of a path or a `command`. Your tools' own cleanup commands are listed one per line. Piped output isn't wrapped.
+- The labels for each item say what happens to it: CACHE (rebuilds itself, deleted), COPY (an extra copy, to the Trash), CHECK (look before you tick it, to the Trash) and KEEP. These replace SAFE, DUP, REVIEW and KEEP. The final list before you type 'yes' shows what each item is ("Browser offline cache") instead of a tag.
+- After a scan, the question is "Pick what to clean? You choose each item, and nothing is removed until you type 'yes'." instead of "Review and clean now?", which read as if it might clean right away.
+- When everything you cleaned went to the Trash, disksage says free space hasn't changed yet because it's in the Trash, instead of "went up by 0 B".
+- When the Trash can't be emptied, disksage says why (cancelled, no permission to control Finder, or an item in use) instead of showing Finder's error code.
+- Checklist rows fit narrow terminals: the label shortens too, so a row never wraps and breaks the checklist.
+
+### Fixed
+
+- "Yours to judge" in the summary was white, so it disappeared on a light terminal. Every color is now one the terminal's own theme sets, light or dark, and both checklists use the same colors.
+
 ## [0.4.2] - 2026-12-06
 
 ### Changed

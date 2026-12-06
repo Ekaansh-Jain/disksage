@@ -68,12 +68,17 @@ HOME = os.path.expanduser("~")
 _REAL_HOME = os.path.realpath(HOME)
 MB = 1024 * 1024
 
+# What each tier means to you, in one word: CACHE rebuilds itself, COPY is an
+# extra copy of a file that stays, CHECK is yours to look at, KEEP is never
+# touched.
 TIER_STYLE = {
-    "safe":      ("green",     "SAFE  "),
-    "duplicate": ("magenta",   "DUP   "),
-    "review":    ("yellow",    "REVIEW"),
-    "keep":      ("red",       "KEEP  "),
+    "safe":      ("green",     "CACHE"),
+    "duplicate": ("magenta",   "COPY "),
+    "review":    ("yellow",    "CHECK"),
+    "keep":      ("red",       "KEEP "),
 }
+TIER_LEGEND = ("CACHE rebuilds itself (deleted) · COPY an extra copy (to the Trash) · "
+               "CHECK look before you tick it (to the Trash) · KEEP never touched")
 TIER_ORDER = {"safe": 0, "duplicate": 1, "review": 2, "keep": 3}
 
 # `clean` reuses a scan this recent, so `scan` followed by `clean` doesn't make
@@ -160,10 +165,75 @@ def _columns() -> int:
     return shutil.get_terminal_size((100, 24)).columns
 
 
-def _say(con, rich_msg: str, plain_msg: str) -> None:
-    # soft_wrap: let the terminal wrap long lines. Rich would otherwise insert
-    # hard line breaks, splitting paths and commands people copy and paste.
-    con.print(rich_msg, soft_wrap=True) if con else print(plain_msg)
+def _wrap_points(text: str, width: int, hang: int, measure=len) -> list[tuple[int, int]]:
+    """Where to break `text` so each line fits `width` columns, later lines
+    starting `hang` columns in. Breaks only at spaces, so a path or a command
+    is never split (one too long for the line gets a line of its own and runs
+    past the edge, still whole for copying). Returns (start, end) slices."""
+    # A `quoted command` counts as one word, so it's never split either.
+    words = [(m.start(), m.end()) for m in re.finditer(r"`[^`]*`\S*|\S+", text)]
+    if not words:
+        return [(0, len(text))]
+    spans, start, end, room = [], 0, words[0][1], width
+    for w_start, w_end in words[1:]:
+        if measure(text[start:w_end]) > room:
+            spans.append((start, end))
+            start, room = w_start, max(10, width - hang)
+        end = w_end
+    spans.append((start, end))
+    return spans
+
+
+def _hang_of(text: str) -> int:
+    """Continuation lines line up under the text, not under the margin: past
+    the leading spaces, and past a size column or a list marker if there is
+    one ("  1.5 GB  nothing lost  …", "  1. Install …", "  ✓  The Trash …")."""
+    m = re.match(r"( *(?:(?:[≈~]?[\d.,]+ ?[KMGT]?B|\d+\.|[✓!i?☁⚠️]+|→) +)?)", text)
+    return len(m.group(1)) if m else 0
+
+
+def _wrapping() -> bool:
+    """Only wrap for a person reading a terminal; piped output keeps each line
+    whole for grep and scripts."""
+    return sys.stdout.isatty() and not os.environ.get("DISKSAGE_NO_WRAP")
+
+
+def _echo(*parts, hang: int | None = None, **kw) -> None:
+    """print() for plain text, wrapped to the terminal with a hanging indent."""
+    text = " ".join(str(p) for p in parts)
+    print(text if kw.get("file") else _wrapped(text, hang), **kw)
+
+
+def _wrapped(text: str, hang: int | None = None) -> str:
+    if not _wrapping() or "\x1b" in text:
+        return text
+    out = []
+    for line in text.split("\n"):
+        h = _hang_of(line) if hang is None else hang
+        spans = _wrap_points(line, _columns() - 1, h)
+        out.extend(line[a:b] if i == 0 else " " * h + line[a:b] for i, (a, b) in enumerate(spans))
+    return "\n".join(out)
+
+
+def _say(con, rich_msg: str, plain_msg: str, hang: int | None = None) -> None:
+    """Print rich markup (or the plain text without rich), wrapped to the
+    terminal with a hanging indent and never inside a path or command."""
+    if not con:
+        _echo(plain_msg, hang=hang)
+        return
+    if not _wrapping():
+        con.print(rich_msg, soft_wrap=True)
+        return
+    from rich.cells import cell_len
+    from rich.text import Text
+    for text in Text.from_markup(rich_msg).split("\n", allow_blank=True):
+        h = _hang_of(text.plain) if hang is None else hang
+        spans = _wrap_points(text.plain, con.width - 1, h, measure=cell_len)
+        for i, (a, b) in enumerate(spans):
+            piece = text[a:b]
+            if i:
+                piece = Text(" " * h) + piece
+            con.print(piece, soft_wrap=True)
 
 
 @contextmanager
@@ -173,7 +243,7 @@ def _status(con, text: str):
         with con.status(text):
             yield
     else:
-        print(text)
+        _echo(text)
         yield
 
 
@@ -182,7 +252,7 @@ def _live_progress(con, progress: ScanProgress, label: str):
     """A spinner with a running count of files and bytes, refreshed a few
     times a second, so a long scan never looks stuck."""
     if not con:
-        print(f"{label}…")
+        _echo(f"{label}…")
         yield
         return
     with con.status(f"{label}…") as status:
@@ -252,7 +322,7 @@ def _custom_local(questionary) -> dict:
         model = found[0] if len(found) == 1 else (
             questionary.select("Which model?", choices=found).ask() or found[0])
     else:
-        print("(couldn't list models from that URL — type the model name to use)")
+        _echo("(couldn't list models from that URL — type the model name to use)")
         model = questionary.text("Model name:").ask()
         if not model or not model.strip():
             return {}
@@ -262,7 +332,7 @@ def _custom_local(questionary) -> dict:
 
 
 def _setup_local(questionary) -> dict:
-    print("Scanning for local LLM servers…")
+    _echo("Scanning for local LLM servers…")
     servers = llm.detect_local_servers()
     if servers:
         labels = [f"{s['name']}  —  {s['base_url']}  ({_n(len(s['models']), 'model')})"
@@ -277,12 +347,12 @@ def _setup_local(questionary) -> dict:
         model = s["models"][0]
         if len(s["models"]) > 1:
             model = questionary.select("Which model?", choices=s["models"]).ask() or model
-        print(f"→ Using {s['name']} at {s['base_url']} with {model}")
+        _echo(f"→ Using {s['name']} at {s['base_url']} with {model}")
         return {"DISKSAGE_PROVIDER": "local",
                 "DISKSAGE_LOCAL_BASE_URL": s["base_url"], "DISKSAGE_LOCAL_MODEL": model}
 
-    print("No local server found on the usual ports.")
-    print("Start one first (e.g. `ollama serve`, LM Studio, or `llama-server`).")
+    _echo("No local server found on the usual ports.")
+    _echo("Start one first (e.g. `ollama serve`, LM Studio, or `llama-server`).")
     if questionary.confirm("Enter a custom server URL instead?", default=False).ask():
         return _custom_local(questionary)
     return {}
@@ -290,15 +360,20 @@ def _setup_local(questionary) -> dict:
 
 def cmd_doctor(args=None) -> int:
     """Show the active provider and which local servers are reachable."""
-    print(f"Active AI provider: {llm.describe()}")
-    print("Scanning local ports (Ollama, LM Studio, llama.cpp, Jan, …)…")
+    _echo(f"Active AI provider: {llm.describe()}")
+    reminder = watch.status()
+    if reminder.installed:
+        _echo(f"Reminder: once a {reminder.every or 'month'}"
+              + (f", but it can't run: {reminder.broken}. `disksage watch` fixes it."
+                 if reminder.broken else ", working."))
+    _echo("Scanning local ports (Ollama, LM Studio, llama.cpp, Jan, …)…")
     servers = llm.detect_local_servers()
     if not servers:
-        print("  no local OpenAI-compatible servers found on the usual ports.")
+        _echo("  no local OpenAI-compatible servers found on the usual ports.")
         return 0
     for s in servers:
         shown = ", ".join(s["models"][:3]) + (" …" if len(s["models"]) > 3 else "")
-        print(f"  ✓ {s['name']}: {s['base_url']}  →  {shown}")
+        _echo(f"  ✓ {s['name']}: {s['base_url']}  →  {shown}")
     return 0
 
 
@@ -306,15 +381,15 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
     """Interactive first-run / re-run setup: pick an AI provider (or none) and,
     if needed, paste a key. Saved to the user config, never printed back."""
     if not sys.stdin.isatty():
-        print("Run `disksage setup` in an interactive terminal.")
+        _echo("Run `disksage setup` in an interactive terminal.")
         return 1
     try:
         import questionary
     except ImportError:
-        print("Setup needs the `questionary` package (pip install questionary).")
+        _echo("Setup needs the `questionary` package (pip install questionary).")
         return 1
 
-    print("Set up how disksage identifies unknown files.\n"
+    _echo("Set up how disksage identifies unknown files.\n"
           "It only ever sends file paths + sizes to the provider — never contents.\n"
           "(You can re-run this anytime with `disksage setup`.)\n")
 
@@ -328,7 +403,7 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
         ],
     ).ask()
     if choice is None:
-        print("Setup cancelled. Nothing saved.")
+        _echo("Setup cancelled. Nothing saved.")
         return 1
 
     values: dict[str, str] = {}
@@ -353,10 +428,10 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
 
     path = config.save(values)
     _invalidate_scan()  # labels may change
-    print(f"\nSaved to {path}")
-    print(f"AI provider: {llm.describe()}")
+    _echo(f"\nSaved to {path}")
+    _echo(f"AI provider: {llm.describe()}")
     if not first_run:
-        print("\nNext:  disksage   (scan, then choose what to clean)")
+        _echo("\nNext:  disksage   (scan, then choose what to clean)")
     return 0
 
 
@@ -539,7 +614,7 @@ def _print_provider_banner(con) -> None:
     if cfg:
         msg = (f"AI: {cfg['name']} ({cfg['model']}) labels folders the built-in list "
                f"doesn't know. It sees only paths and sizes, never file contents.")
-        con.print(f"[dim]{msg}[/dim]") if con else print(msg)
+        _say(con, f"[dim]{msg}[/dim]", msg)
 
 
 def _scan(args, con) -> ScanResult:
@@ -575,8 +650,9 @@ def _scan(args, con) -> ScanResult:
                  f"with {provider['name']}.")
         else:
             _say(con, f"[yellow]⚠ AI unavailable: {outcome.message}. "
-                      f"{_n(outcome.total, 'folder')} {_v(outcome.total, 'stays', 'stay')} REVIEW.[/yellow]",
-                 f"AI unavailable: {outcome.message}. {outcome.total} folders stay REVIEW.")
+                      f"{_n(outcome.total, 'folder')} {_v(outcome.total, 'stays', 'stay')} for you to check.[/yellow]",
+                 f"AI unavailable: {outcome.message}. {_n(outcome.total, 'folder')} "
+                 f"{_v(outcome.total, 'stays', 'stay')} for you to check.")
 
     file_items = (build_file_items(walk.files, big_min=args.big_size * MB)
                   if file_min is not None else [])
@@ -708,8 +784,10 @@ class Bucket:
     approx: bool = False   # an estimate (duplicate models matched by size, not yet hashed)
 
 
+# Plain ANSI colors, so a light or dark terminal theme picks readable shades.
+# Never "white": it vanishes on a light background ("default" is the theme's text).
 BUCKET_STYLE = {"now": "green", "dedupe": "green", "stale": "yellow",
-                "models": "yellow", "docker": "cyan", "judge": "white"}
+                "models": "yellow", "docker": "cyan", "judge": "bold"}
 
 # Checklist sections, in the order the summary lists them.
 SECTION_HEADINGS = {
@@ -835,10 +913,10 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
                   f"{free} free now\n",
              f"\nFree up to {approx}{human(total)} on this Mac · {free} free now\n")
         for b in buckets:
-            style = BUCKET_STYLE.get(b.key, "white")
+            style = BUCKET_STYLE.get(b.key, "default")
             size = ("≈" if b.approx else "") + human(b.size)
             _say(con, f"  {size:>10}  [{style}]{b.effect:<22}[/{style}] {b.what}",
-                 f"  {size:>10}  {b.effect:<22} {b.what}")
+                 f"  {size:>10}  {b.effect:<22} {b.what}", hang=37)
         if any(b.approx for b in buckets):
             _say(con, "  [dim]≈ matched by size; `disksage dedupe` checks every file "
                       "before changing it[/dim]",
@@ -855,7 +933,7 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
         _say(con, "\n[bold]Biggest items[/bold]", "\nBiggest items")
         for it in biggest:
             label = it.label if len(it.label) <= 24 else it.label[:23] + "…"
-            path, note = _path_and_note(it, max(24, width - 42))
+            path, note = _path_and_note(it, max(12, width - 41))
             _say(con, f"  {human(it.size):>10}  {label:<24}  {path}"
                       + (f" [dim]· {note}[/dim]" if note else ""),
                  f"  {human(it.size):>10}  {label:<24}  {path}" + (f" · {note}" if note else ""))
@@ -877,11 +955,11 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
                          f"`disksage downloads` finds the copies, the installers you've "
                          f"used, and what you haven't touched in months.")
     tips = [c.display for c in tools.available() if c.tool != "docker"]
-    if tips:
-        notes.append("Your tools' own cleanups (they keep what you still use): "
-                     + " · ".join(tips))
+    if tips:   # one per line, so a command is never broken across two
+        notes.append("Your tools' own cleanups (they keep what you still use):\n"
+                     + "\n".join(f"  {t}" for t in tips))
     if notes:
-        print()
+        _echo()
         for note in notes:
             _say(con, f"[dim]{note}[/dim]", note)
 
@@ -903,18 +981,18 @@ def _print_report(items, con) -> None:
                           f"{it.label} {src}".strip(),
                           f"{it.why}\n[dim]{_short_path(it.path)}[/dim]")
         con.print(table)
-        con.print("[dim]🤖 = labelled by AI · SAFE rebuilds itself · REVIEW goes to the Trash"
-                  " · KEEP is never touched[/dim]")
+        _say(con, f"[dim]🤖 = labelled by AI · {TIER_LEGEND}[/dim]",
+             f"🤖 = labelled by AI · {TIER_LEGEND}", hang=0)
     else:
         for it in items:
             _, tag = TIER_STYLE[it.tier]
-            print(f"{tag} {human(it.size):>9}  {it.label:22}  {_short_path(it.path)}")
+            _echo(f"{tag} {human(it.size):>9}  {it.label:22}  {_short_path(it.path)}")
 
 
 def _print_docker_rows(report: tools.DockerReport) -> None:
-    print(f"  {'':12}{'size':>12}{'reclaimable':>20}")
+    _echo(f"  {'':12}{'size':>12}{'reclaimable':>20}")
     for kind, size, reclaimable in report.rows:
-        print(f"  {kind:<12}{size:>12}{reclaimable:>20}")
+        _echo(f"  {kind:<12}{size:>12}{reclaimable:>20}")
 
 
 # ---- commands ----
@@ -925,7 +1003,7 @@ def cmd_scan(args) -> int:
     if args.details:
         _print_report(result.items, con)
         if result.docker:
-            print("\nDocker (inside its own disk image):")
+            _echo("\nDocker (inside its own disk image):")
             _print_docker_rows(result.docker)
     _print_summary(result, con, top=0 if args.details else 8)
     more = "" if args.details else " · `--details` lists every item"
@@ -942,8 +1020,9 @@ def cmd_home(args) -> int:
     _print_summary(result, con)
     if not _actionable(result) and not (result.docker and result.docker.reclaimable):
         return 0
-    if _ask("\nReview and clean now? [Y/n] ") in ("n", "no"):
-        print("Nothing changed. `disksage clean` picks up from this scan for the next "
+    if _ask("\nPick what to clean? You choose each item, and nothing is removed until "
+            "you type 'yes'. [Y/n] ") in ("n", "no"):
+        _echo("Nothing changed. `disksage clean` picks up from this scan for the next "
               f"{SCAN_REUSE_SECONDS // 60} minutes.")
         return 0
     return _clean(result, args, con)
@@ -975,7 +1054,7 @@ def _clean(result: ScanResult, args, con) -> int:
     if docker:
         actionable.append(docker)
     if not actionable:
-        print("Nothing to clean.")
+        _echo("Nothing to clean.")
         return 0
 
     total = sum(i.size for i in actionable)
@@ -984,7 +1063,7 @@ def _clean(result: ScanResult, args, con) -> int:
          f"\nChoose what to clean: {len(actionable)} items, up to {human(total)}.")
     queue = _select_tui(actionable) if _tui_available() else _select_prompts(actionable)
     if not queue:
-        print("\nNothing selected. Nothing changed.")
+        _echo("\nNothing selected. Nothing changed.")
         return 0
 
     # ---- final review + one explicit confirmation before anything moves ----
@@ -992,8 +1071,8 @@ def _clean(result: ScanResult, args, con) -> int:
     synced = [i for i in queue if i not in deletes and _deletes_in_synced_folder(i)]
     commands = [i for i in queue if i.kind == "command"]
     trashes = [i for i in queue if i not in deletes and i not in synced and i not in commands]
-    print(f"\n{'─' * 60}")
-    print(f"About to clean {_n(len(queue), 'item')}, {human(sum(i.size for i in queue))}:")
+    _echo(f"\n{'─' * 60}")
+    _echo(f"About to clean {_n(len(queue), 'item')}, {human(sum(i.size for i in queue))}:")
     risky = 0
     for heading, group in (
             ("Delete (caches that rebuild themselves):", deletes),
@@ -1003,10 +1082,10 @@ def _clean(result: ScanResult, args, con) -> int:
             ("Run Docker's own cleanup:", commands)):
         if not group:
             continue
-        print(f"\n  {heading}")
+        _echo(f"\n  {heading}")
         for it in group:
-            _, tag = TIER_STYLE[it.tier]
-            line = f"    {tag} {human(it.size):>9}  {_display_path(it)}"
+            label = it.label if len(it.label) <= 22 else it.label[:21] + "…"
+            line = f"    {human(it.size):>9}  {label:<22}  {_display_path(it)}"
             risk = git_risk(it.path) if it.kind == "dir" else None
             if getattr(it, "tracked", 0):
                 tracked = f"{_n(it.tracked, 'file')} tracked by git: source, not build output"
@@ -1017,19 +1096,19 @@ def _clean(result: ScanResult, args, con) -> int:
             if group is trashes and it.kind != "command" and in_synced_folder(it.path):
                 line += ("\n        ☁  in iCloud Drive: removed from all your devices, "
                          "and moving it may take minutes")
-            print(line)
+            _echo(line)
     if risky:
-        print(f"\n  ⚠️  {_n(risky, 'item')} above {_v(risky, 'carries', 'carry')} a git warning — review {_v(risky, 'it', 'them')}.")
+        _echo(f"\n  ⚠️  {_n(risky, 'item')} above {_v(risky, 'carries', 'carry')} a git warning — review {_v(risky, 'it', 'them')}.")
     if synced or any(in_synced_folder(i.path) for i in trashes if i.kind != "command"):
-        print("\n  ☁  Some items are in iCloud Drive. iCloud may take a while to sync the "
+        _echo("\n  ☁  Some items are in iCloud Drive. iCloud may take a while to sync the "
               "change, and to give the space back.")
 
     if getattr(args, "dry_run", False):
-        print("\nDry run: nothing was deleted or moved.")
+        _echo("\nDry run: nothing was deleted or moved.")
         return 0
 
     if _ask(f"\nType 'yes' to clean these {_n(len(queue), 'item')}: ") != "yes":
-        print("Aborted. Nothing was deleted.")
+        _echo("Aborted. Nothing was deleted.")
         return 0
 
     free_before = _free_bytes()
@@ -1040,27 +1119,30 @@ def _clean(result: ScanResult, args, con) -> int:
             if it.kind == "command":
                 with _status(con, f"Running {tools.DOCKER_PRUNE.display}…"):
                     ok, last = tools.run(tools.DOCKER_PRUNE)
-                print(f"  {'ran' if ok else 'FAILED'}: {tools.DOCKER_PRUNE.display}"
+                _echo(f"  {'ran' if ok else 'FAILED'}: {tools.DOCKER_PRUNE.display}"
                       + (f" ({last})" if last else ""))
                 done += 1
                 continue
+            if not os.path.lexists(it.path):
+                _echo(f"  already gone: {_short_path(it.path)} (removed since the scan)")
+                continue
             ok, reason = is_safe_to_trash(it.path)   # safety floor, re-checked at execution
             if not ok:
-                print(f"  skipped (protected): {_short_path(it.path)} — {reason}")
+                _echo(f"  skipped (protected): {_short_path(it.path)} — {reason}")
                 continue
             try:
                 if it in deletes or it in synced:
                     _run_watched(remove_regenerable, it.path, con, f"Deleting {step}…")
-                    print(f"  deleted: {_short_path(it.path)}")
+                    _echo(f"  deleted: {_short_path(it.path)}")
                 else:
                     _run_watched(trash, it.path, con, f"Moving to the Trash {step}…")
                     trashed += it.size
-                    print(f"  trashed: {_short_path(it.path)}")
+                    _echo(f"  trashed: {_short_path(it.path)}")
                 done += 1
             except Exception as e:
-                print(f"  FAILED: {_short_path(it.path)} — {e}")
+                _echo(f"  FAILED: {_short_path(it.path)} — {e}")
     except KeyboardInterrupt:
-        print(f"\nStopped after {done} of {_n(len(queue), 'item')}. Nothing else was changed.")
+        _echo(f"\nStopped after {done} of {_n(len(queue), 'item')}. Nothing else was changed.")
         _invalidate_scan()
         _report_freed(free_before, trashed, offer_empty=False)
         return 130
@@ -1068,16 +1150,17 @@ def _clean(result: ScanResult, args, con) -> int:
     _invalidate_scan()  # the disk changed; the next clean should scan again
     _report_freed(free_before, trashed)
     if result.dupes and result.dupes.reclaimable:
-        print(f"Also: {human(result.dupes.reclaimable)} of duplicate models can be reclaimed "
+        _echo(f"Also: {human(result.dupes.reclaimable)} of duplicate models can be reclaimed "
               f"with `disksage dedupe` (nothing gets deleted).")
     return 0
 
 
 def _ask(prompt: str) -> str:
+    trailing = prompt[len(prompt.rstrip(" ")):]
     try:
-        return input(prompt).strip().lower()
+        return input(_wrapped(prompt.rstrip(" "), hang=0) + trailing).strip().lower()
     except (EOFError, KeyboardInterrupt):
-        print()
+        _echo()
         return "n"
 
 
@@ -1095,31 +1178,48 @@ def _tui_available() -> bool:
         return False
 
 
-def _choice_title(it, path_budget: int) -> str:
+def _choice_widths(columns: int) -> tuple[int, int]:
+    """(label, path) widths for a checklist row that fits on one line: a row
+    that wraps breaks the checklist's redraw. Narrow terminals shorten the
+    label too, not only the path."""
+    room = max(30, columns - 6 - 17)    # 6: pointer and box; 17: size, AI mark, gaps, edge
+    label = min(22, max(10, room // 2))
+    return label, room - label
+
+
+def _choice_title(it, path_budget: int, label_width: int = 22) -> str:
     # Fixed-width columns so everything lines up regardless of tier/AI marker:
     #   [   size] [AI] [label..............]  path
     size = human(it.size).rjust(9)
     ai = "🤖" if it.source == "ai" else "  "
-    label = (it.label if len(it.label) <= 22 else it.label[:21] + "…").ljust(22)
-    return f"{size}  {ai} {label}  {_fit(_display_path(it), path_budget)}"
+    label = it.label if len(it.label) <= label_width else it.label[:label_width - 1] + "…"
+    return f"{size}  {ai} {label:<{label_width}}  {_fit(_display_path(it), path_budget)}"
+
+
+def _checklist_style():
+    """One look for every checklist. ANSI color names, not hex, so the
+    terminal's own theme (light or dark) picks a shade that reads on it."""
+    from questionary import Style
+    return Style([
+        ("qmark", "fg:ansimagenta bold"),
+        ("question", "bold"),
+        ("pointer", "fg:ansicyan bold"),
+        ("highlighted", "fg:ansicyan bold"),   # the row under the cursor
+        ("selected", "fg:ansigreen"),          # ticked rows
+        ("separator", "fg:ansibrightblack"),
+        ("instruction", "fg:ansibrightblack"),
+        ("answer", "fg:ansigreen bold"),
+        ("text", ""),
+    ])
 
 
 def _select_tui(actionable):
     import questionary
-    from questionary import Choice, Separator, Style
+    from questionary import Choice, Separator
 
-    # columns consumed before the path: pointer+checkbox (~6) + size/ai/label (~40)
-    path_budget = max(24, _columns() - 48)
+    label_width, path_budget = _choice_widths(_columns())
 
-    style = Style([
-        ("qmark", "fg:#8b5cf6 bold"),
-        ("question", "bold"),
-        ("pointer", "fg:#06b6d4 bold"),
-        ("highlighted", "fg:#06b6d4 bold"),   # row under the cursor
-        ("selected", "fg:#22c55e bold"),      # ticked rows → green
-        ("separator", "fg:#9ca3af"),
-        ("instruction", "fg:#9ca3af"),
-    ])
+    style = _checklist_style()
 
     # Same sections, in the same order, as the summary.
     stores = _model_stores()
@@ -1136,7 +1236,7 @@ def _select_tui(actionable):
             choices.append(Separator(" "))
         choices.append(Separator(f"── {heading} · {human(sum(i.size for i in group))} ──"))
         for it in group:
-            choices.append(Choice(title=_choice_title(it, path_budget), value=it,
+            choices.append(Choice(title=_choice_title(it, path_budget, label_width), value=it,
                                   checked=_default_checked(it)))
 
     selected = questionary.checkbox(
@@ -1170,7 +1270,7 @@ def _select_prompts(actionable):
                 f"One original of each is always kept. [y/N] ") == "y":
             queue.extend(dups)
     for it in rest:
-        tag = it.tier.upper() + (" 🤖" if it.source == "ai" else "")
+        tag = TIER_STYLE[it.tier][1].strip() + (" 🤖" if it.source == "ai" else "")
         verb = ("Run this?" if it.kind == "command"
                 else "Delete this? (in iCloud Drive; it rebuilds)" if _deletes_in_synced_folder(it)
                 else "Trash this?")
@@ -1183,20 +1283,36 @@ def _select_prompts(actionable):
 def _report_freed(free_before: int, trashed: int, offer_empty: bool = True) -> None:
     """The only number worth trusting: how much free space actually changed."""
     gained = max(0, _free_bytes() - free_before)
-    print(f"\nFree space went up by {human(gained)} (measured).")
+    if gained or not trashed:
+        _echo(f"\nFree space went up by {human(gained)} (measured).")
+    else:
+        _echo("\nFree space hasn't changed yet: what you cleaned is in the Trash.")
     if trashed:
-        print(f"{human(trashed)} is in the Trash and frees its space once the Trash is emptied. "
+        _echo(f"{human(trashed)} is in the Trash and frees its space once the Trash is emptied. "
               f"To undo, open the Trash and drag items back.")
         if offer_empty and sys.platform == "darwin" and _ask(
                 "Empty the Trash now? This also removes anything else already in it. [y/N] ") == "y":
             ok, err = empty_trash()
             if ok:
                 gained = max(0, _free_bytes() - free_before)
-                print(f"Trash emptied. Free space is up by {human(gained)} in total.")
+                _echo(f"Trash emptied. Free space is up by {human(gained)} in total.")
             else:
-                print(f"Couldn't empty the Trash ({err}). You can empty it from the Dock.")
-    print(f"Disk: {_free_space()}")
-    print("Less than you expected? `disksage why` shows what can hold on to space.")
+                _echo(f"The Trash wasn't emptied: {_trash_error(err)} "
+                      "You can empty it yourself: right-click the Trash in the Dock.")
+    _echo(f"Disk: {_free_space()}")
+    _echo("Less than you expected? `disksage why` shows what can hold on to space.")
+
+
+def _trash_error(err: str) -> str:
+    """What Finder's AppleScript error means, in words."""
+    if "-1743" in err or "Not authorized" in err:
+        return ("macOS didn't let disksage control Finder. Allow your terminal in System "
+                "Settings > Privacy & Security > Automation > Finder.")
+    if "-128" in err:
+        return "it was cancelled (a Finder dialog was closed, or the permission prompt declined)."
+    if "-8003" in err or "in use" in err.lower():
+        return "something in it is still in use by an app."
+    return f"Finder said: {err or 'no reason given'}."
 
 
 # ---- local models: inventory and clone-based dedupe ----
@@ -1240,13 +1356,13 @@ def cmd_models(args) -> int:
         return 0
 
     if not files:
-        print("No local models found (looked in Ollama, LM Studio and the Hugging Face cache).")
+        _echo("No local models found (looked in Ollama, LM Studio and the Hugging Face cache).")
         return 0
     total = sum(f.on_disk for f in files)
     _say(con, f"[bold]{len(files)} model {_v(len(files), 'file', 'files')}, {human(total)} on disk[/bold]",
          f"{len(files)} model {_v(len(files), 'file', 'files')}, {human(total)} on disk")
     for f in files:
-        print(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
+        _echo(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
         if args.paths:
             _say(con, f"             [dim]{_short_path(f.path)}[/dim]",
                  f"             {_short_path(f.path)}")
@@ -1258,16 +1374,16 @@ def cmd_models(args) -> int:
         for keep, copies, todo, reclaim in plan:
             group = [keep, *copies]
             state = f"{human(reclaim)} reclaimable" if todo else "already shared (cloned)"
-            print(f"  {keep.title} · {human(keep.size)} × {len(group)} copies "
+            _echo(f"  {keep.title} · {human(keep.size)} × {len(group)} copies "
                   f"({_apps(group)}) · {state}")
     if reclaimable:
         _say(con, f"\n[bold]{human(reclaimable)} reclaimable.[/bold] Run `disksage dedupe` to "
                   f"store each file once: every app keeps its file, nothing is deleted.",
              f"\n{human(reclaimable)} reclaimable. Run `disksage dedupe` to store each file once.")
-    print("\nTo remove a model for good: "
+    _echo("\nTo remove a model for good: "
           + "; ".join(f"{models.STORE_NAMES[s]}: {h}" for s, h in models.REMOVE_HINTS.items()))
     if not args.paths:
-        print("Add --paths to see where each file is.")
+        _echo("Add --paths to see where each file is.")
     return 0
 
 
@@ -1276,14 +1392,14 @@ def cmd_dedupe(args) -> int:
     _, plan, records = _duplicate_plan(args.min_size * MB, con)
     todo = [(keep, f) for keep, _, copies, _ in plan for f in copies]
     if not todo:
-        print("No duplicate models to reclaim.")
+        _echo("No duplicate models to reclaim.")
         return 0
     total = sum(f.on_disk for _, f in todo)
-    print(f"Replace {len(todo)} duplicate model {_v(len(todo), 'file', 'files')} with APFS clones: "
+    _echo(f"Replace {len(todo)} duplicate model {_v(len(todo), 'file', 'files')} with APFS clones: "
           f"up to {human(total)} reclaimable.")
-    print("Every app keeps a working file at the same path; the bytes are stored once.\n")
+    _echo("Every app keeps a working file at the same path; the bytes are stored once.\n")
     for keep, f in todo:
-        print(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
+        _echo(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
         _say(con, f"             [dim]becomes a clone of the {models.STORE_NAMES[keep.store]} "
                   f"copy[/dim]",
              f"             becomes a clone of the {models.STORE_NAMES[keep.store]} copy")
@@ -1293,13 +1409,13 @@ def cmd_dedupe(args) -> int:
                  f"             {_short_path(f.path)}\n             → {_short_path(keep.path)}")
 
     if getattr(args, "dry_run", False):
-        print("\nDry run: nothing was changed.")
+        _echo("\nDry run: nothing was changed.")
         return 0
     if sys.platform != "darwin":
-        print("\nReclaiming duplicates needs macOS (APFS clones). Nothing was changed.")
+        _echo("\nReclaiming duplicates needs macOS (APFS clones). Nothing was changed.")
         return 1
     if _ask(f"\nType 'yes' to clone these {_n(len(todo), 'file')}: ") != "yes":
-        print("Aborted. Nothing was changed.")
+        _echo("Aborted. Nothing was changed.")
         return 0
 
     free_before = _free_bytes()
@@ -1327,12 +1443,12 @@ def cmd_dedupe(args) -> int:
                     lines.append(f"  skipped (not identical, or on another volume): {f.title}")
             except Exception as e:
                 lines.append(f"  FAILED: {_short_path(f.path)} — {e}")
-    print("\n".join(lines))
+    _echo("\n".join(lines))
     models.save_clones(records)
     _invalidate_scan()
     gained = max(0, _free_bytes() - free_before)
-    print(f"\nDone. Free space went up by {human(gained)} (measured).")
-    print(f"Disk: {_free_space()}")
+    _echo(f"\nDone. Free space went up by {human(gained)} (measured).")
+    _echo(f"Disk: {_free_space()}")
     return 0
 
 
@@ -1383,7 +1499,7 @@ def _pick_downloads(files: list) -> list:
     if _tui_available():
         import questionary
         from questionary import Choice, Separator
-        width = max(60, _columns() - 8)
+        width = max(40, _columns() - 8)
         choices = []
         for group, heading in DOWNLOAD_HEADINGS.items():
             members = [f for f in files if f.group == group]
@@ -1396,7 +1512,7 @@ def _pick_downloads(files: list) -> list:
             choices.extend(Choice(title=_download_title(f, width), value=f, checked=f.ticked)
                            for f in members)
         return questionary.checkbox("Tick what to move to the Trash:", choices=choices,
-                                    pointer="❯",
+                                    pointer="❯", style=_checklist_style(),
                                     instruction="(space tick · a all · i invert · enter done)"
                                     ).ask() or []
     # No terminal to draw a checklist in: offer the groups that start ticked, in bulk.
@@ -1410,7 +1526,7 @@ def _pick_downloads(files: list) -> list:
     rest = sum(1 for f in files if f.group == downloads.OTHER)
     if rest:
         other = "The other " if rest < len(files) else ""
-        print(f"{other}{_n(rest, 'file')} can be picked one by one when you run "
+        _echo(f"{other}{_n(rest, 'file')} can be picked one by one when you run "
               "`disksage downloads` in a terminal.")
     return picked
 
@@ -1420,45 +1536,45 @@ def _sort_downloads(files: list, root: str, args) -> int:
     puts them back."""
     moves = downloads.plan_sort(files, root)
     if not moves:
-        print(f"Nothing to sort in {_short_path(root)}.")
+        _echo(f"Nothing to sort in {_short_path(root)}.")
         return 0
     by_folder: dict[str, int] = {}
     for _, dst in moves:
         name = os.path.basename(os.path.dirname(dst))
         by_folder[name] = by_folder.get(name, 0) + 1
-    print(f"Sort {len(moves)} loose {_v(len(moves), 'file', 'files')} in {_short_path(root)} into folders:")
+    _echo(f"Sort {len(moves)} loose {_v(len(moves), 'file', 'files')} in {_short_path(root)} into folders:")
     for name, count in sorted(by_folder.items(), key=lambda kv: -kv[1]):
-        print(f"  {count:>5}  → {name}/")
+        _echo(f"  {count:>5}  → {name}/")
     left = sum(1 for f in files if os.path.dirname(f.path) == root) - len(moves)
     if left:
-        print(f"  {_n(left, 'file')} {_v(left, 'stays', 'stay')}: unfinished, just downloaded, "
+        _echo(f"  {_n(left, 'file')} {_v(left, 'stays', 'stay')}: unfinished, just downloaded, "
               "or of no common kind.")
     renamed = [dst for src, dst in moves if os.path.basename(src) != os.path.basename(dst)]
     if renamed:
-        print(f"  {len(renamed)} get a number added, because the folder already has that name.")
-    print("Nothing is deleted. `disksage downloads` still finds them there, and "
+        _echo(f"  {len(renamed)} get a number added, because the folder already has that name.")
+    _echo("Nothing is deleted. `disksage downloads` still finds them there, and "
           "`disksage downloads --undo-sort` puts them back.")
     if args.dry_run:
-        print("\nDry run: nothing was moved.")
+        _echo("\nDry run: nothing was moved.")
         return 0
     if _ask(f"\nType 'yes' to sort these {_n(len(moves), 'file')}: ") != "yes":
-        print("Aborted. Nothing was moved.")
+        _echo("Aborted. Nothing was moved.")
         return 0
     done = downloads.apply_sort(moves, root)
-    print(f"Sorted {_n(len(done), 'file')}.")
+    _echo(f"Sorted {_n(len(done), 'file')}.")
     if len(done) < len(moves):
-        print(f"{len(moves) - len(done)} changed while sorting and stayed where they were.")
+        _echo(f"{len(moves) - len(done)} changed while sorting and stayed where they were.")
     return 0
 
 
 def _undo_sort() -> int:
     back, stuck = downloads.undo_sort()
     if not back and not stuck:
-        print("Nothing to undo: `disksage downloads --sort` hasn't moved anything.")
+        _echo("Nothing to undo: `disksage downloads --sort` hasn't moved anything.")
         return 0
-    print(f"Put {_n(back, 'file')} back where they were.")
+    _echo(f"Put {_n(back, 'file')} back where they were.")
     if stuck:
-        print(f"{len(stuck)} stayed, because a file with the same name is in the old place: "
+        _echo(f"{len(stuck)} stayed, because a file with the same name is in the old place: "
               + ", ".join(stuck[:5]) + (" …" if len(stuck) > 5 else ""))
     return 0
 
@@ -1487,7 +1603,7 @@ def cmd_downloads(args) -> int:
         return 0
 
     if not files:
-        print(f"No loose files in {_short_path(root)}.")
+        _echo(f"No loose files in {_short_path(root)}.")
         return 0
     total = sum(f.on_disk for f in files)
     _say(con, f"[bold]{len(files)} loose files in {_short_path(root)}, {human(total)}[/bold]",
@@ -1495,42 +1611,53 @@ def cmd_downloads(args) -> int:
     for group, heading in DOWNLOAD_HEADINGS.items():
         members = [f for f in files if f.group == group]
         if members:
-            print(f"  {human(sum(f.on_disk for f in members)):>9}  {len(members):>4}  "
+            _echo(f"  {human(sum(f.on_disk for f in members)):>9}  {len(members):>4}  "
                   f"{heading.split(' · ')[0].capitalize()}")
     stale = sum(1 for f in files if f.group == downloads.OTHER
                 and time.time() - f.last_seen > 90 * 86400)
     if stale:
         others = any(f.group != downloads.OTHER for f in files)
-        print(f"  {stale:,}{' of the rest' if others else ''} "
+        _echo(f"  {stale:,}{' of the rest' if others else ''} "
               f"{_v(stale, 'was', 'were')} last opened or downloaded 3+ months ago.")
     if folders:
-        print(f"  {_n(folders, 'folder')} left alone: they may be projects or apps you unzipped.")
+        _echo(f"  {_n(folders, 'folder')} left alone: they may be projects or apps you unzipped.")
 
     picked = _pick_downloads(files)
+    lonely = downloads.last_copies(picked, files)
+    if lonely:
+        names = ", ".join(f.name for f in lonely[:3]) + (" …" if len(lonely) > 3 else "")
+        _echo(f"\n⚠️  You ticked every copy of {_n(len(lonely), 'file')} ({names}), so no "
+              "copy would be left.")
+        if _ask(f"Keep one copy of {_v(len(lonely), 'it', 'each')}? [Y/n] ") not in ("n", "no"):
+            picked = [f for f in picked if f not in lonely]
+            _echo(f"Keeping {names}.")
     if not picked:
-        print("\nNothing selected. Nothing changed.")
+        _echo("\nNothing selected. Nothing changed.")
         return 0
 
-    print(f"\n{'─' * 60}")
-    print(f"Move {_n(len(picked), 'file')} to the Trash, {human(sum(f.on_disk for f in picked))}:")
+    _echo(f"\n{'─' * 60}")
+    _echo(f"Move {_n(len(picked), 'file')} to the Trash, {human(sum(f.on_disk for f in picked))}:")
     for f in picked:
-        print(f"  {human(f.on_disk):>9}  {f.name}  · {_download_note(f)}")
+        _echo(f"  {human(f.on_disk):>9}  {f.name}  · {_download_note(f)}")
     if any(in_synced_folder(f.path) for f in picked):
-        print("\n  ☁  These are in iCloud Drive: they'll be removed from all your devices.")
+        _echo("\n  ☁  These are in iCloud Drive: they'll be removed from all your devices.")
     if args.dry_run:
-        print("\nDry run: nothing was moved.")
+        _echo("\nDry run: nothing was moved.")
         return 0
     if _ask(f"\nType 'yes' to move these {_n(len(picked), 'file')} to the Trash: ") != "yes":
-        print("Aborted. Nothing was moved.")
+        _echo("Aborted. Nothing was moved.")
         return 0
 
     free_before = _free_bytes()
     trashed = moved = 0
     try:
         for n, f in enumerate(picked, 1):
+            if not os.path.lexists(f.path):
+                _echo(f"  already gone: {f.name}")
+                continue
             ok, reason = is_safe_to_trash(f.path)
             if not ok:
-                print(f"  skipped (protected): {f.name} — {reason}")
+                _echo(f"  skipped (protected): {f.name} — {reason}")
                 continue
             try:
                 _run_watched(trash, f.path, con,
@@ -1538,12 +1665,12 @@ def cmd_downloads(args) -> int:
                 trashed += f.on_disk
                 moved += 1
             except Exception as e:
-                print(f"  FAILED: {f.name} — {e}")
+                _echo(f"  FAILED: {f.name} — {e}")
     except KeyboardInterrupt:
-        print(f"\nStopped after {moved} of {_n(len(picked), 'file')}. Nothing else was moved.")
+        _echo(f"\nStopped after {moved} of {_n(len(picked), 'file')}. Nothing else was moved.")
         _report_freed(free_before, trashed, offer_empty=False)
         return 130
-    print(f"\nMoved {_n(moved, 'file')} to the Trash.")
+    _echo(f"\nMoved {_n(moved, 'file')} to the Trash.")
     _report_freed(free_before, trashed)
     return 0
 
@@ -1733,7 +1860,7 @@ def _why_wrap(line: str, width: int) -> list[str]:
 def _print_why(con, lines: list[str]) -> None:
     width = max(60, _columns())
     if con is None:
-        print("\n".join(part for line in lines for part in _why_wrap(line, width)))
+        _echo("\n".join(part for line in lines for part in _why_wrap(line, width)))
         return
     from rich.text import Text
     for line in lines:
@@ -1748,24 +1875,107 @@ def cmd_watch(args) -> int:
     if args.install:
         ok, msg = watch.install(args.every)
         if not ok:
-            print(f"Couldn't set up the reminder: {msg}")
+            _echo(f"Couldn't set up the reminder: {msg}")
             return 1
-        print(f"Done. Once a {args.every}, macOS will show how your disk changed "
+        _echo(f"Done. Once a {args.every}, macOS will show how your disk changed "
               f"(nothing is ever deleted).\nSaved as {_short_path(msg)}. "
               "To stop: disksage watch --uninstall")
         return 0
     if args.uninstall:
-        print("Reminder removed." if watch.uninstall() else "There was no reminder set up.")
+        _echo("Reminder removed." if watch.uninstall() else "There was no reminder set up.")
         return 0
+    reminder = watch.status()
+    if reminder.broken and not args.notify:
+        # Typically a `brew upgrade` that deleted the version it ran from.
+        # Point it at the disksage running now, on the same schedule.
+        ok, msg = watch.install(reminder.every or "month")
+        _echo(f"The reminder couldn't run ({reminder.broken}). "
+              + ("Fixed it: it now starts this disksage." if ok
+                 else f"Couldn't fix it: {msg}. Run disksage watch --install."))
     now, last = watch.measure(), watch.load_last()
     text = watch.message(now, last)
     watch.save(now)
     if args.notify:
         watch.notify(text)
     else:
-        print(text)
-        if not os.path.exists(watch.AGENT):
-            print("Get this as a monthly notification: disksage watch --install")
+        _echo(text)
+        if not reminder.installed:
+            _echo("Get this as a monthly notification: disksage watch --install")
+        else:
+            _echo(f"The reminder is on: once a {reminder.every or 'month'}. "
+                  "To stop it: disksage watch --uninstall")
+    return 0
+
+
+HELP_GUIDE = [
+    ("disksage frees space on your Mac without losing anything you care about. "
+     "It only reads until you've ticked items and typed 'yes'.", []),
+    ("Start here", [
+        ("disksage", "look at your disk, then pick what to clean"),
+        ("disksage why", "where your space went, and why deleting didn't free it"),
+        ("disksage downloads", "tidy ~/Downloads: copies, used installers, old files"),
+    ]),
+    ("Every command", [
+        ("scan", "only reads: what you could free, grouped by what it costs you"),
+        ("clean", "a checklist; nothing changes until you type 'yes'"),
+        ("why", "where the used space is, and what holds on to it"),
+        ("downloads", "copies, installers you've used, old files; --sort files them into folders"),
+        ("models", "your local AI models, and the ones stored twice"),
+        ("dedupe", "store duplicate models once (each app keeps its file)"),
+        ("watch", "how your disk changed; --install for a monthly reminder"),
+        ("setup", "let an AI name folders the built-in list doesn't know"),
+        ("doctor", "which AI is in use, and which local AI servers are running"),
+    ]),
+    ("What the words mean", [
+        ("CACHE", "an app makes it again by itself. Deleted straight away, because in the "
+                  "Trash it would still use the space"),
+        ("COPY", "an extra copy of a file that stays. Goes to the Trash"),
+        ("CHECK", "could matter to you: look at it before you tick it. Goes to the Trash"),
+        ("KEEP", "your data. Never offered for cleaning"),
+        ("🤖", "named by the AI, from the path and size only; never ticked for you"),
+    ]),
+    ("What disksage never does", [
+        ("", "delete or move anything before you type 'yes'"),
+        ("", "touch anything outside your home folder, or keychains, mail, photos, "
+             "iCloud and app data"),
+        ("", "read what's inside your files: the AI sees paths and sizes only"),
+    ]),
+    ("Undo", [
+        ("Trash", "open the Trash, right-click an item, Put Back"),
+        ("--sort", "disksage downloads --undo-sort"),
+        ("dedupe", "nothing to undo: every app still has its own working file"),
+    ]),
+]
+
+
+def cmd_help(p, topic: str | None = None) -> int:
+    """`disksage help`: the guide; `disksage help clean`: clean's options."""
+    con = _console()
+    if topic:
+        sub = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction))
+        if topic not in sub.choices:
+            _echo(f"No command called {topic!r}. Commands: {', '.join(sub.choices)}")
+            return 2
+        sub.choices[topic].print_help()
+        return 0
+    for heading, rows in HELP_GUIDE:
+        if not rows:
+            _say(con, heading, heading, hang=0)
+            continue
+        _say(con, f"\n[bold]{heading}[/bold]", f"\n{heading}")
+        from rich.cells import cell_len
+        width = max(cell_len(name) for name, _ in rows)
+        for name, text in rows:
+            if not name:
+                _say(con, f"  ·  {text}", f"  ·  {text}", hang=5)
+                continue
+            style = {"CACHE": "green", "COPY": "magenta", "CHECK": "yellow",
+                     "KEEP": "red"}.get(name, "cyan")
+            pad = " " * (width - cell_len(name))
+            _say(con, f"  [{style}]{name}[/{style}]{pad}  {text}",
+                 f"  {name}{pad}  {text}", hang=width + 4)
+    _say(con, "\n[dim]`disksage help <command>` shows that command's options.[/dim]",
+         "\n`disksage help <command>` shows that command's options.")
     return 0
 
 
@@ -1809,9 +2019,10 @@ def main(argv=None) -> int:
             "  disksage why          where your space is, and why deleting didn't free it\n"
             "  disksage watch --install   a monthly reminder of how your disk changed\n"
             "  disksage setup        choose an AI provider / paste a key\n"
+            "  disksage help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,why,downloads,models,dedupe,watch,setup,doctor}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,why,downloads,models,dedupe,watch,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -1878,17 +2089,22 @@ def main(argv=None) -> int:
 
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
+    hp = sub.add_parser("help", help="a short guide: what the words mean, what's safe, how "
+                                     "to undo; `help <command>` for its options")
+    hp.add_argument("topic", nargs="?", help="a command, to see its options")
 
     args = p.parse_args(argv)
     config.load()
     try:
         return _run(p, args)
     except KeyboardInterrupt:
-        print("\nStopped. Nothing else was changed.")
+        _echo("\nStopped. Nothing else was changed.")
         return 130
 
 
 def _run(p, args) -> int:
+    if args.cmd == "help":
+        return cmd_help(p, args.topic)
     if args.cmd == "setup":
         return cmd_setup(args)
     if args.cmd == "doctor":

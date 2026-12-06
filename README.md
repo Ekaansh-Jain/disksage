@@ -42,10 +42,10 @@ Biggest items
     140.0 MB  Node modules              ~/Projects/old-react-app/node_modules · 9 months ago
     …
 
-Review and clean now? [Y/n]
+Pick what to clean? You choose each item, and nothing is removed until you type 'yes'. [Y/n]
 ```
 
-Press Enter for a checklist with the same groups. Only the things that cost you nothing to rebuild start ticked, and nothing changes until you type `yes`.
+Press Enter for a checklist with the same groups. Each item is marked CACHE (rebuilds itself), COPY (an extra copy), CHECK (look before you tick it) or KEEP (never touched). Only the things that cost you nothing to rebuild start ticked, and nothing changes until you type `yes`.
 
 ```bash
 disksage            # scan, see what can be freed, then choose what to clean
@@ -56,6 +56,7 @@ disksage dedupe     # store duplicate models once, as APFS clones; every app kee
 disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
 disksage why        # deleted a lot but free space barely moved? this says what holds it
 disksage watch --install   # a monthly notification of how your disk changed
+disksage help       # what the words mean, what's safe, and how to undo
 ```
 
 Add `--dry-run` to see what `clean` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
@@ -124,18 +125,18 @@ It takes about half a minute, and only reads. It never opens other apps' private
 scan  ->  built-in list  ->  optional AI labels for the rest  ->  safety floor  ->  you choose
 ```
 
-| Tier | Meaning | In `clean` |
+| Label | Meaning | In `clean` |
 |---|---|---|
-| SAFE | Rebuilds itself (built-in list only) | Ticked; deleted directly |
-| DUPLICATE | Identical to another file | Unticked; goes to the Trash |
-| REVIEW | Reclaimable, but you'd re-download or rebuild it | Unticked; goes to the Trash |
+| CACHE | Rebuilds itself (built-in list only) | Ticked; deleted directly |
+| COPY | Identical to another file | Unticked; goes to the Trash |
+| CHECK | Reclaimable, but you'd re-download or rebuild it: look before you tick it | Unticked; goes to the Trash |
 | KEEP | Your data | Never offered |
 
-Project folders such as `node_modules`, `.venv` and `build` are only ticked when the project hasn't been touched for 30 days, and they go to the Trash. Model caches are REVIEW: re-downloading them costs gigabytes, so use `disksage dedupe` or each app's own remove command instead.
+Project folders such as `node_modules`, `.venv` and `build` are only ticked when the project hasn't been touched for 30 days, and they go to the Trash. Model caches are CHECK: re-downloading them costs gigabytes, so use `disksage dedupe` or each app's own remove command instead.
 
 ## AI labels (optional)
 
-Run `disksage setup` and pick a provider: Groq or Google Gemini (free cloud APIs, paste a key once), a local model server (Ollama, LM Studio, llama.cpp, Jan, … are detected automatically), or none. Without an AI, unrecognized folders simply stay REVIEW. `disksage doctor` shows which provider is active.
+Run `disksage setup` and pick a provider: Groq or Google Gemini (free cloud APIs, paste a key once), a local model server (Ollama, LM Studio, llama.cpp, Jan, … are detected automatically), or none. Without an AI, unrecognized folders simply stay CHECK. `disksage doctor` shows which provider is active.
 
 ## Privacy
 

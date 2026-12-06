@@ -55,7 +55,7 @@ mkdir -p "$lms"
 cat "$DEMO/model.tmp" > "$lms/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
 rm "$DEMO/model.tmp"
 
-# A big file that's yours: disksage must call it REVIEW, never SAFE
+# A big file that's yours: disksage must call it CHECK, never CACHE
 blob "$DEMO/Documents/datasets/survey-2025.parquet" 150
 
 # ~/Downloads: a PDF downloaded twice, a download that never finished, old slides

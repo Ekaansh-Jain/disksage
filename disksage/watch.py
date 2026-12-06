@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ HOME = os.path.expanduser("~")
 LABEL = "disksage.watch"
 AGENT = os.path.join(HOME, "Library/LaunchAgents", f"{LABEL}.plist")
 STATE = os.path.join(STATE_DIR, "watch.json")
+LOG = os.path.join(STATE_DIR, "watch.log")    # the reminder's errors, if it ever fails
 SCHEDULES = {
     "month": {"Day": 1, "Hour": 10, "Minute": 0},
     "week": {"Weekday": 1, "Hour": 10, "Minute": 0},
@@ -100,16 +102,56 @@ def notify(text: str, title: str = "disksage") -> bool:
         return False
 
 
-def agent_plist(every: str = "month", python: str | None = None) -> bytes:
+def stable_python(executable: str | None = None, exists=os.path.exists) -> str:
+    """The Python to start the reminder with, by a path that outlives
+    upgrades. Homebrew runs disksage from a folder named after the version
+    (…/Cellar/disksage/0.4.2/…) and deletes it after `brew upgrade`; its
+    …/opt/disksage link always points at the installed version."""
+    executable = executable or sys.executable
+    m = re.match(r"(.*)/Cellar/([^/]+)/[^/]+/(.*)$", executable)
+    if m:
+        linked = f"{m.group(1)}/opt/{m.group(2)}/{m.group(3)}"
+        if exists(linked):
+            return linked
+    return executable
+
+
+def agent_plist(every: str = "month", python: str | None = None, log: str | None = None) -> bytes:
     return plistlib.dumps({
         "Label": LABEL,
-        "ProgramArguments": [python or sys.executable, "-m", "disksage", "watch", "--notify"],
+        "ProgramArguments": [python or stable_python(), "-m", "disksage", "watch", "--notify"],
         "StartCalendarInterval": SCHEDULES[every],
         "ProcessType": "Background",
         "LowPriorityIO": True,
         "StandardOutPath": os.devnull,
-        "StandardErrorPath": os.devnull,
+        "StandardErrorPath": log or LOG,
     })
+
+
+@dataclass
+class Status:
+    installed: bool
+    every: str = ""
+    python: str = ""
+    broken: str = ""        # why it can't run, if it can't
+
+
+def status(agent: str | None = None, exists=os.path.exists) -> Status:
+    """Whether a reminder is set up, how often, and whether it can still run
+    (the Python it starts can disappear: an uninstall, an upgrade)."""
+    agent = agent or AGENT
+    try:
+        with open(agent, "rb") as fh:
+            data = plistlib.load(fh)
+    except FileNotFoundError:
+        return Status(False)
+    except Exception:
+        return Status(True, broken="its settings file can't be read")
+    python = (data.get("ProgramArguments") or [""])[0]
+    when = data.get("StartCalendarInterval") or {}
+    every = next((name for name, s in SCHEDULES.items() if s == when), "")
+    broken = "" if python and exists(python) else f"{python or 'its Python'} no longer exists"
+    return Status(True, every, python, broken)
 
 
 def _launchctl(*args: str) -> subprocess.CompletedProcess | None:
@@ -125,6 +167,7 @@ def install(every: str = "month", agent: str | None = None) -> tuple[bool, str]:
     if sys.platform != "darwin":
         return False, "the reminder uses a macOS LaunchAgent; it's only available on macOS"
     os.makedirs(os.path.dirname(agent), exist_ok=True)
+    os.makedirs(os.path.dirname(LOG), exist_ok=True)   # launchd won't create the folder
     domain = f"gui/{os.getuid()}"
     _launchctl("bootout", f"{domain}/{LABEL}")          # an older one, if any
     with open(agent, "wb") as fh:

@@ -173,9 +173,11 @@ def git_risk(path: str) -> str | None:
 
     parts = []
     if unpushed:
-        parts.append(f"{len(unpushed.splitlines())} commit(s) not pushed to any remote")
+        n = len(unpushed.splitlines())
+        parts.append(f"{n} commit{'' if n == 1 else 's'} not pushed to any remote")
     if dirty:
-        parts.append(f"{len(dirty.splitlines())} uncommitted change(s)")
+        n = len(dirty.splitlines())
+        parts.append(f"{n} uncommitted change{'' if n == 1 else 's'}")
     return "; ".join(parts) if parts else None
 
 

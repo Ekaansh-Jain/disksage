@@ -1712,10 +1712,10 @@ def test_why_says_where_the_space_is_and_what_to_do():
     assert "17.0 GB ~/Desktop" in flat
     assert "378.0 GB not measured" in flat                     # 444 - 66 measured
     # Why space can stay used, then numbered steps.
-    assert "4 item(s) in the Trash (3.0 GB)" in flat
+    assert "4 items in the Trash (3.0 GB) still use space" in flat
     assert "macOS has downloaded an update" in flat
     assert "Docker could free 4.0 GB" in flat
-    assert "1 Xcode simulator(s)" in flat
+    assert "1 Xcode simulator you haven't used in 6 months takes 7.0 GB" in flat
     steps = text.split("What you can do", 1)[1].strip().splitlines()
     assert steps[0].strip().startswith("1. Empty the Trash")
     assert "tmutil thinlocalsnapshots" in text and "Software Update" in text
@@ -1899,3 +1899,60 @@ def test_sort_works_from_inside_the_folder_with_no_log_yet(monkeypatch, tmp_path
     files = downloads.classify(downloads.collect(root)[0], apps={})
     done = downloads.apply_sort(downloads.plan_sort(files, root), root)
     assert [os.path.relpath(d, root) for _, d in done] == ["PDFs/x.pdf"]
+
+
+def test_why_folds_tiny_places_into_one_line():
+    from disksage import space
+    places = [space.Place("/Applications", 9 * 10**9),
+              space.Place(os.path.join(HOME, ".gitconfig"), 4096),
+              space.Place(os.path.join(HOME, ".bazelrc"), 4096)]
+    text = " ".join(" ".join(cli._why_lines(_why_report(places=places))).split())
+    assert "9.0 GB /Applications" in text
+    assert ".gitconfig" not in text and "2 other places" in text
+
+
+def test_the_homebrew_test_matches_what_why_prints():
+    import pathlib
+    import re
+    formula = pathlib.Path(__file__).parent.parent / "packaging" / "brew_formula.py"
+    expected = re.search(r'assert_match "([^"]+)", shell_output\("#\{bin\}/disksage why"\)',
+                         formula.read_text()).group(1)
+    assert expected in "\n".join(cli._why_lines(_why_report()))
+
+
+def test_why_colors_headings_checks_and_warnings():
+    assert cli._why_style("Why deleting files might not free space") == "bold"
+    assert cli._why_style("  ✓  The Trash is empty.") == "green"
+    assert cli._why_style("  !  4 items in the Trash still use space.") == "yellow"
+    assert cli._why_style("    40.0 GB    ~/Desktop") == ""
+    assert cli._why_style("  1. Run `disksage`") == ""
+
+
+def test_counts_read_naturally():
+    assert cli._n(1, "file") == "1 file" and cli._n(3, "file") == "3 files"
+    assert cli._n(2, "copy", "copies") == "2 copies" and cli._n(1200, "item") == "1,200 items"
+    assert cli._v(1, "stays", "stay") == "stays" and cli._v(2, "stays", "stay") == "stay"
+
+
+def test_help_lists_the_main_commands_first():
+    import contextlib
+    import io
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
+        cli.main(["--help"])
+    text = out.getvalue()
+    listed = [line.split()[0] for line in text.split("positional arguments:")[1]
+              .split("options:")[0].splitlines()[2:] if line.startswith("    ")
+              and not line.startswith("     ")]
+    assert listed[:3] == ["scan", "clean", "why"] and listed[-2:] == ["setup", "doctor"]
+    assert "read-only report" in text
+
+
+def test_why_wraps_long_lines_under_their_own_text():
+    line = "  !  macOS has downloaded an update and is waiting to install it. Its files hold space."
+    parts = cli._why_wrap(line, 50)
+    assert len(parts) > 1 and all(p.startswith("     ") for p in parts[1:])
+    row = "    72.2 GB    not measured: Mail, Messages, sandboxed apps' data and system files"
+    assert all(p.startswith(" " * 15) for p in cli._why_wrap(row, 50)[1:])
+    assert cli._why_wrap("short", 50) == ["short"]
+

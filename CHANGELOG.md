@@ -2,6 +2,20 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.4.2] - 2026-12-06
+
+### Changed
+
+- Counts read like sentences everywhere: "1 file", "31 folders", "1 item above carries a git warning", instead of "file(s)".
+- `disksage why` has color, like `scan`: bold headings, green checks, yellow warnings. Long lines wrap under their own text instead of at the left edge.
+- `disksage --help` lists `scan`, `clean` and `why` first, each with a one-line description (`scan` and `clean` had none), and shows `downloads --sort`.
+- `disksage downloads` no longer says "of the rest" or "the other" when nothing else was listed before.
+
+### Fixed
+
+- `disksage why` no longer lists tiny places (a 4 KB `~/.gitconfig`) as rows. Places under 100 MB are added up into one "other places" line.
+- The Homebrew formula's test checks for what `why` prints now, so the formula is built and tested again on each release. 0.4.1's formula installed fine, but its test still looked for the old wording.
+
 ## [0.4.1] - 2026-12-06
 
 ### Changed

@@ -42,7 +42,7 @@ FOOTER = '''
 
   test do
     assert_match version.to_s, shell_output("#{bin}/disksage --version")
-    assert_match "free of", shell_output("#{bin}/disksage why")
+    assert_match "Your disk:", shell_output("#{bin}/disksage why")
   end
 end
 '''

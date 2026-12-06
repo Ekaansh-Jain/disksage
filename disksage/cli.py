@@ -32,8 +32,10 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
+import textwrap
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -80,6 +82,16 @@ SCAN_REUSE_SECONDS = 10 * 60
 
 # Stand-in path for the checklist entry that runs Docker's own cleanup.
 DOCKER_ITEM = "docker:system-prune"
+
+
+def _n(count: int, word: str, plural: str | None = None) -> str:
+    """'1 file', '3 files' (or the given plural: 'copy' -> 'copies')."""
+    return f"{count:,} {word if count == 1 else (plural or word + 's')}"
+
+
+def _v(count: int, singular: str, plural: str) -> str:
+    """The verb that goes with `count`: 'stays' or 'stay'."""
+    return singular if count == 1 else plural
 
 
 def _console():
@@ -253,7 +265,7 @@ def _setup_local(questionary) -> dict:
     print("Scanning for local LLM servers…")
     servers = llm.detect_local_servers()
     if servers:
-        labels = [f"{s['name']}  —  {s['base_url']}  ({len(s['models'])} model(s))"
+        labels = [f"{s['name']}  —  {s['base_url']}  ({_n(len(s['models']), 'model')})"
                   for s in servers]
         labels.append("Enter a custom URL…")
         pick = questionary.select("Found these local servers:", choices=labels).ask()
@@ -396,7 +408,7 @@ def _flag_project_folders(items) -> None:
         it.tracked = count
         if it.tracked:
             it.tier = "review"
-            it.why = (f"⚠ {it.tracked} file(s) here are tracked by git: "
+            it.why = (f"⚠ {_n(it.tracked, 'file')} here {_v(it.tracked, 'is', 'are')} tracked by git: "
                       f"this is source, not build output")
             continue
         if name in REBUILDABLE and not is_project_output(it.path):
@@ -553,17 +565,17 @@ def _scan(args, con) -> ScanResult:
     _flag_project_folders(dir_items)
     provider = None if args.no_ai else llm.resolve()
     if unknown and provider:
-        with _status(con, f"Identifying {len(unknown)} unrecognized folder(s) "
+        with _status(con, f"Identifying {_n(len(unknown), 'unrecognized folder')} "
                           f"with {provider['name']}…"):
             outcome = annotate_with_ai(unknown)
         if outcome.ok:
             _say(con, f"[green]✓ Identified {outcome.labeled}/{outcome.total} unknown "
-                      f"folder(s) with {provider['name']}.[/green]",
+                      f"{_v(outcome.total, 'folder', 'folders')} with {provider['name']}.[/green]",
                  f"Identified {outcome.labeled}/{outcome.total} unknown folders "
                  f"with {provider['name']}.")
         else:
             _say(con, f"[yellow]⚠ AI unavailable: {outcome.message}. "
-                      f"{outcome.total} folder(s) stay REVIEW.[/yellow]",
+                      f"{_n(outcome.total, 'folder')} {_v(outcome.total, 'stays', 'stay')} REVIEW.[/yellow]",
                  f"AI unavailable: {outcome.message}. {outcome.total} folders stay REVIEW.")
 
     file_items = (build_file_items(walk.files, big_min=args.big_size * MB)
@@ -835,7 +847,7 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
         n = len(kept)
         _say(con, f"\n  [dim]Left alone: {n} item{'s' if n != 1 else ''} of your data "
                   f"({human(sum(i.size for i in kept))})[/dim]",
-             f"\n  Left alone: {n} item(s) of your data ({human(sum(i.size for i in kept))})")
+             f"\n  Left alone: {_n(n, 'item')} of your data ({human(sum(i.size for i in kept))})")
 
     biggest = sorted(_actionable(result), key=lambda i: -i.size)[:top]
     if biggest:
@@ -855,7 +867,7 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
                      f"in the built-in list. `disksage setup` lets an AI identify them "
                      f"(it sees only paths and sizes).")
     if result.cloud_only_files:
-        notes.append(f"Skipped {result.cloud_only_files} file(s) "
+        notes.append(f"Skipped {_n(result.cloud_only_files, 'file')} "
                      f"({human(result.cloud_only_bytes)}) that are only in iCloud or another "
                      f"cloud drive: deleting them wouldn't free space here.")
     if not result.options.get("root"):
@@ -981,7 +993,7 @@ def _clean(result: ScanResult, args, con) -> int:
     commands = [i for i in queue if i.kind == "command"]
     trashes = [i for i in queue if i not in deletes and i not in synced and i not in commands]
     print(f"\n{'─' * 60}")
-    print(f"About to clean {len(queue)} item(s), {human(sum(i.size for i in queue))}:")
+    print(f"About to clean {_n(len(queue), 'item')}, {human(sum(i.size for i in queue))}:")
     risky = 0
     for heading, group in (
             ("Delete (caches that rebuild themselves):", deletes),
@@ -997,7 +1009,7 @@ def _clean(result: ScanResult, args, con) -> int:
             line = f"    {tag} {human(it.size):>9}  {_display_path(it)}"
             risk = git_risk(it.path) if it.kind == "dir" else None
             if getattr(it, "tracked", 0):
-                tracked = f"{it.tracked} file(s) tracked by git: source, not build output"
+                tracked = f"{_n(it.tracked, 'file')} tracked by git: source, not build output"
                 risk = f"{risk}; {tracked}" if risk else tracked
             if risk:
                 line += f"\n        ⚠️  {risk}"
@@ -1007,7 +1019,7 @@ def _clean(result: ScanResult, args, con) -> int:
                          "and moving it may take minutes")
             print(line)
     if risky:
-        print(f"\n  ⚠️  {risky} item(s) above carry a git warning — review them.")
+        print(f"\n  ⚠️  {_n(risky, 'item')} above {_v(risky, 'carries', 'carry')} a git warning — review {_v(risky, 'it', 'them')}.")
     if synced or any(in_synced_folder(i.path) for i in trashes if i.kind != "command"):
         print("\n  ☁  Some items are in iCloud Drive. iCloud may take a while to sync the "
               "change, and to give the space back.")
@@ -1016,7 +1028,7 @@ def _clean(result: ScanResult, args, con) -> int:
         print("\nDry run: nothing was deleted or moved.")
         return 0
 
-    if _ask(f"\nType 'yes' to clean these {len(queue)} item(s): ") != "yes":
+    if _ask(f"\nType 'yes' to clean these {_n(len(queue), 'item')}: ") != "yes":
         print("Aborted. Nothing was deleted.")
         return 0
 
@@ -1048,7 +1060,7 @@ def _clean(result: ScanResult, args, con) -> int:
             except Exception as e:
                 print(f"  FAILED: {_short_path(it.path)} — {e}")
     except KeyboardInterrupt:
-        print(f"\nStopped after {done} of {len(queue)} item(s). Nothing else was changed.")
+        print(f"\nStopped after {done} of {_n(len(queue), 'item')}. Nothing else was changed.")
         _invalidate_scan()
         _report_freed(free_before, trashed, offer_empty=False)
         return 130
@@ -1231,8 +1243,8 @@ def cmd_models(args) -> int:
         print("No local models found (looked in Ollama, LM Studio and the Hugging Face cache).")
         return 0
     total = sum(f.on_disk for f in files)
-    _say(con, f"[bold]{len(files)} model file(s), {human(total)} on disk[/bold]",
-         f"{len(files)} model file(s), {human(total)} on disk")
+    _say(con, f"[bold]{len(files)} model {_v(len(files), 'file', 'files')}, {human(total)} on disk[/bold]",
+         f"{len(files)} model {_v(len(files), 'file', 'files')}, {human(total)} on disk")
     for f in files:
         print(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
         if args.paths:
@@ -1267,7 +1279,7 @@ def cmd_dedupe(args) -> int:
         print("No duplicate models to reclaim.")
         return 0
     total = sum(f.on_disk for _, f in todo)
-    print(f"Replace {len(todo)} duplicate model file(s) with APFS clones: "
+    print(f"Replace {len(todo)} duplicate model {_v(len(todo), 'file', 'files')} with APFS clones: "
           f"up to {human(total)} reclaimable.")
     print("Every app keeps a working file at the same path; the bytes are stored once.\n")
     for keep, f in todo:
@@ -1286,7 +1298,7 @@ def cmd_dedupe(args) -> int:
     if sys.platform != "darwin":
         print("\nReclaiming duplicates needs macOS (APFS clones). Nothing was changed.")
         return 1
-    if _ask(f"\nType 'yes' to clone these {len(todo)} file(s): ") != "yes":
+    if _ask(f"\nType 'yes' to clone these {_n(len(todo), 'file')}: ") != "yes":
         print("Aborted. Nothing was changed.")
         return 0
 
@@ -1391,13 +1403,14 @@ def _pick_downloads(files: list) -> list:
     picked = []
     for group in (downloads.COPY, downloads.INSTALLED, downloads.PARTIAL):
         members = [f for f in files if f.group == group]
-        if members and _ask(f"\nMove {len(members)} file(s) to the Trash: "
+        if members and _ask(f"\nMove {_n(len(members), 'file')} to the Trash: "
                             f"{DOWNLOAD_HEADINGS[group].lower()} "
                             f"({human(sum(f.on_disk for f in members))})? [y/N] ") == "y":
             picked.extend(members)
     rest = sum(1 for f in files if f.group == downloads.OTHER)
     if rest:
-        print(f"The other {rest} file(s) can be picked one by one when you run "
+        other = "The other " if rest < len(files) else ""
+        print(f"{other}{_n(rest, 'file')} can be picked one by one when you run "
               "`disksage downloads` in a terminal.")
     return picked
 
@@ -1413,12 +1426,13 @@ def _sort_downloads(files: list, root: str, args) -> int:
     for _, dst in moves:
         name = os.path.basename(os.path.dirname(dst))
         by_folder[name] = by_folder.get(name, 0) + 1
-    print(f"Sort {len(moves)} loose file(s) in {_short_path(root)} into folders:")
+    print(f"Sort {len(moves)} loose {_v(len(moves), 'file', 'files')} in {_short_path(root)} into folders:")
     for name, count in sorted(by_folder.items(), key=lambda kv: -kv[1]):
         print(f"  {count:>5}  → {name}/")
     left = sum(1 for f in files if os.path.dirname(f.path) == root) - len(moves)
     if left:
-        print(f"  {left} file(s) stay: unfinished, just downloaded, or of no common kind.")
+        print(f"  {_n(left, 'file')} {_v(left, 'stays', 'stay')}: unfinished, just downloaded, "
+              "or of no common kind.")
     renamed = [dst for src, dst in moves if os.path.basename(src) != os.path.basename(dst)]
     if renamed:
         print(f"  {len(renamed)} get a number added, because the folder already has that name.")
@@ -1427,11 +1441,11 @@ def _sort_downloads(files: list, root: str, args) -> int:
     if args.dry_run:
         print("\nDry run: nothing was moved.")
         return 0
-    if _ask(f"\nType 'yes' to sort these {len(moves)} file(s): ") != "yes":
+    if _ask(f"\nType 'yes' to sort these {_n(len(moves), 'file')}: ") != "yes":
         print("Aborted. Nothing was moved.")
         return 0
     done = downloads.apply_sort(moves, root)
-    print(f"Sorted {len(done)} file(s).")
+    print(f"Sorted {_n(len(done), 'file')}.")
     if len(done) < len(moves):
         print(f"{len(moves) - len(done)} changed while sorting and stayed where they were.")
     return 0
@@ -1442,7 +1456,7 @@ def _undo_sort() -> int:
     if not back and not stuck:
         print("Nothing to undo: `disksage downloads --sort` hasn't moved anything.")
         return 0
-    print(f"Put {back} file(s) back where they were.")
+    print(f"Put {_n(back, 'file')} back where they were.")
     if stuck:
         print(f"{len(stuck)} stayed, because a file with the same name is in the old place: "
               + ", ".join(stuck[:5]) + (" …" if len(stuck) > 5 else ""))
@@ -1486,9 +1500,11 @@ def cmd_downloads(args) -> int:
     stale = sum(1 for f in files if f.group == downloads.OTHER
                 and time.time() - f.last_seen > 90 * 86400)
     if stale:
-        print(f"  {stale} of the rest were last opened or downloaded 3+ months ago.")
+        others = any(f.group != downloads.OTHER for f in files)
+        print(f"  {stale:,}{' of the rest' if others else ''} "
+              f"{_v(stale, 'was', 'were')} last opened or downloaded 3+ months ago.")
     if folders:
-        print(f"  {folders} folder(s) left alone: they may be projects or apps you unzipped.")
+        print(f"  {_n(folders, 'folder')} left alone: they may be projects or apps you unzipped.")
 
     picked = _pick_downloads(files)
     if not picked:
@@ -1496,7 +1512,7 @@ def cmd_downloads(args) -> int:
         return 0
 
     print(f"\n{'─' * 60}")
-    print(f"Move {len(picked)} file(s) to the Trash, {human(sum(f.on_disk for f in picked))}:")
+    print(f"Move {_n(len(picked), 'file')} to the Trash, {human(sum(f.on_disk for f in picked))}:")
     for f in picked:
         print(f"  {human(f.on_disk):>9}  {f.name}  · {_download_note(f)}")
     if any(in_synced_folder(f.path) for f in picked):
@@ -1504,7 +1520,7 @@ def cmd_downloads(args) -> int:
     if args.dry_run:
         print("\nDry run: nothing was moved.")
         return 0
-    if _ask(f"\nType 'yes' to move these {len(picked)} file(s) to the Trash: ") != "yes":
+    if _ask(f"\nType 'yes' to move these {_n(len(picked), 'file')} to the Trash: ") != "yes":
         print("Aborted. Nothing was moved.")
         return 0
 
@@ -1524,10 +1540,10 @@ def cmd_downloads(args) -> int:
             except Exception as e:
                 print(f"  FAILED: {f.name} — {e}")
     except KeyboardInterrupt:
-        print(f"\nStopped after {moved} of {len(picked)} file(s). Nothing else was moved.")
+        print(f"\nStopped after {moved} of {_n(len(picked), 'file')}. Nothing else was moved.")
         _report_freed(free_before, trashed, offer_empty=False)
         return 130
-    print(f"\nMoved {moved} file(s) to the Trash.")
+    print(f"\nMoved {_n(moved, 'file')} to the Trash.")
     _report_freed(free_before, trashed)
     return 0
 
@@ -1593,7 +1609,8 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
             lines.append(f"  {human(extra):>9}  memory swap and update workspace "
                          "(macOS manages these)")
         lines.append(f"  {human(vol['data']):>9}  your apps and files:")
-    shown = r.places[:_WHY_ROWS]
+    # Rows for places that matter (100 MB and up); the rest is one line.
+    shown = [p for p in r.places[:_WHY_ROWS] if p.size >= 100 * 10**6]
     for place in shown:
         where = _short_path(place.path)
         name = _PLACE_NAMES.get(where, "")
@@ -1602,9 +1619,10 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
         big = [(n, b) for n, b in place.parts if b >= 500 * 10**6]
         if big:
             lines.append(" " * 15 + "biggest: " + ", ".join(f"{n} {human(b)}" for n, b in big))
-    rest = r.places[_WHY_ROWS:]
+    rest = r.places[len(shown):]
     if rest:
-        lines.append(f"  {human(sum(p.size for p in rest)):>9}    {len(rest)} other places")
+        lines.append(f"  {human(sum(p.size for p in rest)):>9}    {len(rest)} other "
+                     f"place{'s' if len(rest) != 1 else ''}")
     if vol and r.unmeasured >= 10**9:
         lines.append(f"  {human(r.unmeasured):>9}    not measured: Mail, Messages, sandboxed "
                      "apps' data (~/Library/Containers), Docker, and system files "
@@ -1618,12 +1636,13 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
         lines.append("  ✓  The Trash is empty.")
     else:
         size = f" ({human(t.size)})" if t.size else ""
-        lines.append(f"  !  {t.items} item(s) in the Trash{size} still use space.")
+        lines.append(f"  !  {_n(t.items, 'item')} in the Trash{size} still {_v(t.items, 'uses', 'use')} space.")
         todo.append("Empty the Trash (Finder > Empty Trash).")
     snaps = r.snapshots
     if snaps is not None:
         if snaps.time_machine:
-            lines.append(f"  !  {len(snaps.time_machine)} Time Machine snapshot(s) keep files you "
+            tm = len(snaps.time_machine)
+            lines.append(f"  !  {_n(tm, 'Time Machine snapshot')} {_v(tm, 'keeps', 'keep')} files you "
                          "deleted since they were taken. macOS removes them within a day.")
             todo.append("Or remove the Time Machine snapshots now (they're also restore "
                         "points): tmutil thinlocalsnapshots / 999999999999 4")
@@ -1646,8 +1665,8 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
         old = space.old_runtimes(r.runtimes, now)
         if old:
             size = human(sum(x.size for x in old))
-            lines.append(f"  !  {len(old)} Xcode simulator(s) you haven't used in "
-                         f"{space.OLD_RUNTIME_DAYS // 30} months take {size}.")
+            lines.append(f"  !  {_n(len(old), 'Xcode simulator')} you haven't used in "
+                         f"{space.OLD_RUNTIME_DAYS // 30} months {_v(len(old), 'takes', 'take')} {size}.")
             todo.append(f"Remove old simulators: xcrun simctl runtime delete "
                         f"--notUsedSinceDays {space.OLD_RUNTIME_DAYS}")
 
@@ -1683,8 +1702,44 @@ def cmd_why(args) -> int:
             "unmeasured_bytes": r.unmeasured,
         }, indent=2))
         return 0
-    print("\n".join(_why_lines(r)))
+    _print_why(con, _why_lines(r))
     return 0
+
+
+def _why_style(line: str) -> str:
+    """Bold headings, green checks, yellow warnings, dim notes."""
+    mark = line.strip()[:1]
+    if line and not line.startswith(" "):
+        return "bold"
+    return {"✓": "green", "!": "yellow", "i": "dim", "?": "dim"}.get(mark, "") \
+        if line.startswith("  ") and line.strip()[1:3] == "  " else ""
+
+
+# Where a line's text starts, after its indent and any mark, number or size.
+_WHY_LEAD = re.compile(r"^(\s*(?:[✓!i?]\s+|\d+\.\s+|[\d.,]+ [KMGT]?B\s+)?)")
+
+
+def _why_wrap(line: str, width: int) -> list[str]:
+    """Wrap a long line so it continues under its own text, not at the edge."""
+    if len(line) <= width:
+        return [line]
+    lead = len(_WHY_LEAD.match(line).group(1))
+    if lead > width // 2:
+        lead = len(line) - len(line.lstrip())
+    return textwrap.wrap(line, width, subsequent_indent=" " * lead,
+                         break_on_hyphens=False) or [line]
+
+
+def _print_why(con, lines: list[str]) -> None:
+    width = max(60, _columns())
+    if con is None:
+        print("\n".join(part for line in lines for part in _why_wrap(line, width)))
+        return
+    from rich.text import Text
+    for line in lines:
+        style = _why_style(line)
+        for part in _why_wrap(line, width):
+            con.print(Text(part, style=style), soft_wrap=True, highlight=False)
 
 
 def cmd_watch(args) -> int:
@@ -1750,50 +1805,18 @@ def main(argv=None) -> int:
             "  disksage models       every local model, and the ones stored twice\n"
             "  disksage dedupe       reclaim duplicate models as APFS clones\n"
             "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
-            "  disksage why          where space went: snapshots, purgeable, Trash, Xcode\n"
+            "  disksage downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
+            "  disksage why          where your space is, and why deleting didn't free it\n"
             "  disksage watch --install   a monthly reminder of how your disk changed\n"
             "  disksage setup        choose an AI provider / paste a key\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,models,dedupe,downloads,why,watch,setup,doctor}")
-
-    sub.add_parser("setup", help="choose an AI provider and save your key")
-    sub.add_parser("doctor", help="show the active provider and detected local servers")
-
-    dl = sub.add_parser("downloads", help="the loose files in ~/Downloads: copies, installers "
-                                          "you've used, and what you haven't opened in months")
-    dl.add_argument("--dry-run", action="store_true", help="show the plan, move nothing")
-    dl.add_argument("--json", action="store_true", help="print the list as JSON")
-    dl.add_argument("--root", default=None, help="look at this folder instead of ~/Downloads")
-    dl.add_argument("--sort", action="store_true",
-                    help="file loose files into PDFs/, Slides/, Installers/, … (nothing deleted)")
-    dl.add_argument("--undo-sort", action="store_true",
-                    help="put the files `--sort` moved back where they were")
-
-    wa = sub.add_parser("watch", help="how your disk changed since last time; --install "
-                                      "for a monthly notification (never deletes)")
-    wa.add_argument("--install", action="store_true", help="remind me with a notification")
-    wa.add_argument("--every", choices=sorted(watch.SCHEDULES), default="month",
-                    help="how often, with --install (default month)")
-    wa.add_argument("--uninstall", action="store_true", help="stop the reminder")
-    wa.add_argument("--notify", action="store_true", help=argparse.SUPPRESS)
-
-    wp = sub.add_parser("why", help="where space went: purgeable space, snapshots, the Trash, "
-                                    "iCloud, Docker and Xcode (only reads)")
-    wp.add_argument("--json", action="store_true", help="print the report as JSON")
-
-    mp = sub.add_parser("models", help="list local models (Ollama, LM Studio, Hugging Face) "
-                                       "and find the ones stored more than once")
-    mp.add_argument("--min-size", type=int, default=50, help="MB threshold (default 50)")
-    mp.add_argument("--json", action="store_true", help="print the result as JSON")
-    mp.add_argument("--paths", action="store_true", help="show where each file is")
-    dp = sub.add_parser("dedupe", help="replace duplicate model files with APFS clones")
-    dp.add_argument("--min-size", type=int, default=50, help="MB threshold (default 50)")
-    dp.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
-    dp.add_argument("--paths", action="store_true", help="show the paths of both copies")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,why,downloads,models,dedupe,watch,setup,doctor}")
 
     for name in ("scan", "clean"):
-        sp = sub.add_parser(name)
+        sp = sub.add_parser(name, help=(
+            "read-only report: what you can free, grouped by what it costs you" if name == "scan"
+            else "pick what to clean from a checklist; nothing changes until you type yes"))
         sp.add_argument("--min-size", type=int, default=20,
                         help="MB threshold for folders (default 20)")
         sp.add_argument("--big-size", type=int, default=200,
@@ -1818,6 +1841,43 @@ def main(argv=None) -> int:
                             help="list every item, not just the biggest")
             sp.add_argument("--json", action="store_true",
                             help="print the result as JSON (for scripts and agents)")
+
+
+    wp = sub.add_parser("why", help="where your disk's space is, and what keeps it after you "
+                                    "delete files (only reads)")
+    wp.add_argument("--json", action="store_true", help="print the report as JSON")
+
+    dl = sub.add_parser("downloads", help="the loose files in ~/Downloads: copies, installers "
+                                          "you've used, and what you haven't opened in months")
+    dl.add_argument("--dry-run", action="store_true", help="show the plan, move nothing")
+    dl.add_argument("--json", action="store_true", help="print the list as JSON")
+    dl.add_argument("--root", default=None, help="look at this folder instead of ~/Downloads")
+    dl.add_argument("--sort", action="store_true",
+                    help="file loose files into PDFs/, Slides/, Installers/, … (nothing deleted)")
+    dl.add_argument("--undo-sort", action="store_true",
+                    help="put the files `--sort` moved back where they were")
+
+    mp = sub.add_parser("models", help="list local models (Ollama, LM Studio, Hugging Face) "
+                                       "and find the ones stored more than once")
+    mp.add_argument("--min-size", type=int, default=50, help="MB threshold (default 50)")
+    mp.add_argument("--json", action="store_true", help="print the result as JSON")
+    mp.add_argument("--paths", action="store_true", help="show where each file is")
+
+    dp = sub.add_parser("dedupe", help="replace duplicate model files with APFS clones")
+    dp.add_argument("--min-size", type=int, default=50, help="MB threshold (default 50)")
+    dp.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
+    dp.add_argument("--paths", action="store_true", help="show the paths of both copies")
+
+    wa = sub.add_parser("watch", help="how your disk changed since last time; --install "
+                                      "for a monthly notification (never deletes)")
+    wa.add_argument("--install", action="store_true", help="remind me with a notification")
+    wa.add_argument("--every", choices=sorted(watch.SCHEDULES), default="month",
+                    help="how often, with --install (default month)")
+    wa.add_argument("--uninstall", action="store_true", help="stop the reminder")
+    wa.add_argument("--notify", action="store_true", help=argparse.SUPPRESS)
+
+    sub.add_parser("setup", help="choose an AI provider and save your key")
+    sub.add_parser("doctor", help="show the active provider and detected local servers")
 
     args = p.parse_args(argv)
     config.load()

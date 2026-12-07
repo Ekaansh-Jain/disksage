@@ -42,7 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 
-from . import __version__, config, downloads, knowledge, llm, models, space, tools, watch
+from . import __version__, config, downloads, ignore, knowledge, llm, models, space, tools, watch
 from .classify import annotate_known, annotate_with_ai, build_file_items, human
 from .safety import (
     empty_trash,
@@ -1065,7 +1065,12 @@ def _clean(result: ScanResult, args, con) -> int:
     if not queue:
         _echo("\nNothing selected. Nothing changed.")
         return 0
+    return _confirm_and_clean(queue, args, con, result)
 
+
+def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None) -> int:
+    """Show what's about to happen to the ticked items, ask for 'yes', then
+    delete caches, trash the rest, and report the measured change."""
     # ---- final review + one explicit confirmation before anything moves ----
     deletes = [i for i in queue if _deletes_directly(i)]
     synced = [i for i in queue if i not in deletes and _deletes_in_synced_folder(i)]
@@ -1149,7 +1154,7 @@ def _clean(result: ScanResult, args, con) -> int:
 
     _invalidate_scan()  # the disk changed; the next clean should scan again
     _report_freed(free_before, trashed)
-    if result.dupes and result.dupes.reclaimable:
+    if result and result.dupes and result.dupes.reclaimable:
         _echo(f"Also: {human(result.dupes.reclaimable)} of duplicate models can be reclaimed "
               f"with `disksage dedupe` (nothing gets deleted).")
     return 0
@@ -1387,7 +1392,84 @@ def cmd_models(args) -> int:
     return 0
 
 
+def cmd_dedupe_packages(args) -> int:
+    """`dedupe --packages`: identical files across virtualenvs and node_modules
+    become APFS clones. Nothing is deleted; every project keeps its files."""
+    from . import packages
+    from .safety import in_synced_folder
+    con = _console()
+    with _status(con, "Finding virtualenvs and node_modules…"):
+        envs = packages.environments([args.root] if args.root else None)
+    synced = [e for e in envs if in_synced_folder(e)]
+    with _status(con, f"Looking at the files in {_n(len(envs), 'environment')}…"):
+        files = packages.package_files(envs)
+    with _status(con, "Comparing files with the same size…"):
+        groups = packages.plan(files)
+    if synced:
+        _echo(f"Skipped {_n(len(synced), 'environment')} in iCloud Drive or another synced "
+              f"folder: changing files there makes them upload again.")
+    todo = [(g.keep, c) for g in groups for c in g.copies]
+    if not todo:
+        _echo("No package files stored more than once" + (" outside synced folders." if synced
+                                                         else "."))
+        return 0
+    total = sum(c.private for _, c in todo)
+    _echo(f"\n{_n(len(todo), 'package file')} in {_n(len({c.env for _, c in todo}), 'project')} "
+          f"{_v(len(todo), 'is', 'are')} stored more than once: up to {human(total)} reclaimable.")
+    _echo("Every project keeps a working file at the same path; the bytes are stored once.\n")
+    for name, n, size in packages.by_package(groups)[:15]:
+        _echo(f"  {human(size):>9}  {name}  ({_n(n, 'file')})")
+    if args.paths:
+        _echo("")
+        for g in groups[:30]:
+            _echo(f"  {human(g.reclaimable):>9}  {_short_path(g.keep.path)}")
+            for c in g.copies:
+                _echo(f"             = {_short_path(c.path)}")
+
+    if getattr(args, "dry_run", False):
+        _echo("\nDry run: nothing was changed.")
+        return 0
+    if sys.platform != "darwin":
+        _echo("\nReclaiming duplicates needs macOS (APFS clones). Nothing was changed.")
+        return 1
+    if _ask(f"\nType 'yes' to clone these {_n(len(todo), 'file')}: ") != "yes":
+        _echo("Aborted. Nothing was changed.")
+        return 0
+
+    free_before = _free_bytes()
+    done = skipped = failed = 0
+    digests: dict[str, str] = {}
+    to_read = sum(c.size for _, c in todo) + sum({k.path: k.size for k, _ in todo}.values())
+    with _bytes_progress(con, to_read, "Verifying and cloning") as advance:
+        for keep, c in todo:
+            ok, reason = is_safe_to_trash(c.path)   # same safety floor as `clean`
+            if not ok:
+                skipped += 1
+                advance(c.size)
+                continue
+            try:
+                if keep.path not in digests:
+                    digests[keep.path] = models.sha256_file(keep.path, on_bytes=advance)
+                if models.replace_with_clone(keep.path, c.path, on_bytes=advance,
+                                             keep_digest=digests[keep.path]):
+                    done += 1
+                else:
+                    skipped += 1
+            except Exception as e:
+                failed += 1
+                _echo(f"  FAILED: {_short_path(c.path)} — {e}")
+    _echo(f"\nCloned {_n(done, 'file')}" + (f", skipped {skipped} (changed since, or protected)"
+                                           if skipped else "") + (f", {failed} failed" if failed
+                                                                   else "") + ".")
+    gained = max(0, _free_bytes() - free_before)
+    _echo(f"Free space went up by {human(gained)} (measured).")
+    _echo(f"Disk: {_free_space()}")
+    return 0
+
+
 def cmd_dedupe(args) -> int:
+    if getattr(args, "packages", False):
+        return cmd_dedupe_packages(args)
     con = _console()
     _, plan, records = _duplicate_plan(args.min_size * MB, con)
     todo = [(keep, f) for keep, _, copies, _ in plan for f in copies]
@@ -1913,16 +1995,20 @@ HELP_GUIDE = [
     ("Start here", [
         ("disksage", "look at your disk, then pick what to clean"),
         ("disksage why", "where your space went, and why deleting didn't free it"),
+        ("disksage explore", "see what every project, app and folder takes, and open it up"),
         ("disksage downloads", "tidy ~/Downloads: copies, used installers, old files"),
     ]),
     ("Every command", [
         ("scan", "only reads: what you could free, grouped by what it costs you"),
         ("clean", "a checklist; nothing changes until you type 'yes'"),
         ("why", "where the used space is, and what holds on to it"),
+        ("explore", "open your disk level by level: projects, apps, models, folders"),
         ("downloads", "copies, installers you've used, old files; --sort files them into folders"),
         ("models", "your local AI models, and the ones stored twice"),
-        ("dedupe", "store duplicate models once (each app keeps its file)"),
+        ("dedupe", "store duplicate models once (each app keeps its file); --packages "
+                   "does the same for virtualenvs and node_modules"),
         ("watch", "how your disk changed; --install for a monthly reminder"),
+        ("ignore", "never show or clean a path; no path lists what's ignored"),
         ("setup", "let an AI name folders the built-in list doesn't know"),
         ("doctor", "which AI is in use, and which local AI servers are running"),
     ]),
@@ -1944,8 +2030,51 @@ HELP_GUIDE = [
         ("Trash", "open the Trash, right-click an item, Put Back"),
         ("--sort", "disksage downloads --undo-sort"),
         ("dedupe", "nothing to undo: every app still has its own working file"),
+        ("ignore", "disksage ignore --remove <path>"),
     ]),
 ]
+
+
+def cmd_explore(args) -> int:
+    """`disksage explore`: open your disk level by level; tick items to clean."""
+    from . import explore
+    if not _is_interactive():
+        _echo("disksage explore needs a terminal. For scripts, use `disksage why --json`.")
+        return 2
+    picked = explore.run()
+    if not picked:
+        _echo("Nothing ticked. Nothing changed.")
+        return 0
+    for it in picked:
+        if it.kind == "dir":
+            it.tracked = tracked_file_count(it.path)
+    return _confirm_and_clean(picked, args, _console())
+
+
+def cmd_ignore(args) -> int:
+    """`disksage ignore [path]`: never show or clean a path; no path lists them."""
+    if args.remove:
+        if ignore.remove(args.remove):
+            _echo(f"disksage shows {args.remove} again.")
+            return 0
+        _echo(f"{args.remove} wasn't ignored. `disksage ignore` lists what is.")
+        return 1
+    if args.path:
+        if ignore.add(args.path):
+            _echo(f"Ignored {args.path}: disksage won't list or clean it, or look inside it. "
+                  f"`disksage ignore --remove {args.path}` undoes this.")
+        else:
+            _echo(f"{args.path} is already ignored.")
+        return 0
+    listed = ignore.listed()
+    if not listed:
+        _echo("Nothing is ignored. `disksage ignore <path>` hides a folder or file for good "
+              "(also `i` in `disksage explore`).")
+        return 0
+    _echo(f"Ignored ({_short_path(ignore.IGNORE_PATH)}):")
+    for line in listed:
+        _echo(f"  {line}")
+    return 0
 
 
 def cmd_help(p, topic: str | None = None) -> int:
@@ -2014,15 +2143,18 @@ def main(argv=None) -> int:
             "  disksage clean --dry-run   show what clean would do, change nothing\n"
             "  disksage models       every local model, and the ones stored twice\n"
             "  disksage dedupe       reclaim duplicate models as APFS clones\n"
+            "  disksage dedupe --packages   the same for virtualenvs and node_modules\n"
             "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
             "  disksage downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
             "  disksage why          where your space is, and why deleting didn't free it\n"
+            "  disksage explore      open your disk level by level; tick what to clean\n"
+            "  disksage ignore PATH  never show or clean PATH (no PATH: list them)\n"
             "  disksage watch --install   a monthly reminder of how your disk changed\n"
             "  disksage setup        choose an AI provider / paste a key\n"
             "  disksage help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,why,downloads,models,dedupe,watch,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,why,explore,downloads,models,dedupe,watch,ignore,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2058,6 +2190,11 @@ def main(argv=None) -> int:
                                     "delete files (only reads)")
     wp.add_argument("--json", action="store_true", help="print the report as JSON")
 
+    ep = sub.add_parser("explore", help="open your disk level by level: every project, app "
+                                        "and folder with its size; tick what to clean")
+    ep.add_argument("--dry-run", action="store_true",
+                    help="show what cleaning the ticked items would do, change nothing")
+
     dl = sub.add_parser("downloads", help="the loose files in ~/Downloads: copies, installers "
                                           "you've used, and what you haven't opened in months")
     dl.add_argument("--dry-run", action="store_true", help="show the plan, move nothing")
@@ -2074,10 +2211,15 @@ def main(argv=None) -> int:
     mp.add_argument("--json", action="store_true", help="print the result as JSON")
     mp.add_argument("--paths", action="store_true", help="show where each file is")
 
-    dp = sub.add_parser("dedupe", help="replace duplicate model files with APFS clones")
+    dp = sub.add_parser("dedupe", help="store duplicate models (or, with --packages, package "
+                                       "files) once, as APFS clones")
     dp.add_argument("--min-size", type=int, default=50, help="MB threshold (default 50)")
     dp.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     dp.add_argument("--paths", action="store_true", help="show the paths of both copies")
+    dp.add_argument("--packages", action="store_true",
+                    help="instead of models: package files repeated across your virtualenvs "
+                         "and node_modules")
+    dp.add_argument("--root", default=None, help="with --packages: only this folder's projects")
 
     wa = sub.add_parser("watch", help="how your disk changed since last time; --install "
                                       "for a monthly notification (never deletes)")
@@ -2086,6 +2228,11 @@ def main(argv=None) -> int:
                     help="how often, with --install (default month)")
     wa.add_argument("--uninstall", action="store_true", help="stop the reminder")
     wa.add_argument("--notify", action="store_true", help=argparse.SUPPRESS)
+
+    ig = sub.add_parser("ignore", help="never show or clean a path; with no path, list "
+                                       "what's ignored")
+    ig.add_argument("path", nargs="?", help="a folder or file (~ and globs work)")
+    ig.add_argument("--remove", metavar="PATH", help="show this path again")
 
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
@@ -2119,6 +2266,10 @@ def _run(p, args) -> int:
         return cmd_why(args)
     if args.cmd == "watch":
         return cmd_watch(args)
+    if args.cmd == "explore":
+        return cmd_explore(args)
+    if args.cmd == "ignore":
+        return cmd_ignore(args)
 
     if getattr(args, "provider", None):
         os.environ["DISKSAGE_PROVIDER"] = args.provider

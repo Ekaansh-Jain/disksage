@@ -53,8 +53,11 @@ disksage scan       # the same report without cleaning (--details lists every it
 disksage clean      # straight to the checklist; reuses a scan from the last 10 minutes
 disksage models     # every local model, and which ones are stored by more than one app
 disksage dedupe     # store duplicate models once, as APFS clones; every app keeps its file
+disksage dedupe --packages  # the same for torch, numpy, … repeated across virtualenvs and node_modules
+disksage explore    # every project, app and folder with its size; open any of them
 disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
 disksage why        # deleted a lot but free space barely moved? this says what holds it
+disksage ignore ~/Projects/thesis/data   # never show or clean this again
 disksage watch --install   # a monthly notification of how your disk changed
 disksage help       # what the words mean, what's safe, and how to undo
 ```
@@ -67,7 +70,36 @@ Add `--dry-run` to see what `clean` or `dedupe` would do without changing anythi
 - **Numbers you can trust.** Sizes are bytes on disk. Hard links are counted once, sparse files count only what they use, and iCloud placeholders are skipped (they free nothing, and reading them would download them). After `clean` or `dedupe`, the last line is the measured change in free space.
 - **It explains what it finds.** A built-in list covers known caches. Anything else can go to an optional AI (a cloud provider, or a local model through Ollama or LM Studio) that sees only paths and sizes. The AI can explain an item but can never mark it safe to delete.
 - **A safety floor the AI can't override.** Only your home folder. Never keychains, app containers, Mail, Messages, Photos and other libraries, iCloud Drive, cloud-sync folders, iPhone backups, credentials, or anything inside a macOS package. Folders with git-tracked files or unpushed commits are flagged and never pre-ticked. Project folders inside iCloud Drive are deleted directly, because moving them to the Trash can stall on iCloud, and anything else there is marked: removing it removes it from all your devices.
-- **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
+- **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune`, `go clean -cache` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
+- **Every language's leftovers.** Cargo, Go, Bun, CocoaPods, Deno, Gradle, JetBrains and Flutter caches, Android emulators and system images, and Node, Python and Rust versions installed by nvm, pyenv and rustup other than the one you use.
+
+## Explore
+
+`disksage explore` opens a map of your disk that you move through with the arrow keys. The first screen groups what it found:
+
+```text
+ Your disk › Projects  ·  12.0 GB
+ ❯ [ ]    2.4 GB  ████████████████  ▸ mcp/              touched 2 months ago
+   [ ]    2.2 GB  ███████████████░  ▸ worth-it-abroad/  touched today · 249.7 MB rebuildable
+   [ ]    1.8 GB  ████████████░░░░  ▸ grant-evaluator/  touched 1 day ago · 1.8 GB rebuildable
+   …
+ ↑↓ move · → open · ← back · space tick · i ignore · q quit
+```
+
+- **Projects**: every folder with a project file, when you last touched it, and how much inside it rebuilds itself (`node_modules`, virtualenvs, build output).
+- **Apps**: each app together with its data, caches and logs in `~/Library`.
+- **Local AI models**: Ollama, LM Studio, Hugging Face and more.
+- **Home folder**: everything, as it is on disk.
+
+Any row opens into what's inside it, down to single files. The screen opens straight away and fills in while your disk is measured (about half a minute, once), and after that, opening a folder is instant. Press space to tick things to clean as you go. `c` takes them to the same confirmation as `clean`, so nothing changes until you type `yes`. Press `i` to ignore a folder for good. Other apps' private data (Mail, Messages, `~/Library/Containers`) is never opened.
+
+## Ignore
+
+`disksage ignore <path>` hides a folder or file from every command, and the scan doesn't look inside it. `~` and globs work (`~/Projects/*/data`). `disksage ignore` lists what's ignored, `--remove <path>` shows it again, and the list is a plain file you can edit: `~/.config/disksage/ignore`.
+
+## Packages stored more than once
+
+Each virtualenv keeps its own torch, and each `node_modules` its own copy of the same packages. `disksage dedupe --packages` finds the files that are byte-for-byte identical across your projects and turns the extra copies into APFS clones, as `dedupe` does for models. Every project keeps a working file at the same path, and if one project upgrades a package later, APFS gives it its own copy again. Files that already share their bytes (uv makes clones) are skipped, so the number shown is what you'd really get back. Projects in iCloud Drive or another synced folder are left alone: changing files there makes them upload again.
 
 ## Downloads
 

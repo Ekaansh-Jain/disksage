@@ -40,6 +40,18 @@ def _clean_home():
     (".android/avd", "review", "Android emulators"),
     (".nvm/versions/node/v18.20.0", "review", "Old Node version (nvm)"),
     (".pyenv/versions/3.9.18", "review", "Old Python version (pyenv)"),
+    (".rustup/toolchains/nightly-aarch64-apple-darwin", "review", "Old Rust toolchain"),
+    (".cargo/git", "safe", "Cargo git checkouts"),
+    (".bun/install/cache", "safe", "Bun cache"),
+    ("Library/Caches/deno", "safe", "Deno cache"),
+    ("Library/Caches/typescript", "safe", "TypeScript cache"),
+    ("Library/Caches/node-gyp", "safe", "node-gyp headers"),
+    (".gradle/wrapper/dists", "safe", "Gradle distributions"),
+    ("Library/Application Support/Code/CachedExtensionVSIXs", "safe",
+     "VS Code extension installers"),
+    (".pub-cache", "review", "Dart/Flutter packages"),
+    ("Library/Caches/pypoetry", "review", "Poetry cache and envs"),
+    ("Library/Android/sdk/system-images", "review", "Android system images"),
 ])
 def test_new_places_are_recognized(rel, tier, label):
     hit = knowledge.look_up(os.path.join(HOME, rel))

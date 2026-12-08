@@ -47,6 +47,12 @@ NATIVE_CLEANUPS = (
                   "packages no project references"),
     NativeCleanup("conda", ("conda", "clean", "--all", "--yes"),
                   "conda package tarballs and caches"),
+    NativeCleanup("go", ("go", "clean", "-cache"),
+                  "Go's build cache (your module downloads stay)"),
+    NativeCleanup("bun", ("bun", "pm", "cache", "rm"),
+                  "Bun's package cache"),
+    NativeCleanup("pod", ("pod", "cache", "clean", "--all"),
+                  "CocoaPods' downloaded pods"),
     # Newer huggingface_hub versions share one file between repos, so don't
     # delete single blobs by hand: `hf cache rm <repo>` removes a model,
     # `hf cache prune` removes files no cached model uses anymore.

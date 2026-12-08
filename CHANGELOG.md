@@ -2,6 +2,17 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-07
+
+### Added
+
+- `disksage explore`: a map of your disk you move through with the arrow keys. The first screen groups what it found into Projects (each with when you last touched it and how much rebuilds itself), Apps (each app with its data, caches and logs in `~/Library`), Local AI models and your Home folder. Every row opens into what's inside it, down to single files. Your disk is measured once in the background and the screen fills in as it goes. Tick items with space and press `c` for `clean`'s usual confirmation, or press `i` to ignore one.
+- `disksage ignore <path>` hides a folder or file from every command, and the scan doesn't look inside it. Globs and `~` work. With no path it lists what's ignored, and `--remove` undoes it. The list is `~/.config/disksage/ignore`.
+- `disksage dedupe --packages` stores package files that are identical across virtualenvs and `node_modules` once, as APFS clones. Nothing is deleted, and every project keeps its files. Files that already share their bytes (uv's clones) are skipped, so the number shown is real, and projects in synced folders are left alone.
+- More places are recognized: the Cargo registry and git checkouts, Go's build and module caches, CocoaPods, Bun, Deno, TypeScript, node-gyp and JetBrains caches, Gradle distributions, VS Code's extension installers, Flutter's pub cache, Poetry, Android emulators and system images.
+- Node, Python and Rust versions installed by nvm, pyenv and rustup are listed one by one as CHECK, except the one you use (the default, and anything on your PATH).
+- `go clean -cache`, `bun pm cache rm` and `pod cache clean --all` are listed with the other tools' own cleanups when installed.
+
 ## [0.4.3] - 2026-12-06
 
 ### Added

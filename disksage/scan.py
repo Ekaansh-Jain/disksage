@@ -28,6 +28,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from . import ignore
+
 HOME = os.path.expanduser("~")
 
 
@@ -99,6 +101,16 @@ SINGLETONS = [
     os.path.join(HOME, ".lmstudio/models"),
     os.path.join(HOME, ".ollama/models"),
     os.path.join(HOME, ".keras"),
+    # other languages' package caches
+    os.path.join(HOME, ".cargo/registry"),
+    os.path.join(HOME, ".cargo/git"),
+    os.path.join(HOME, "go/pkg/mod"),
+    os.path.join(HOME, ".pub-cache"),
+    os.path.join(HOME, ".bun/install/cache"),
+    os.path.join(HOME, ".gradle/wrapper/dists"),
+    # Android: emulator disks and the system images they boot from
+    os.path.join(HOME, ".android/avd"),
+    os.path.join(HOME, "Library/Android/sdk/system-images"),
 ]
 
 # Folders that hold several separately-reclaimable things. Instead of offering
@@ -139,6 +151,7 @@ BURIED_CACHE_NAMES = {
     "Code Cache", "GPUCache", "ShaderCache", "GrShaderCache",
     "Cache", "Cache_Data", "CachedData", "Crashpad",
     "Component Crx Cache", "component_crx_cache",
+    "CachedExtensionVSIXs",  # VS Code's copies of extension installers
 }
 # Where to look for them, and how deep (Chrome nests them under profiles).
 DRILL_ROOTS = [os.path.join(HOME, "Library/Application Support")]
@@ -414,6 +427,8 @@ def _walk_project_root(root: str, file_min: int | None, seen: set[tuple[int, int
         for name in dirnames:
             if is_package(name) or name == ".git":
                 continue  # an app's data, or git's internals: never ours to judge
+            if ignore.is_ignored(os.path.join(dirpath, name)):
+                continue  # you asked never to see it
             if name in CRUFT_DIR_NAMES:
                 found.cruft.append(os.path.join(dirpath, name))
                 continue  # listed (and sized) as a folder of its own
@@ -433,6 +448,8 @@ def _walk_project_root(root: str, file_min: int | None, seen: set[tuple[int, int
                 pending = 0
             if not stat.S_ISREG(st.st_mode) or st.st_size < file_min:
                 continue  # symlinks, sockets, small files
+            if ignore.is_ignored(path):
+                continue
             if is_dataless(st):
                 found.cloud_only_files += 1
                 found.cloud_only_bytes += st.st_size
@@ -504,6 +521,83 @@ def _drill_for_buried() -> list[str]:
     return [p for part in _map(lambda t: _drill_one(*t), tops) for p in part]
 
 
+# ---- installed language versions (nvm, pyenv, rustup) ----
+# Each version is its own candidate, except the one you use now. Old versions
+# are CHECK, never pre-ticked: a project may pin one (.nvmrc, .python-version,
+# rust-toolchain.toml), and reinstalling takes a while.
+
+def _read(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _on_path(folder: str) -> bool:
+    """True when a version's bin/ folder is on PATH: it's the one in use now."""
+    bin_dir = os.path.realpath(os.path.join(folder, "bin"))
+    return any(os.path.realpath(p) == bin_dir
+               for p in os.environ.get("PATH", "").split(os.pathsep) if p)
+
+
+def _nvm_versions() -> list[str]:
+    root = os.path.join(HOME, ".nvm/versions/node")
+    try:
+        names = sorted(n for n in os.listdir(root) if n.startswith("v"))
+    except OSError:
+        return []
+    default = _read(os.path.join(HOME, ".nvm/alias/default")).lstrip("v")
+
+    def key(n: str) -> tuple[int, ...]:
+        return tuple(int(x) if x.isdigit() else 0 for x in n.lstrip("v").split("."))
+
+    names.sort(key=key)
+    keep = set()
+    matching = [n for n in names if default and (n.lstrip("v") == default
+                                                 or n.lstrip("v").startswith(default + "."))]
+    if matching:
+        keep.add(matching[-1])           # nvm picks the newest that matches
+    elif names:
+        keep.add(names[-1])              # lts/*, node, stable: assume the newest
+    keep.update(n for n in names if _on_path(os.path.join(root, n)))
+    return [os.path.join(root, n) for n in names if n not in keep]
+
+
+def _pyenv_versions() -> list[str]:
+    root = os.path.join(HOME, ".pyenv/versions")
+    try:
+        names = sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)))
+    except OSError:
+        return []
+    keep = set(_read(os.path.join(HOME, ".pyenv/version")).split())
+    keep.update(os.environ.get("PYENV_VERSION", "").split(":"))
+    keep.update(n for n in names if _on_path(os.path.join(root, n)))
+    return [os.path.join(root, n) for n in names if n not in keep]
+
+
+def _rustup_toolchains() -> list[str]:
+    root = os.path.join(HOME, ".rustup/toolchains")
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        return []
+    settings = _read(os.path.join(HOME, ".rustup/settings.toml"))
+    default = ""
+    for line in settings.splitlines():
+        if line.strip().startswith("default_toolchain"):
+            default = line.split("=", 1)[1].strip().strip('"')
+    keep = {n for n in names if default and (n == default or n.startswith(default + "-"))}
+    if not keep:
+        keep = {n for n in names if n.startswith("stable")}
+    return [os.path.join(root, n) for n in names if n not in keep]
+
+
+def old_language_versions() -> list[str]:
+    """Installed Node, Python and Rust versions other than the ones in use."""
+    return _nvm_versions() + _pyenv_versions() + _rustup_toolchains()
+
+
 def collect_candidates(root: str | None = None, cruft: list[str] | None = None) -> list[str]:
     """Every folder worth sizing. Pass `cruft` from an earlier walk_projects()
     call to avoid walking the project folders a second time."""
@@ -515,7 +609,8 @@ def collect_candidates(root: str | None = None, cruft: list[str] | None = None) 
     # separately by the file scan, so we deliberately do NOT list every
     # subfolder as a blob — that would double-count the files within them.
     if root:
-        return _once_each(sorted(set(cruft)), follow_symlinks=False)
+        return _once_each(sorted(p for p in set(cruft) if not ignore.is_ignored(p)),
+                          follow_symlinks=False)
 
     paths: set[str] = set()
 
@@ -543,7 +638,10 @@ def collect_candidates(root: str | None = None, cruft: list[str] | None = None) 
         if os.path.exists(s):
             paths.add(s)
 
-    return _once_each(sorted(paths), follow_symlinks=False)
+    paths.update(old_language_versions())
+
+    return _once_each(sorted(p for p in paths if not ignore.is_ignored(p)),
+                      follow_symlinks=False)
 
 
 def scan_dirs(min_size: int = 20 * 1024 * 1024, root: str | None = None,

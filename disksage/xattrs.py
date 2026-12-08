@@ -50,3 +50,44 @@ def read(path: str, name: bytes, limit: int = 64 * 1024) -> bytes | None:
         return buf.raw[:got] if got >= 0 else None
     except (OSError, AttributeError, ValueError):
         return None
+
+
+# ---- APFS clone information (getattrlist) ----
+
+_FSOPT_NOFOLLOW = 0x1
+_FSOPT_ATTR_CMN_EXTENDED = 0x20
+_ATTR_CMNEXT_PRIVATESIZE = 0x8     # bytes only this file uses (not shared by clones)
+_ATTR_CMNEXT_CLONEID = 0x100       # the same for a file and its clones
+_getattrlist = None
+
+
+def clone_info(path: str) -> tuple[int, int] | None:
+    """(private bytes, clone id) for a file on APFS: the bytes deleting it
+    would free, and an id that clones of one another share. None off macOS
+    or when the file system can't say."""
+    global _getattrlist
+    if sys.platform != "darwin":
+        return None
+    try:
+        import ctypes
+        import struct
+        if _getattrlist is None:
+            import ctypes.util
+
+            class _AttrList(ctypes.Structure):
+                _fields_ = [("bitmapcount", ctypes.c_ushort), ("reserved", ctypes.c_uint16),
+                            ("commonattr", ctypes.c_uint32), ("volattr", ctypes.c_uint32),
+                            ("dirattr", ctypes.c_uint32), ("fileattr", ctypes.c_uint32),
+                            ("forkattr", ctypes.c_uint32)]
+            libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
+            _getattrlist = (libc.getattrlist, _AttrList)
+        call, attr_list = _getattrlist
+        request = attr_list(5, 0, 0, 0, 0, 0, _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_CLONEID)
+        buf = ctypes.create_string_buffer(32)
+        if call(os.fsencode(path), ctypes.byref(request), buf, 32,
+                _FSOPT_NOFOLLOW | _FSOPT_ATTR_CMN_EXTENDED) != 0:
+            return None
+        length, private, clone_id = struct.unpack_from("<IqQ", buf.raw)
+        return (private, clone_id) if length >= 20 else None
+    except (OSError, AttributeError, ValueError):
+        return None

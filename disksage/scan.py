@@ -173,6 +173,8 @@ class Item:
     touched: float = 0.0       # when the project around it was last worked on (Unix time)
     # duplicates only: the identical copy that stays
     original: str = ""
+    # kind "command" only: what to run (empty means Docker's own prune)
+    command: tuple = ()
 
 
 class ScanProgress:

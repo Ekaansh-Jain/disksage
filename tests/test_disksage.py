@@ -1163,7 +1163,7 @@ def test_checklist_sections_follow_the_summary(monkeypatch):
     headings = [c.title for c in captured["choices"] if type(c).__name__ == "Separator"
                 and c.title.strip()]
     assert [h.split(" · ")[0].strip("─ ") for h in headings] == [
-        "NOTHING LOST", "REBUILD IF NEEDED", "DOCKER'S OWN CLEANUP", "YOURS TO JUDGE"]
+        "NOTHING LOST", "REBUILD IF NEEDED", "TOOLS' OWN CLEANUP", "YOURS TO JUDGE"]
     assert picked == [cache, stale]
 
 

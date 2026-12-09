@@ -2,6 +2,24 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-10
+
+### Added
+
+- `disksage need 30GB` gets you to that much free space while giving up as little as possible. It plans cheapest first: what's already in the Trash, caches, extra copies of files, rebuildable folders in stale projects, old language versions, rebuildable folders in active projects, then local models. It stops as soon as the target is reached and says how far short it is if it can't get there. Your own files, AI guesses and anything git tracks never go into a plan. `--dry-run` shows the plan only.
+- `disksage projects`: every project with its size, how much of it rebuilds itself, when you last worked on it, and its git state (uncommitted, unpushed, stashed, and ignored files that aren't rebuildable, like `.env` or `data/`).
+  - `--slim` removes only what rebuilds itself.
+  - `--archive` moves whole projects to the Trash. It's offered only when git has all of the project and nobody has touched it for 90 days, and the remote is checked before anything moves.
+  - `--restore NAME` brings an archived project back from the Trash, or by cloning it again.
+- `disksage grew` says which folders grew and shrank since the last snapshot, and how much changed in places disksage can't measure. The monthly reminder now takes a snapshot too and names what grew most.
+- `disksage docker` lists unused images, stopped containers, unused volumes and the build cache one by one, each removed with Docker's own command.
+- `disksage xcode` lists DerivedData per project (flagging projects that are gone), unavailable, never-booted and idle simulators, old simulator runtimes, and older device support files.
+- `disksage history` shows every change disksage made. `disksage undo` puts the last run's trashed items back where they were, if they're still in the Trash and nothing has taken their place.
+
+### Removed
+
+- `disksage explore`. It browsed folders but didn't help you decide anything; `disksage projects` and `disksage grew` answer the questions it was meant to.
+
 ## [0.5.0] - 2026-12-07
 
 ### Added

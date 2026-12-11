@@ -915,7 +915,10 @@ def _path_and_note(it, room: int) -> tuple[str, str]:
 
 def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     buckets, kept = _buckets(result)
-    total = sum(b.size for b in buckets)
+    # The headline counts only what disksage can vouch for. "Yours to judge"
+    # (app data, your own big files, AI guesses) is listed apart, not promised.
+    sure = [b for b in buckets if b.key != "judge"]
+    total = sum(b.size for b in sure)
     free = human(_free_bytes())
     if not buckets:
         _say(con, f"\n[bold]Nothing worth cleaning above the size threshold[/bold] "
@@ -923,11 +926,17 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
              f"\nNothing worth cleaning above the size threshold ({free} free). "
              f"Try --min-size 5.")
     else:
-        approx = "≈" if any(b.approx for b in buckets) else ""
-        _say(con, f"\n[bold]Free up to {approx}{human(total)} on this Mac[/bold] · "
-                  f"{free} free now\n",
-             f"\nFree up to {approx}{human(total)} on this Mac · {free} free now\n")
+        approx = "≈" if any(b.approx for b in sure) else ""
+        if sure:
+            _say(con, f"\n[bold]Free up to {approx}{human(total)} on this Mac[/bold] · "
+                      f"{free} free now\n",
+                 f"\nFree up to {approx}{human(total)} on this Mac · {free} free now\n")
+        else:
+            _say(con, f"\n[bold]Nothing here that rebuilds itself[/bold] · {free} free now\n",
+                 f"\nNothing here that rebuilds itself · {free} free now\n")
         for b in buckets:
+            if b.key == "judge" and sure:
+                _echo("")
             style = BUCKET_STYLE.get(b.key, "default")
             size = ("≈" if b.approx else "") + human(b.size)
             _say(con, f"  {size:>10}  [{style}]{b.effect:<22}[/{style}] {b.what}",

@@ -2,6 +2,16 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- The caches of Firefox, Arc, Comet, Edge, Vivaldi and Chromium, uv's cache and npx's package cache are now known caches. They used to be marked CHECK and go to the Trash, which left gigabytes out of "nothing lost" and made `need` give up models and virtualenvs before a browser cache.
+- The headline "Free up to …" counts only what disksage can vouch for. "Yours to judge" (app data, your own big files, AI guesses) is listed below it, apart, instead of inflating the number.
+- `need` never plans the rebuildable folders of a project touched in the last day: that's the project you have open.
+- `grew` says unmeasured changes in words ("7.3 GB less used") instead of a minus sign under "free space went up", and a place listed beside one of its own folders is labelled "the rest of it".
+- Claude's sandbox images say to quit Claude before removing them.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

@@ -93,6 +93,7 @@ SINGLETONS = [
     os.path.join(HOME, ".m2/repository"),
     os.path.join(HOME, ".gradle/caches"),
     os.path.join(HOME, ".npm/_cacache"),
+    os.path.join(HOME, ".npm/_npx"),
     # conda's package cache, wherever the installer put it
     *(os.path.join(HOME, d, "pkgs") for d in (
         "miniconda3", "anaconda3", "miniforge3", "mambaforge",

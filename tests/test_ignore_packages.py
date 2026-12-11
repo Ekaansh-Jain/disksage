@@ -1,4 +1,4 @@
-"""Tests for 0.5.0: more caches, the ignore list, `explore`, and package dedupe."""
+"""Tests for 0.5.0: more caches, the ignore list and package dedupe."""
 
 import os
 import shutil
@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from disksage import cli, explore, ignore, knowledge, packages, scan, xattrs
+from disksage import cli, ignore, knowledge, packages, scan, xattrs
 
 HOME = os.path.expanduser("~")
 MB = 1_000_000
@@ -99,64 +99,6 @@ def test_an_ignored_folder_is_never_scanned():
     assert cli.main(["ignore", "~/Projects/shop/node_modules"]) == 0
     assert nm not in scan.walk_projects([os.path.join(HOME, "Projects")]).cruft
     assert nm not in [i.path for i in scan.scan_dirs(min_size=1)]
-
-
-# ---- explore ----
-
-def _tree():
-    _make(os.path.join(HOME, "Projects/shop/package.json"), b"{}")
-    _make(os.path.join(HOME, "Projects/shop/node_modules/react/big.js"), os.urandom(3 * MB))
-    _make(os.path.join(HOME, "Projects/ml/pyproject.toml"), b"")
-    _make(os.path.join(HOME, "Projects/ml/env311/pyvenv.cfg"), b"home = /x")
-    _make(os.path.join(HOME, "Projects/ml/env311/lib/torch.dylib"), os.urandom(2 * MB))
-    _make(os.path.join(HOME, "Projects/ml/data/small.txt"), b"hi")
-    _make(os.path.join(HOME, "Applications/Notes Pro.app/Contents/MacOS/bin"), os.urandom(MB))
-    _make(os.path.join(HOME, "Library/Application Support/Notes Pro/db"), os.urandom(2 * MB))
-    m = explore.Measurer([HOME, os.path.join(HOME, "Applications")]).start()
-    return m.wait()
-
-
-def test_explore_measures_once_and_groups(monkeypatch):
-    monkeypatch.setattr(explore, "APP_DIRS", (os.path.join(HOME, "Applications"),))
-    tree = _tree()
-    root = explore.top_level(tree)
-    names = [n.name for n in root.rows()]
-    assert names[0] == "Projects" and "Home folder" in names and "Apps" in names
-    projects = {n.name: n for n in root.children["Projects"].rows()}
-    assert set(projects) >= {"shop", "ml"}
-    assert projects["shop"].size >= 3 * MB
-    assert "rebuildable" in projects["ml"].note        # env311 is a virtualenv
-    env = projects["ml"].children["env311"]
-    assert explore.label_for(env)[0] == "CHECK"
-    data = projects["ml"].children["data"]
-    assert [r.name for r in data.rows()] == ["1 smaller file"]
-    app = root.children["Apps"].rows()[0]
-    assert app.name == "Notes Pro" and app.size >= 3 * MB   # the app plus its data
-
-
-def test_explore_ticks_respect_the_safety_floor(monkeypatch):
-    monkeypatch.setattr(explore, "APP_DIRS", ())
-    tree = _tree()
-    home = explore.find(tree, HOME)
-    assert explore.can_tick(home)[0] is False
-    assert explore.can_tick(home.children["Library"])[0] is False
-    nm = explore.find(tree, os.path.join(HOME, "Projects/shop/node_modules"))
-    ok, _ = explore.can_tick(nm)
-    assert ok
-    item = explore.to_item(nm)
-    assert item.tier == "review" and item.kind == "dir" and item.size == nm.size
-
-
-def test_explore_hides_ignored_rows():
-    tree = _tree()
-    ignore.add("~/Projects/ml")
-    projects = explore.find(tree, os.path.join(HOME, "Projects"))
-    assert "ml" not in [r.name for r in projects.rows()]
-
-
-def test_explore_needs_a_terminal(capsys):
-    assert cli.main(["explore"]) == 2
-    assert "needs a terminal" in capsys.readouterr().out
 
 
 # ---- package dedupe ----

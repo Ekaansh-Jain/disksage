@@ -51,10 +51,15 @@ Press Enter for a checklist with the same groups. Each item is marked CACHE (reb
 disksage            # scan, see what can be freed, then choose what to clean
 disksage scan       # the same report without cleaning (--details lists every item)
 disksage clean      # straight to the checklist; reuses a scan from the last 10 minutes
+disksage need 30GB  # get to 30 GB free, giving up as little as possible
+disksage projects   # every project: size, what rebuilds itself, git state; slim or archive
+disksage grew       # what took your space since last time
+disksage docker     # Docker's images, containers, volumes and build cache, one by one
+disksage xcode      # DerivedData, simulators, runtimes and device support, one by one
+disksage history    # what disksage changed; `disksage undo` puts the last run back
 disksage models     # every local model, and which ones are stored by more than one app
 disksage dedupe     # store duplicate models once, as APFS clones; every app keeps its file
 disksage dedupe --packages  # the same for torch, numpy, … repeated across virtualenvs and node_modules
-disksage explore    # every project, app and folder with its size; open any of them
 disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
 disksage why        # deleted a lot but free space barely moved? this says what holds it
 disksage ignore ~/Projects/thesis/data   # never show or clean this again
@@ -62,7 +67,7 @@ disksage watch --install   # a monthly notification of how your disk changed
 disksage help       # what the words mean, what's safe, and how to undo
 ```
 
-Add `--dry-run` to see what `clean` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
+Add `--dry-run` to see what `clean`, `need`, `projects` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
 
 ## What's different about it
 
@@ -73,25 +78,71 @@ Add `--dry-run` to see what `clean` or `dedupe` would do without changing anythi
 - **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune`, `go clean -cache` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
 - **Every language's leftovers.** Cargo, Go, Bun, CocoaPods, Deno, Gradle, JetBrains and Flutter caches, Android emulators and system images, and Node, Python and Rust versions installed by nvm, pyenv and rustup other than the one you use.
 
-## Explore
+## Need space for something?
 
-`disksage explore` opens a map of your disk that you move through with the arrow keys. The first screen groups what it found:
+`disksage need 30GB` builds the cheapest plan to get to 30 GB free and stops as soon as it gets there:
 
 ```text
- Your disk › Projects  ·  12.0 GB
- ❯ [ ]    2.4 GB  ████████████████  ▸ mcp/              touched 2 months ago
-   [ ]    2.2 GB  ███████████████░  ▸ worth-it-abroad/  touched today · 249.7 MB rebuildable
-   [ ]    1.8 GB  ████████████░░░░  ▸ grant-evaluator/  touched 1 day ago · 1.8 GB rebuildable
-   …
- ↑↓ move · → open · ← back · space tick · i ignore · q quit
+You want 75.0 GB free and have 60.0 GB: 15.0 GB to find.
+
+The cheapest way there
+  1.    1.8 GB  caches that rebuild themselves  · nothing lost
+  2.    1.2 GB  old language versions and device support files  · reinstall if a project needs it
+                744.9 MB  ~/.pyenv/versions/3.10.13
+  3.    2.7 GB  rebuildable folders in projects you work on  · rebuild next time you work on it
+  4.    4.9 GB  local AI models  · download again to use
+
+That frees 10.6 GB, for 70.5 GB free.
+It's 4.5 GB short of 75.0 GB. For the rest, look at `disksage why`, `disksage docker`, …
 ```
 
-- **Projects**: every folder with a project file, when you last touched it, and how much inside it rebuilds itself (`node_modules`, virtualenvs, build output).
-- **Apps**: each app together with its data, caches and logs in `~/Library`.
-- **Local AI models**: Ollama, LM Studio, Hugging Face and more.
-- **Home folder**: everything, as it is on disk.
+The order is: what's already in the Trash, caches, extra copies of files, rebuildable folders in projects you haven't touched for a month, old language versions, rebuildable folders in projects you're working on, and local models. Within a step, if one item covers what's left it takes the smallest such item, so a 1 GB gap never costs a 20 GB folder. Your own files, AI guesses and anything git tracks never go into a plan. You see the full list and type `yes`, like `clean`.
 
-Any row opens into what's inside it, down to single files. The screen opens straight away and fills in while your disk is measured (about half a minute, once), and after that, opening a folder is instant. Press space to tick things to clean as you go. `c` takes them to the same confirmation as `clean`, so nothing changes until you type `yes`. Press `i` to ignore a folder for good. Other apps' private data (Mail, Messages, `~/Library/Containers`) is never opened.
+## Projects
+
+`disksage projects` lists every project folder with what it costs and what you can safely do about it:
+
+```text
+41 projects · 10.7 GB · 4.5 GB rebuilds itself
+
+  project                        size   rebuilds  touched        git
+  ml-experiments               2.4 GB     2.8 MB  2 months ago   not in git: .env, checkpoints/…
+  api-server                   1.8 GB     1.8 GB  3 days ago     not in git: .env
+  old-react-app              643.5 MB   410.2 MB  14 months ago  all pushed  → can archive
+  thesis-code                193.7 MB    25.4 MB  39 days ago    1 uncommitted · 3 unpushed
+```
+
+- `--slim` removes only what rebuilds itself (`node_modules`, virtualenvs whatever their name, `target`, build output). Your code and data stay. Projects untouched for a month start ticked.
+- `--archive` moves a whole project to the Trash, but only when git has all of it: a remote, nothing uncommitted, no commits missing from the remote on any branch, no stash, and nothing ignored that isn't rebuildable (`.env`, `data/`, `models/` block it). It's offered only after 90 days without changes, and disksage asks the remote itself that it has the current commit before anything moves.
+- `--restore NAME` brings an archived project back: from the Trash if it's still there, otherwise by cloning the remote and branch that disksage saved.
+
+## What grew?
+
+`disksage grew` measures the same places as `why`, one folder deeper, and compares with the last snapshot:
+
+```text
+Since Dec 3, 10:00 (7 days): free space went down by 14.2 GB
+
+Grew
+     +3.0 GB  ~/Library/Developer/Xcode/DerivedData  · Xcode DerivedData
+     +1.6 GB  ~/Downloads
+   +917.7 MB  ~/Library/Caches/com.brave.Browser  · App cache
+
+     +8.6 GB  in places disksage can't measure: other apps' private data, Docker's disk,
+              snapshots and macOS itself
+```
+
+The first run saves a baseline. The monthly reminder (`disksage watch --install`) takes a snapshot on each run and names the folder that grew most. `--since 7d` compares with a snapshot at least a week old. It only reads.
+
+## Docker and Xcode
+
+`disksage docker` asks Docker for its own numbers and lists each image no container uses, each stopped container, each volume no container uses, and the build cache, every one as its own item. Volumes say what they may hold (a database's files), and nothing starts ticked.
+
+`disksage xcode` lists DerivedData per project (projects whose folder is gone come first), simulators that are unavailable, never booted or idle for 90 days, simulator runtimes not used in 6 months, and device support files for every iOS version except the newest. Simulators and runtimes are removed with `xcrun simctl`, so Xcode's own records stay right.
+
+## History and undo
+
+Every change disksage makes is recorded: what was deleted, moved to the Trash, archived, cloned or run, and for each item in the Trash, exactly where it landed. `disksage history` shows the recent runs, and `disksage undo` puts the last run's items back where they were, as long as they're still in the Trash and nothing new has taken their place. Deleted caches can't come back, but they rebuild themselves.
 
 ## Ignore
 

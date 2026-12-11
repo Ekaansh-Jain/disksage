@@ -42,7 +42,19 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 
-from . import __version__, config, downloads, ignore, knowledge, llm, models, space, tools, watch
+from . import (
+    __version__,
+    config,
+    downloads,
+    history,
+    ignore,
+    knowledge,
+    llm,
+    models,
+    space,
+    tools,
+    watch,
+)
 from .classify import annotate_known, annotate_with_ai, build_file_items, human
 from .safety import (
     empty_trash,
@@ -127,7 +139,9 @@ def _short_path(path: str) -> str:
 
 
 def _display_path(it) -> str:
-    return tools.DOCKER_PRUNE.display if it.kind == "command" else _short_path(it.path)
+    if it.kind == "command":
+        return " ".join(it.command) if it.command else tools.DOCKER_PRUNE.display
+    return _short_path(it.path)
 
 
 def _whole_tail(parts: list[str], room: int) -> list[str]:
@@ -240,11 +254,11 @@ def _say(con, rich_msg: str, plain_msg: str, hang: int | None = None) -> None:
 def _status(con, text: str):
     """Show a spinner (rich) or a plain line while a slow step runs."""
     if con:
-        with con.status(text):
-            yield
+        with con.status(text) as status:
+            yield status
     else:
         _echo(text)
-        yield
+        yield None
 
 
 @contextmanager
@@ -549,7 +563,7 @@ def _run_watched(fn, path: str, con, label: str, warn_after: float | None = None
 
     def work():
         try:
-            fn(path)
+            box["result"] = fn(path)
         except BaseException as exc:   # handed back to the caller below
             box["error"] = exc
 
@@ -570,6 +584,7 @@ def _run_watched(fn, path: str, con, label: str, warn_after: float | None = None
                      f"Press Ctrl+C to stop; nothing is half-moved.")
     if "error" in box:
         raise box["error"]
+    return box.get("result")
 
 
 # ---- scanning ----
@@ -794,7 +809,7 @@ SECTION_HEADINGS = {
     "now": "NOTHING LOST · caches that rebuild themselves (deleted)",
     "stale": "REBUILD IF NEEDED · projects untouched for a while (to the Trash)",
     "models": "RE-DOWNLOAD IF NEEDED · local models (to the Trash; `disksage models` is gentler)",
-    "docker": "DOCKER'S OWN CLEANUP",
+    "docker": "TOOLS' OWN CLEANUP · run with Docker's or Xcode's own command",
     "judge": "YOURS TO JUDGE · to the Trash",
 }
 
@@ -1068,7 +1083,8 @@ def _clean(result: ScanResult, args, con) -> int:
     return _confirm_and_clean(queue, args, con, result)
 
 
-def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None) -> int:
+def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
+                       command: str = "clean") -> int:
     """Show what's about to happen to the ticked items, ask for 'yes', then
     delete caches, trash the rest, and report the measured change."""
     # ---- final review + one explicit confirmation before anything moves ----
@@ -1084,7 +1100,7 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None)
             ("Delete (project folders in iCloud Drive that rebuild with npm install, "
              "a fresh venv or the next build; the Trash can stall on these):", synced),
             ("Move to the Trash (you can get these back):", trashes),
-            ("Run Docker's own cleanup:", commands)):
+            ("Run these commands:", commands)):
         if not group:
             continue
         _echo(f"\n  {heading}")
@@ -1118,14 +1134,19 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None)
 
     free_before = _free_bytes()
     trashed = done = 0
+    run = history.Run(command)
     try:
         for n, it in enumerate(queue, 1):
             step = f"{n}/{len(queue)} · {_display_path(it)} ({human(it.size)})"
             if it.kind == "command":
-                with _status(con, f"Running {tools.DOCKER_PRUNE.display}…"):
-                    ok, last = tools.run(tools.DOCKER_PRUNE)
-                _echo(f"  {'ran' if ok else 'FAILED'}: {tools.DOCKER_PRUNE.display}"
+                cmd = (tools.NativeCleanup(it.command[0], tuple(it.command), it.why)
+                       if it.command else tools.DOCKER_PRUNE)
+                with _status(con, f"Running {cmd.display}…"):
+                    ok, last = tools.run(cmd)
+                _echo(f"  {'ran' if ok else 'FAILED'}: {cmd.display}"
                       + (f" ({last})" if last else ""))
+                if ok:
+                    run.record("ran", cmd.display, it.size, it.label)
                 done += 1
                 continue
             if not os.path.lexists(it.path):
@@ -1138,9 +1159,11 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None)
             try:
                 if it in deletes or it in synced:
                     _run_watched(remove_regenerable, it.path, con, f"Deleting {step}…")
+                    run.record("deleted", it.path, it.size, it.label)
                     _echo(f"  deleted: {_short_path(it.path)}")
                 else:
-                    _run_watched(trash, it.path, con, f"Moving to the Trash {step}…")
+                    landed = _run_watched(trash, it.path, con, f"Moving to the Trash {step}…")
+                    run.record("trashed", it.path, it.size, it.label, trash_path=landed or "")
                     trashed += it.size
                     _echo(f"  trashed: {_short_path(it.path)}")
                 done += 1
@@ -1294,7 +1317,7 @@ def _report_freed(free_before: int, trashed: int, offer_empty: bool = True) -> N
         _echo("\nFree space hasn't changed yet: what you cleaned is in the Trash.")
     if trashed:
         _echo(f"{human(trashed)} is in the Trash and frees its space once the Trash is emptied. "
-              f"To undo, open the Trash and drag items back.")
+              f"To undo: disksage undo.")
         if offer_empty and sys.platform == "darwin" and _ask(
                 "Empty the Trash now? This also removes anything else already in it. [y/N] ") == "y":
             ok, err = empty_trash()
@@ -1438,6 +1461,7 @@ def cmd_dedupe_packages(args) -> int:
 
     free_before = _free_bytes()
     done = skipped = failed = 0
+    run = history.Run("dedupe --packages")
     digests: dict[str, str] = {}
     to_read = sum(c.size for _, c in todo) + sum({k.path: k.size for k, _ in todo}.values())
     with _bytes_progress(con, to_read, "Verifying and cloning") as advance:
@@ -1452,6 +1476,7 @@ def cmd_dedupe_packages(args) -> int:
                     digests[keep.path] = models.sha256_file(keep.path, on_bytes=advance)
                 if models.replace_with_clone(keep.path, c.path, on_bytes=advance,
                                              keep_digest=digests[keep.path]):
+                    run.record("cloned", c.path, c.private, "package file")
                     done += 1
                 else:
                     skipped += 1
@@ -1502,6 +1527,7 @@ def cmd_dedupe(args) -> int:
 
     free_before = _free_bytes()
     lines = []
+    run = history.Run("dedupe")
     # Every copy is read in full to prove it's identical first. A keeper shared
     # by several copies is read once, not once per copy.
     keepers = {keep.path: keep.size for keep, _ in todo}
@@ -1520,6 +1546,7 @@ def cmd_dedupe(args) -> int:
                 if models.replace_with_clone(keep.path, f.path, on_bytes=advance,
                                              keep_digest=digests[keep.path]):
                     models.record_clone(records, keep.path, f.path)
+                    run.record("cloned", f.path, f.on_disk, f.title)
                     lines.append(f"  cloned: {f.title} ({models.STORE_NAMES[f.store]})")
                 else:
                     lines.append(f"  skipped (not identical, or on another volume): {f.title}")
@@ -1732,6 +1759,7 @@ def cmd_downloads(args) -> int:
 
     free_before = _free_bytes()
     trashed = moved = 0
+    run = history.Run("downloads")
     try:
         for n, f in enumerate(picked, 1):
             if not os.path.lexists(f.path):
@@ -1742,8 +1770,9 @@ def cmd_downloads(args) -> int:
                 _echo(f"  skipped (protected): {f.name} — {reason}")
                 continue
             try:
-                _run_watched(trash, f.path, con,
-                             f"Moving to the Trash {n}/{len(picked)} · {f.name}…")
+                landed = _run_watched(trash, f.path, con,
+                                      f"Moving to the Trash {n}/{len(picked)} · {f.name}…")
+                run.record("trashed", f.path, f.on_disk, f.kind, trash_path=landed or "")
                 trashed += f.on_disk
                 moved += 1
             except Exception as e:
@@ -1977,6 +2006,7 @@ def cmd_watch(args) -> int:
     now, last = watch.measure(), watch.load_last()
     text = watch.message(now, last)
     watch.save(now)
+    text += _watch_growth()
     if args.notify:
         watch.notify(text)
     else:
@@ -1989,25 +2019,53 @@ def cmd_watch(args) -> int:
     return 0
 
 
+def _watch_growth() -> str:
+    """For the reminder: save a size snapshot (for `disksage grew`) and name
+    what grew most since the last one. Never fails the reminder."""
+    try:
+        from . import grew
+        snaps = grew.load_all()
+        snap = grew.take()
+        grew.save(snap)
+        base = grew.baseline(snaps, snap.when, None)
+        if not base:
+            return ""
+        grown = [c for c in grew.compare(base, snap).changes if c.delta > 0]
+        if not grown:
+            return ""
+        top = grown[0]
+        return (f"\nGrew most: {_short_path(top.path)} (+{human(top.delta)}). "
+                "disksage grew lists the rest.")
+    except Exception:
+        return ""
+
+
 HELP_GUIDE = [
     ("disksage frees space on your Mac without losing anything you care about. "
      "It only reads until you've ticked items and typed 'yes'.", []),
     ("Start here", [
         ("disksage", "look at your disk, then pick what to clean"),
         ("disksage why", "where your space went, and why deleting didn't free it"),
-        ("disksage explore", "see what every project, app and folder takes, and open it up"),
+        ("disksage need 30GB", "get to 30 GB free, giving up as little as possible"),
+        ("disksage projects", "every project: what it costs, what rebuilds, what git has"),
         ("disksage downloads", "tidy ~/Downloads: copies, used installers, old files"),
     ]),
     ("Every command", [
         ("scan", "only reads: what you could free, grouped by what it costs you"),
         ("clean", "a checklist; nothing changes until you type 'yes'"),
+        ("need", "a plan to reach a free-space target, cheapest first"),
         ("why", "where the used space is, and what holds on to it"),
-        ("explore", "open your disk level by level: projects, apps, models, folders"),
+        ("grew", "what took your space since last time"),
+        ("projects", "every project's size and git state; --slim, --archive, --restore"),
+        ("docker", "Docker's images, containers, volumes and cache, one by one"),
+        ("xcode", "DerivedData, simulators, runtimes and device support, one by one"),
         ("downloads", "copies, installers you've used, old files; --sort files them into folders"),
         ("models", "your local AI models, and the ones stored twice"),
         ("dedupe", "store duplicate models once (each app keeps its file); --packages "
                    "does the same for virtualenvs and node_modules"),
         ("watch", "how your disk changed; --install for a monthly reminder"),
+        ("history", "what disksage changed, and what can be put back"),
+        ("undo", "put back the last run's items from the Trash"),
         ("ignore", "never show or clean a path; no path lists what's ignored"),
         ("setup", "let an AI name folders the built-in list doesn't know"),
         ("doctor", "which AI is in use, and which local AI servers are running"),
@@ -2027,28 +2085,13 @@ HELP_GUIDE = [
         ("", "read what's inside your files: the AI sees paths and sizes only"),
     ]),
     ("Undo", [
-        ("Trash", "open the Trash, right-click an item, Put Back"),
+        ("Trash", "disksage undo, or open the Trash, right-click an item, Put Back"),
+        ("archive", "disksage projects --restore NAME (from the Trash, or cloned again)"),
         ("--sort", "disksage downloads --undo-sort"),
         ("dedupe", "nothing to undo: every app still has its own working file"),
         ("ignore", "disksage ignore --remove <path>"),
     ]),
 ]
-
-
-def cmd_explore(args) -> int:
-    """`disksage explore`: open your disk level by level; tick items to clean."""
-    from . import explore
-    if not _is_interactive():
-        _echo("disksage explore needs a terminal. For scripts, use `disksage why --json`.")
-        return 2
-    picked = explore.run()
-    if not picked:
-        _echo("Nothing ticked. Nothing changed.")
-        return 0
-    for it in picked:
-        if it.kind == "dir":
-            it.tracked = tracked_file_count(it.path)
-    return _confirm_and_clean(picked, args, _console())
 
 
 def cmd_ignore(args) -> int:
@@ -2068,8 +2111,7 @@ def cmd_ignore(args) -> int:
         return 0
     listed = ignore.listed()
     if not listed:
-        _echo("Nothing is ignored. `disksage ignore <path>` hides a folder or file for good "
-              "(also `i` in `disksage explore`).")
+        _echo("Nothing is ignored. `disksage ignore <path>` hides a folder or file for good.")
         return 0
     _echo(f"Ignored ({_short_path(ignore.IGNORE_PATH)}):")
     for line in listed:
@@ -2146,15 +2188,19 @@ def main(argv=None) -> int:
             "  disksage dedupe --packages   the same for virtualenvs and node_modules\n"
             "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
             "  disksage downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
+            "  disksage need 30GB    get to 30 GB free, giving up as little as possible\n"
             "  disksage why          where your space is, and why deleting didn't free it\n"
-            "  disksage explore      open your disk level by level; tick what to clean\n"
+            "  disksage grew         what took your space since last time\n"
+            "  disksage projects     every project: size, what rebuilds, git state\n"
+            "  disksage docker       Docker's images, volumes, cache, one by one (also: xcode)\n"
+            "  disksage history      what disksage changed; disksage undo puts it back\n"
             "  disksage ignore PATH  never show or clean PATH (no PATH: list them)\n"
             "  disksage watch --install   a monthly reminder of how your disk changed\n"
             "  disksage setup        choose an AI provider / paste a key\n"
             "  disksage help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,why,explore,downloads,models,dedupe,watch,ignore,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,downloads,models,dedupe,watch,history,undo,ignore,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2189,11 +2235,6 @@ def main(argv=None) -> int:
     wp = sub.add_parser("why", help="where your disk's space is, and what keeps it after you "
                                     "delete files (only reads)")
     wp.add_argument("--json", action="store_true", help="print the report as JSON")
-
-    ep = sub.add_parser("explore", help="open your disk level by level: every project, app "
-                                        "and folder with its size; tick what to clean")
-    ep.add_argument("--dry-run", action="store_true",
-                    help="show what cleaning the ticked items would do, change nothing")
 
     dl = sub.add_parser("downloads", help="the loose files in ~/Downloads: copies, installers "
                                           "you've used, and what you haven't opened in months")
@@ -2234,6 +2275,9 @@ def main(argv=None) -> int:
     ig.add_argument("path", nargs="?", help="a folder or file (~ and globs work)")
     ig.add_argument("--remove", metavar="PATH", help="show this path again")
 
+    from . import commands
+    commands.register(sub)
+
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
     hp = sub.add_parser("help", help="a short guide: what the words mean, what's safe, how "
@@ -2266,10 +2310,12 @@ def _run(p, args) -> int:
         return cmd_why(args)
     if args.cmd == "watch":
         return cmd_watch(args)
-    if args.cmd == "explore":
-        return cmd_explore(args)
     if args.cmd == "ignore":
         return cmd_ignore(args)
+    from . import commands
+    code = commands.run(args)
+    if code is not None:
+        return code
 
     if getattr(args, "provider", None):
         os.environ["DISKSAGE_PROVIDER"] = args.provider

@@ -1,0 +1,128 @@
+"""What disksage did, and putting it back.
+
+Every change disksage makes is appended to one line of JSON in
+~/.local/state/disksage/history.jsonl: what happened to which path, how big it
+was, and for anything moved to the Trash, where it landed there. Runs are
+grouped by a run id, so `disksage undo` can put back the last run's items.
+
+What can be undone:
+  - trashed:  yes, while it's still in the Trash (moved back to where it was)
+  - archived: yes, from the Trash; once the Trash is emptied, `disksage
+              projects --restore` clones it again from its remote
+  - deleted:  no; these were caches that rebuild themselves
+  - cloned:   nothing to undo; every file is still there
+  - ran:      no; another tool's own cleanup command
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import time
+from dataclasses import dataclass, field
+
+from .models import STATE_DIR
+
+HISTORY_FILE = os.path.join(STATE_DIR, "history.jsonl")
+UNDOABLE = {"trashed", "archived"}
+
+
+@dataclass
+class Entry:
+    run: str
+    command: str
+    action: str             # trashed | deleted | archived | cloned | ran | restored
+    path: str
+    bytes: int = 0
+    time: float = 0.0
+    label: str = ""
+    trash_path: str = ""    # where a trashed item landed in the Trash
+    remote: str = ""        # an archived project's git remote, for re-cloning
+    branch: str = ""        # and the branch it was on
+
+    @property
+    def undoable(self) -> bool:
+        return self.action in UNDOABLE and bool(self.trash_path)
+
+
+@dataclass
+class Run:
+    """One run of a command that changes things. Use `record()` per item."""
+    command: str
+    id: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S")
+                    + f"-{os.getpid()}")
+
+    def record(self, action: str, path: str, size: int = 0, label: str = "",
+               trash_path: str = "", remote: str = "", branch: str = "") -> None:
+        append(Entry(self.id, self.command, action, path, size, time.time(), label,
+                     trash_path, remote, branch))
+
+
+def append(entry: Entry) -> None:
+    """Add one line. History is a convenience: failing to write it must never
+    stop a clean that's half done."""
+    with contextlib.suppress(OSError):
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry.__dict__) + "\n")
+
+
+def entries() -> list[Entry]:
+    out = []
+    try:
+        with open(HISTORY_FILE, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    data = json.loads(line)
+                    out.append(Entry(**{k: data[k] for k in Entry.__dataclass_fields__
+                                        if k in data}))
+                except (ValueError, TypeError, KeyError):
+                    continue          # a torn line from an interrupted write
+    except OSError:
+        pass
+    return out
+
+
+@dataclass
+class RunSummary:
+    id: str
+    command: str
+    started: float
+    items: list[Entry]
+
+    @property
+    def bytes(self) -> int:
+        return sum(e.bytes for e in self.items if e.action != "restored")
+
+    def restored(self) -> set[str]:
+        return {e.path for e in self.items if e.action == "restored"}
+
+    def can_undo(self) -> list[Entry]:
+        """Trashed or archived items not put back yet, still in the Trash, with
+        nothing in their old place."""
+        back = self.restored()
+        return [e for e in self.items if e.undoable and e.path not in back
+                and os.path.lexists(e.trash_path) and not os.path.lexists(e.path)]
+
+
+def runs() -> list[RunSummary]:
+    """Every run, newest first."""
+    by_id: dict[str, RunSummary] = {}
+    for e in entries():
+        if e.run not in by_id:
+            by_id[e.run] = RunSummary(e.run, e.command, e.time, [])
+        by_id[e.run].items.append(e)
+    return sorted(by_id.values(), key=lambda r: -r.started)
+
+
+def restore(entry: Entry, run: Run) -> None:
+    """Move a trashed item back where it was. Raises OSError if it can't."""
+    if os.path.lexists(entry.path):
+        raise FileExistsError(f"something is already at {entry.path}")
+    os.makedirs(os.path.dirname(entry.path), exist_ok=True)
+    os.rename(entry.trash_path, entry.path)
+    run.record("restored", entry.path, entry.bytes, entry.label)
+    # The restore belongs to the run it undoes too, so that run knows it.
+    append(Entry(entry.run, entry.command, "restored", entry.path, 0, time.time(),
+                 entry.label))

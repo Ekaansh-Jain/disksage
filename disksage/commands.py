@@ -1,0 +1,561 @@
+"""The 0.6 commands: projects, need, grew, docker, xcode, history and undo.
+
+They reuse cli.py's building blocks (scanning, the checklist, the final
+confirmation and its safety checks), so every change still goes through the
+same `yes` and the same safety floor as `clean`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+
+from . import cli, devtools, grew, history, knowledge, need, projects, space
+from .classify import human
+from .safety import empty_trash, in_synced_folder, is_safe_to_trash, trash
+from .scan import Item
+
+_echo, _say, _n, _v, _ask = cli._echo, cli._say, cli._n, cli._v, cli._ask
+_short = cli._short_path
+
+
+def _signed(n: int) -> str:
+    return ("+" if n >= 0 else "−") + human(abs(n))
+
+
+def _when(ts: float) -> str:
+    return time.strftime("%b %-d, %H:%M", time.localtime(ts))
+
+
+def _fit(text: str, width: int) -> str:
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def _pick(title: str, rows: list[tuple[str, object, bool]]) -> list:
+    """A checklist of (title, value, ticked) rows; y/N prompts when there's no
+    terminal (scripts and tests)."""
+    if not rows:
+        return []
+    if cli._tui_available():
+        import questionary
+        from questionary import Choice
+        picked = questionary.checkbox(
+            title, choices=[Choice(title=t, value=v, checked=c) for t, v, c in rows],
+            pointer="❯", instruction="(space tick · a all · enter done)",
+            style=cli._checklist_style()).ask()
+        return picked or []
+    return [v for t, v, _ in rows if _ask(f"{t.strip()}\n  Include this? [y/N] ") == "y"]
+
+
+# ---- projects ----
+
+def _project_items(p: projects.Project) -> list[Item]:
+    out = []
+    for path, size in p.rebuildable:
+        hit = knowledge.look_up(path)
+        if hit:
+            tier, label, why = hit.tier, hit.label, hit.why
+        else:
+            tier, label, why = "review", "Python virtualenv", "recreate with a fresh venv + install"
+        out.append(Item(path=path, size=size, kind="dir", tier=tier, label=label, why=why,
+                        source="knowledge", touched=p.touched))
+    return out
+
+
+def _git_cell(p: projects.Project) -> str:
+    if not p.git:
+        return "not a git repo"
+    return p.git.summary()
+
+
+def cmd_projects(args) -> int:
+    con = cli._console()
+    if args.restore:
+        return _restore(args.restore, con)
+    roots = [os.path.abspath(os.path.expanduser(args.root))] if args.root else None
+    with cli._status(con, "Finding your projects…"):
+        paths = projects.find_projects(roots)
+    if not paths:
+        _echo("No projects found in " + (", ".join(_short(r) for r in roots) if roots else
+                                          "~/Desktop, ~/Documents, ~/Projects, ~/Developer, …")
+              + ". Point at one with --root.")
+        return 0
+    with cli._status(con, f"Measuring {_n(len(paths), 'project')} and asking git about "
+                          "each…") as status:
+        done = []
+
+        def progress(p):
+            done.append(p)
+            if status is not None:
+                status.update(f"Measuring projects and asking git about each… "
+                              f"{len(done)}/{len(paths)} · {p.name}")
+        found = projects.measure(paths, on_done=progress)
+
+    if args.json:
+        print(json.dumps([{
+            "path": p.path, "bytes": p.size, "rebuildable_bytes": p.rebuildable_bytes,
+            "rebuildable": [{"path": a, "bytes": b} for a, b in p.rebuildable],
+            "last_touched": p.touched, "archivable": p.archivable,
+            "git": p.git.__dict__ if p.git else None} for p in found], indent=2))
+        return 0
+
+    total = sum(p.size for p in found)
+    slim = sum(p.rebuildable_bytes for p in found)
+    archivable = [p for p in found if p.archivable]
+    _say(con, f"\n[bold]{_n(len(found), 'project')} · {human(total)}[/bold] · "
+              f"{human(slim)} rebuilds itself",
+         f"\n{_n(len(found), 'project')} · {human(total)} · {human(slim)} rebuilds itself")
+    width = cli._columns()
+    name_w = max(12, min(24, max(len(p.name) for p in found)))
+    git_w = max(12, width - name_w - 41)
+    _echo(f"\n  {'project':<{name_w}}  {'size':>9}  {'rebuilds':>9}  {'touched':<13}  git")
+    shown = found if args.all else found[:25]
+    names = [p.name for p in found]
+    for p in shown:
+        mark = "  → can archive" if p.archivable else ""
+        # Two projects with one name (a fork, a copy): add the folder they're in.
+        name = (f"{os.path.basename(os.path.dirname(p.path))}/{p.name}"
+                if names.count(p.name) > 1 else p.name)
+        line = (f"  {_fit(name, name_w):<{name_w}}  {human(p.size):>9}  "
+                f"{human(p.rebuildable_bytes) if p.rebuildable else '—':>9}  "
+                f"{cli._ago(p.touched) if p.touched else '?':<13}  ")
+        git = _fit(_git_cell(p) + mark, git_w)
+        style = "green" if p.archivable else ("yellow" if p.git and not p.git.safe else "dim")
+        _say(con, f"{line}[{style}]{git}[/{style}]", line + git)
+    if len(found) > len(shown):
+        _echo(f"  … and {len(found) - len(shown)} smaller (--all lists them)")
+    if archivable:
+        _echo(f"\n{_n(len(archivable), 'project')} can be archived "
+              f"({human(sum(p.size for p in archivable))}): git has all of "
+              f"{_v(len(archivable), 'it', 'them')}, and nobody's touched "
+              f"{_v(len(archivable), 'it', 'them')} for {projects.ARCHIVE_DAYS}+ days.")
+
+    action = "slim" if args.slim else "archive" if args.archive else None
+    if action is None and cli._is_interactive() and (slim or archivable):
+        options = "[s]lim" + (" · [a]rchive" if archivable else "")
+        answer = _ask(f"\nWhat next? {options} · Enter to stop: ")
+        action = {"s": "slim", "a": "archive" if archivable else None}.get(answer[:1])
+    if action is None:
+        if not cli._is_interactive():
+            _echo("\nNext: disksage projects --slim (remove what rebuilds itself) or "
+                  "--archive (remove whole projects git has, to clone again later).")
+        return 0
+    if action == "slim":
+        return _slim(found, args, con)
+    return _archive(found, args, con)
+
+
+def _slim(found: list[projects.Project], args, con) -> int:
+    rows = [(f"{human(p.rebuildable_bytes):>9}  {_fit(p.name, 24):<24}  touched "
+             f"{cli._ago(p.touched) if p.touched else '?'}  · "
+             + ", ".join(sorted({os.path.basename(a) for a, _ in p.rebuildable}))[:40],
+             p, p.idle_days >= projects.SLIM_DAYS)
+            for p in found if p.rebuildable]
+    if not rows:
+        _echo("Nothing in your projects rebuilds itself.")
+        return 0
+    _echo("\nSlimming removes only what rebuilds itself (npm install, a fresh venv, "
+          "the next build). Your code and data stay.")
+    picked = _pick("Slim which projects?", rows)
+    queue = [it for p in picked for it in _project_items(p)]
+    if not queue:
+        _echo("Nothing selected. Nothing changed.")
+        return 0
+    return cli._confirm_and_clean(queue, args, con, command="projects --slim")
+
+
+def _archive(found: list[projects.Project], args, con) -> int:
+    candidates = [p for p in found if p.archivable]
+    if not candidates:
+        _echo("No project can be archived: each has something git doesn't, or was worked "
+              f"on in the last {projects.ARCHIVE_DAYS} days.")
+        return 0
+    _echo("\nArchiving moves a whole project to the Trash. It's only offered when git has "
+          "all of it, and disksage keeps its remote so `disksage projects --restore NAME` "
+          "clones it back.")
+    rows = [(f"{human(p.size):>9}  {_fit(p.name, 24):<24}  touched {cli._ago(p.touched)}  · "
+             f"{_fit(p.git.remote, 40)}", p, False) for p in candidates]
+    picked = _pick("Archive which projects?", rows)
+    if not picked:
+        _echo("Nothing selected. Nothing changed.")
+        return 0
+    checked = []
+    for p in picked:
+        with cli._status(con, f"Asking {p.git.remote} that it has {p.name}…"):
+            ok, why = projects.remote_has(p.path, p.git)
+        if ok:
+            checked.append(p)
+        else:
+            _echo(f"  left alone: {p.name} — {why}")
+    if not checked:
+        return 0
+    _echo(f"\nAbout to archive {_n(len(checked), 'project')}, "
+          f"{human(sum(p.size for p in checked))}:")
+    for p in checked:
+        _echo(f"  {human(p.size):>9}  {_short(p.path)}\n             from {p.git.remote}"
+              f" ({p.git.branch})")
+        if in_synced_folder(p.path):
+            _echo("             ☁  in iCloud Drive: removed from all your devices too")
+    if getattr(args, "dry_run", False):
+        _echo("\nDry run: nothing was moved.")
+        return 0
+    if _ask(f"\nType 'yes' to move {_v(len(checked), 'it', 'them')} to the Trash: ") != "yes":
+        _echo("Aborted. Nothing was moved.")
+        return 0
+    run = history.Run("projects --archive")
+    free_before, trashed = cli._free_bytes(), 0
+    for p in checked:
+        ok, reason = is_safe_to_trash(p.path)
+        if not ok:
+            _echo(f"  skipped (protected): {_short(p.path)} — {reason}")
+            continue
+        try:
+            landed = cli._run_watched(trash, p.path, con, f"Archiving {p.name}…")
+            run.record("archived", p.path, p.size, p.name, trash_path=landed or "",
+                       remote=p.git.remote, branch=p.git.branch)
+            trashed += p.size
+            _echo(f"  archived: {_short(p.path)}  (bring back: disksage projects --restore "
+                  f"{p.name})")
+        except Exception as e:
+            _echo(f"  FAILED: {_short(p.path)} — {e}")
+    cli._invalidate_scan()
+    cli._report_freed(free_before, trashed)
+    return 0
+
+
+def _restore(name: str, con) -> int:
+    target = os.path.abspath(os.path.expanduser(name))
+    entries = [e for e in history.entries() if e.action == "archived"
+               and (e.path == target or os.path.basename(e.path) == name)]
+    if not entries:
+        _echo(f"No archived project called {name!r}. `disksage history` shows what was archived.")
+        return 1
+    e = entries[-1]
+    if os.path.lexists(e.path):
+        _echo(f"{_short(e.path)} is already there.")
+        return 0
+    run = history.Run("projects --restore")
+    if e.trash_path and os.path.lexists(e.trash_path):
+        history.restore(e, run)
+        _echo(f"Put back {_short(e.path)} from the Trash.")
+        return 0
+    with cli._status(con, f"Cloning {e.remote}…"):
+        ok, msg = projects.clone_back(e.remote, e.path, e.branch)
+    if not ok:
+        _echo(f"Couldn't clone {e.remote}: {msg}")
+        return 1
+    run.record("restored", e.path, 0, e.label, remote=e.remote, branch=e.branch)
+    _echo(f"Cloned {e.remote} back to {_short(e.path)}"
+          + (f" ({e.branch})" if e.branch and e.branch != "HEAD" else "")
+          + ". Run its install step (npm install, a fresh venv, …) before you use it.")
+    return 0
+
+
+# ---- need ----
+
+def cmd_need(args) -> int:
+    con = cli._console()
+    try:
+        target = need.parse_size(args.size)
+    except ValueError as e:
+        _echo(str(e))
+        return 2
+    free = cli._free_bytes()
+    if free >= target:
+        _echo(f"You already have {human(free)} free, more than {human(target)}. Nothing to do.")
+        return 0
+    _echo(f"You want {human(target)} free and have {human(free)}: "
+          f"{human(target - free)} to find.")
+    result = None if args.rescan else cli._load_scan(args)
+    if result is None:
+        result = cli._scan(args, con)
+    tinfo = space.trash_info()
+    plan = need.make_plan(result.items, target, free, tinfo.size or 0, cli._model_stores(),
+                          cli.REBUILDABLE, cli._is_stale)
+    if not plan.steps:
+        _echo("\nNothing disksage can vouch for would help. `disksage why` shows where the "
+              "space is; `disksage docker` and `disksage xcode` look inside those tools.")
+        return 1
+    _say(con, "\n[bold]The cheapest way there[/bold]", "\nThe cheapest way there")
+    got = 0
+    for i, step in enumerate(plan.steps, 1):
+        got += step.bytes
+        _say(con, f"  {i}. {human(step.bytes):>9}  {step.title}  [dim]· {step.cost}[/dim]",
+             f"  {i}. {human(step.bytes):>9}  {step.title}  · {step.cost}", hang=17)
+        for it in step.items[:3]:
+            _echo(f"               {human(it.size):>9}  {_short(it.path)}", hang=28)
+        if len(step.items) > 3:
+            _echo(f"               … and {_n(len(step.items) - 3, 'more item')}")
+    _echo(f"\nThat frees {human(plan.planned)}, for {human(free + plan.planned)} free.")
+    if not plan.reaches:
+        _echo(f"It's {human(plan.gap - plan.planned)} short of {human(target)}. "
+              "For the rest, look at `disksage why`, `disksage docker`, `disksage xcode` "
+              "and `disksage projects --archive`.")
+    if getattr(args, "dry_run", False):
+        _echo("\nDry run: nothing was changed.")
+        return 0
+    queue = plan.items
+    trash_step = any(s.key == "trash" for s in plan.steps)
+    if queue:
+        code = cli._confirm_and_clean(queue, args, con, result, command="need")
+        if code:
+            return code
+    if trash_step:
+        if _ask(f"\nEmpty the Trash ({human(tinfo.size or 0)}, can't be undone)? [y/N] ") == "y":
+            ok, err = empty_trash()
+            _echo("Trash emptied." if ok else f"Couldn't empty the Trash: {err}")
+    now = cli._free_bytes()
+    _echo(f"\n{human(now)} free now" + (f" — you have the {human(target)} you wanted."
+                                         if now >= target else
+                                         f", {human(target - now)} short of {human(target)}."))
+    return 0
+
+
+# ---- grew ----
+
+def _since_days(text: str | None) -> float | None:
+    if not text:
+        return None
+    m = re.fullmatch(r"\s*(\d+)\s*([dwm]?)\s*", text.lower())
+    if not m:
+        raise ValueError(f"not a time span: {text!r} (try 7d, 2w or 1m)")
+    return int(m.group(1)) * {"": 1, "d": 1, "w": 7, "m": 30}[m.group(2)]
+
+
+def _span(seconds: float) -> str:
+    for unit, size in (("day", 86400), ("hour", 3600), ("minute", 60)):
+        if seconds >= size:
+            n = int(seconds // size)
+            return f"{n} {unit}{'s' if n != 1 else ''}"
+    return "under a minute"
+
+
+def _place_name(path: str) -> str:
+    hit = knowledge.look_up(path)
+    short = _short(path)
+    return f"{short}  · {hit.label}" if hit and hit.tier != "keep" else short
+
+
+def cmd_grew(args) -> int:
+    con = cli._console()
+    try:
+        since = _since_days(args.since)
+    except ValueError as e:
+        _echo(str(e))
+        return 2
+    snaps = grew.load_all()
+    with cli._status(con, "Measuring your disk (about half a minute; only reads)…") as status:
+        def on_place(path):
+            if status is not None:
+                status.update(f"Measuring {_short(path)}…")
+        now = grew.take(on_place)
+    grew.save(now)
+    base = grew.baseline(snaps, now.when, since)
+    if base is None:
+        _echo("Saved a first snapshot of where your space is. Run `disksage grew` again "
+              "later to see what changed; `disksage watch --install` takes one each month "
+              "for you.")
+        return 0
+    report = grew.compare(base, now)
+    if args.json:
+        print(json.dumps({"since": base.when, "now": now.when,
+                          "free_change": report.free_delta,
+                          "unmeasured_change": report.unmeasured,
+                          "changes": [c.__dict__ for c in report.changes]}, indent=2))
+        return 0
+    span = _span(now.when - base.when)
+    verb = "went down" if report.free_delta < 0 else "went up"
+    _say(con, f"\n[bold]Since {_when(base.when)} ({span})[/bold]: free space {verb} by "
+              f"{human(abs(report.free_delta))}",
+         f"\nSince {_when(base.when)} ({span}): free space {verb} by "
+         f"{human(abs(report.free_delta))}")
+    grown = [c for c in report.changes if c.delta > 0][:args.top]
+    shrunk = [c for c in report.changes if c.delta < 0][:5]
+    if grown:
+        _say(con, "\n[bold]Grew[/bold]", "\nGrew")
+        for c in grown:
+            _say(con, f"  [yellow]{_signed(c.delta):>10}[/yellow]  {_place_name(c.path)}",
+                 f"  {_signed(c.delta):>10}  {_place_name(c.path)}", hang=14)
+    if shrunk:
+        _say(con, "\n[bold]Shrank[/bold]", "\nShrank")
+        for c in shrunk:
+            _say(con, f"  [green]{_signed(c.delta):>10}[/green]  {_place_name(c.path)}",
+                 f"  {_signed(c.delta):>10}  {_place_name(c.path)}", hang=14)
+    if abs(report.unmeasured) >= grew.REPORT_MIN:
+        _echo(f"\n  {_signed(report.unmeasured):>10}  in places disksage can't measure: "
+              "other apps' private data, Docker's disk, snapshots and macOS itself",
+              hang=14)
+    if not grown and not shrunk:
+        _echo("\nNo folder changed by more than 50 MB.")
+    elif grown:
+        _echo("\nTo get space back: `disksage` for caches and old project folders, "
+              "`disksage need <size>` for a plan.")
+    return 0
+
+
+# ---- docker and xcode ----
+
+def _tool_command(name: str, items: list | None, args, con, missing: str) -> int:
+    if items is None:
+        _echo(missing)
+        return 0
+    if not items:
+        _echo(f"Nothing to clean in {name}.")
+        return 0
+    _say(con, f"\n[bold]{name}: {_n(len(items), 'item')}, up to "
+              f"{human(sum(i.size for i in items))}[/bold]",
+         f"\n{name}: {_n(len(items), 'item')}, up to {human(sum(i.size for i in items))}")
+    for it in items[:args.top]:
+        _echo(f"  {human(it.size):>9}  {_fit(it.label, 44):<44}  {it.why}", hang=57)
+    if len(items) > args.top:
+        _echo(f"  … and {len(items) - args.top} more")
+    if getattr(args, "list", False):
+        return 0
+    queue = cli._select_tui(items) if cli._tui_available() else cli._select_prompts(items)
+    if not queue:
+        _echo("\nNothing selected. Nothing changed.")
+        return 0
+    return cli._confirm_and_clean(queue, args, con, command=name.lower())
+
+
+def cmd_docker(args) -> int:
+    con = cli._console()
+    with cli._status(con, "Asking Docker what it stores…"):
+        items = devtools.docker_items()
+    return _tool_command("Docker", items, args, con,
+                         "Docker isn't installed, or isn't running. Start Docker Desktop "
+                         "(or colima) and try again.")
+
+
+def cmd_xcode(args) -> int:
+    con = cli._console()
+    if not os.path.isdir(devtools.DEV):
+        _echo("No Xcode data here (~/Library/Developer doesn't exist).")
+        return 0
+    with cli._status(con, "Looking at DerivedData, simulators and device support…"):
+        items = devtools.xcode_items()
+    return _tool_command("Xcode", items, args, con, "")
+
+
+# ---- history and undo ----
+
+_ACTION_WORDS = {"trashed": "to Trash", "deleted": "deleted", "archived": "archived",
+                 "cloned": "cloned", "ran": "ran", "restored": "put back"}
+
+
+def cmd_history(args) -> int:
+    runs = [r for r in history.runs() if any(e.action != "restored" for e in r.items)]
+    if not runs:
+        _echo("disksage hasn't changed anything yet.")
+        return 0
+    for r in runs[:args.limit]:
+        items = [e for e in r.items if e.action != "restored"]
+        back = r.restored()
+        undo = len(r.can_undo())
+        _echo(f"\n{_when(r.started)} · disksage {r.command} · {_n(len(items), 'item')}, "
+              f"{human(r.bytes)}" + (f" · {undo} can be put back" if undo else ""))
+        for e in items[:args.items]:
+            state = "put back" if e.path in back else _ACTION_WORDS.get(e.action, e.action)
+            _echo(f"  {state:<9} {human(e.bytes):>9}  {_short(e.path)}", hang=23)
+        if len(items) > args.items:
+            _echo(f"  … and {len(items) - args.items} more")
+    _echo("\n`disksage undo` puts back the last run's items that are still in the Trash.")
+    return 0
+
+
+def cmd_undo(args) -> int:
+    runs = history.runs()
+    target = next((r for r in runs if r.can_undo() and (not args.run or r.id == args.run)), None)
+    if target is None:
+        _echo("Nothing to put back: no recent run has items still in the Trash. "
+              "(Deleted caches can't be put back; they rebuild themselves.)")
+        return 0
+    todo = target.can_undo()
+    _echo(f"From {_when(target.started)} (disksage {target.command}): "
+          f"{_n(len(todo), 'item')}, {human(sum(e.bytes for e in todo))}")
+    for e in todo:
+        _echo(f"  {human(e.bytes):>9}  {_short(e.path)}")
+    if _ask(f"\nPut {_v(len(todo), 'it', 'them')} back? [y/N] ") != "y":
+        _echo("Nothing changed.")
+        return 0
+    run = history.Run("undo")
+    back = 0
+    for e in todo:
+        try:
+            history.restore(e, run)
+            back += 1
+            _echo(f"  put back: {_short(e.path)}")
+        except OSError as err:
+            _echo(f"  FAILED: {_short(e.path)} — {err}")
+    _echo(f"\nPut back {_n(back, 'item')}.")
+    cli._invalidate_scan()
+    return 0 if back == len(todo) else 1
+
+
+def register(sub) -> None:
+    """Add the commands to cli.py's argument parser."""
+    pp = sub.add_parser("projects", help="every project: its size, what rebuilds itself, "
+                                         "git state; slim or archive them")
+    pp.add_argument("--slim", action="store_true", help="remove what rebuilds itself")
+    pp.add_argument("--archive", action="store_true",
+                    help="move whole projects git has to the Trash, to clone again later")
+    pp.add_argument("--restore", metavar="NAME", help="bring an archived project back")
+    pp.add_argument("--root", help="only projects under this folder")
+    pp.add_argument("--all", action="store_true", help="list every project, not the top 25")
+    pp.add_argument("--json", action="store_true", help="print the list as JSON")
+    pp.add_argument("--dry-run", action="store_true", help="show what would happen")
+
+    np_ = sub.add_parser("need", help="get to this much free space, cheapest first "
+                                      "(e.g. disksage need 30GB)")
+    np_.add_argument("size", help="free space you want: 30GB, 500MB, 1.5TB")
+    np_.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
+    np_.add_argument("--rescan", action="store_true", help="scan again instead of reusing")
+    for flag, default in (("--min-size", 20), ("--big-size", 200), ("--dup-size", 50)):
+        np_.add_argument(flag, type=int, default=default, help=argparse_suppress())
+    np_.add_argument("--no-files", action="store_true", help=argparse_suppress())
+    np_.add_argument("--no-ai", action="store_true", help=argparse_suppress())
+    np_.add_argument("--root", default=None, help=argparse_suppress())
+    np_.add_argument("--provider", default=None, help=argparse_suppress())
+
+    gp = sub.add_parser("grew", help="what took your space since last time (only reads)")
+    gp.add_argument("--since", help="compare with a snapshot at least this old: 7d, 2w, 1m")
+    gp.add_argument("--top", type=int, default=10, help="how many growers to list")
+    gp.add_argument("--json", action="store_true", help="print the changes as JSON")
+
+    for name, text in (("docker", "Docker's images, containers, volumes and build cache, "
+                                  "one by one"),
+                       ("xcode", "Xcode's DerivedData, simulators, runtimes and device "
+                                 "support, one by one")):
+        tp = sub.add_parser(name, help=text)
+        tp.add_argument("--list", action="store_true", help="only list, don't offer to clean")
+        tp.add_argument("--top", type=int, default=20, help="how many to list")
+        tp.add_argument("--dry-run", action="store_true", help="show what would happen")
+
+    hp = sub.add_parser("history", help="what disksage changed, and what can be put back")
+    hp.add_argument("--limit", type=int, default=10, help="how many runs to show")
+    hp.add_argument("--items", type=int, default=8, help="items shown per run")
+
+    up = sub.add_parser("undo", help="put back the last run's items from the Trash")
+    up.add_argument("--run", help="a specific run id (from disksage history)")
+
+
+def argparse_suppress():
+    import argparse
+    return argparse.SUPPRESS
+
+
+COMMANDS = {"projects": cmd_projects, "need": cmd_need, "grew": cmd_grew,
+            "docker": cmd_docker, "xcode": cmd_xcode, "history": cmd_history,
+            "undo": cmd_undo}
+
+
+def run(args) -> int | None:
+    fn = COMMANDS.get(args.cmd)
+    return fn(args) if fn else None
+
+
+if __name__ == "__main__":
+    sys.exit(cli.main())

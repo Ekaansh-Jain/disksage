@@ -200,8 +200,9 @@ def tracked_file_count(path: str, timeout: float = 8.0) -> int:
     return result.stdout.count(b"\0")
 
 
-def trash(path: str) -> None:
-    """Reversible delete. Raises on failure so the caller can report it.
+def trash(path: str) -> str:
+    """Reversible delete. Returns where it landed in the Trash ("" if macOS
+    didn't say). Raises on failure so the caller can report it.
 
     On macOS this uses the system's own FileManager.trashItem (as Finder-era
     apps do today); send2trash is the fallback, and the only way elsewhere.
@@ -211,8 +212,7 @@ def trash(path: str) -> None:
 
     from . import mactrash
     try:
-        mactrash.trash(path)
-        return
+        return mactrash.trash(path)
     except mactrash.Unavailable:
         pass
     except OSError as native:
@@ -220,8 +220,23 @@ def trash(path: str) -> None:
             send2trash(path)
         except Exception:
             raise native from None
-        return
+        return _find_in_trash(path)
     send2trash(path)
+    return _find_in_trash(path)
+
+
+def _find_in_trash(path: str) -> str:
+    """Where send2trash put `path`: ~/.Trash/<name>, or <name> plus a number
+    when the name was taken. The newest match wins."""
+    trash_dir = os.path.join(os.path.expanduser("~"), ".Trash")
+    stem, ext = os.path.splitext(os.path.basename(path.rstrip(os.sep)))
+    try:
+        names = [n for n in os.listdir(trash_dir) if n.startswith(stem)
+                 and n.endswith(ext)]
+    except OSError:
+        return ""
+    found = [os.path.join(trash_dir, n) for n in names]
+    return max(found, key=lambda p: os.lstat(p).st_mtime, default="")
 
 
 def remove_regenerable(path: str) -> None:

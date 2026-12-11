@@ -28,3 +28,7 @@ def _fresh_scan_and_no_docker(monkeypatch):
     if os.path.exists(path):
         os.remove(path)
     monkeypatch.setattr(tools, "docker_report", lambda timeout=5: None)
+    # Size snapshots (`grew`, and the reminder) measure /Applications and
+    # Homebrew too; tests stay inside the throwaway home.
+    from disksage import grew
+    monkeypatch.setattr(grew, "SYSTEM_PLACES", ())

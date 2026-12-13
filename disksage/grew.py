@@ -140,6 +140,7 @@ class Change:
     delta: int
     before: int
     after: int
+    rest: bool = False           # the place minus the folders listed on their own
 
 
 @dataclass
@@ -172,7 +173,7 @@ def compare(before: Snapshot, after: Snapshot, min_change: int = REPORT_MIN) -> 
                 explained += d
         rest = (a - b) - explained
         if abs(rest) >= min_change:
-            changes.append(Change(place, rest, b, a))
+            changes.append(Change(place, rest, b, a, rest=explained != 0))
     changes.sort(key=lambda c: -abs(c.delta))
     measured = after.measured - before.measured
     used = after.used - before.used

@@ -2,6 +2,34 @@
 
 Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Folders left behind by apps you've removed. A folder in `~/Library/Application Support` that no installed app uses gets its own line, "app is gone", and its own section in the checklist. Apps are found with Spotlight wherever they are (`~/Applications`, `~/Downloads`, a game launcher's folder) and matched by bundle id, name, executable and words of them. A folder counts only if no command-line tool, Homebrew package, audio plug-in, launch agent or `/Library/Application Support` folder carries its name, it isn't Apple's, and nothing in it changed for 60 days. It's CHECK, never pre-ticked, goes to the Trash, and isn't counted in the headline.
+
+- disksage looks inside a folder before judging it by its name. Game worlds and saves, a database server's data, a git repository, keys and project files keep a folder from ever being offered as a leftover, and the reason is shown ("holds 3 Minecraft worlds"). Folders named `Cache`, `Cache_Data` or `CachedData` are CACHE when their layout shows Chromium or Electron wrote them, and stay CHECK otherwise.
+- New finds: Chrome's on-device AI models (Gemini Nano, about 4 GB), Spotify's downloaded update, and Minecraft's game files (assets, libraries, versions, runtime), which the launcher downloads again. Worlds in `saves/` are never offered.
+- A cache whose app is open right now isn't pre-ticked, and says to quit the app first.
+
+### Changed
+
+- `~/Library/Caches` is CACHE, as macOS defines it: only what an app can rebuild. Folders there holding account, sync or download state (iCloud, Wallet, Family Sharing, the App Store, OneDrive, SharePoint) stay CHECK. Apps' downloaded updates (`*-updater`, `*.update`) are CACHE.
+- A Service Worker folder is offered by its caches only (`CacheStorage`, `ScriptCache`). Its `Database` holds sites' registrations, which web apps' notifications need.
+- Matching a folder to an installed app needs a whole word in common (camelCase split, so `UnityHub` matches Unity Hub), and command-line tools match only by their full name. Before, the `open` and `launch` commands made OpenEmu and TLauncher look installed.
+
+### Fixed
+
+- A leftover offered whole no longer also lists the folders inside it, so their bytes aren't counted twice.
+- The caches of Firefox, Arc, Comet, Edge, Vivaldi and Chromium, uv's cache and npx's package cache are now known caches. They used to be marked CHECK and go to the Trash, which left gigabytes out of "nothing lost" and made `need` give up models and virtualenvs before a browser cache.
+- The headline "Free up to …" counts only what disksage can vouch for. "Yours to judge" (app data, your own big files, AI guesses) is listed below it, apart, instead of inflating the number.
+- `need` never plans the rebuildable folders of a project touched in the last day: that's the project you have open.
+- `grew` says unmeasured changes in words ("7.3 GB less used") instead of a minus sign under "free space went up", and a place listed beside one of its own folders is labelled "the rest of it".
+- Claude's sandbox images say to quit Claude before removing them.
+- `undo` says which items it can't put back because something new is in their place, and where each one is in the Trash. It used to skip them without a word.
+- Emptying the Trash refuses when `HOME` isn't your account's home folder, since Finder would empty a different Trash than the one disksage used.
+- The test suite no longer empties your real Trash. Tests that answered "y" to every prompt reached Finder's "empty trash" on macOS.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

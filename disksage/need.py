@@ -12,7 +12,8 @@ target is reached:
 
 The Trash comes first when it holds something: those are things you already
 chose to delete. Anything disksage can't vouch for (AI labels, your own big
-files, folders with files git tracks) is never put in a plan. Within a step
+files, folders with files git tracks, projects touched in the last day) is
+never put in a plan. Within a step
 the biggest items go first, so the plan stays short.
 """
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from dataclasses import dataclass, field
 
 STEPS = (
@@ -34,6 +36,10 @@ STEPS = (
      "rebuild next time you work on it"),
     ("models", "local AI models", "download again to use"),
 )
+# A project touched this recently is open right now: deleting its virtualenv or
+# node_modules breaks what you're running. No plan takes those.
+IN_USE_SECONDS = 24 * 3600
+
 COST = {key: cost for key, _, cost in STEPS}
 TITLE = {key: title for key, title, _ in STEPS}
 
@@ -101,6 +107,9 @@ def step_of(it, model_stores: set[str], rebuildable: set[str], stale) -> str | N
         return None
     name = os.path.basename(it.path)
     if name in rebuildable:
+        touched = getattr(it, "touched", 0.0)
+        if touched and time.time() - touched < IN_USE_SECONDS:
+            return None
         return "stale" if stale(it) else "recent"
     if it.label.startswith(_TOOLING_LABELS):
         return "tooling"

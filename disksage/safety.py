@@ -252,12 +252,25 @@ def remove_regenerable(path: str) -> None:
         os.remove(path)  # a file, or a symlink (removes the link, not its target)
 
 
+def _home_is_real() -> bool:
+    import pwd
+    try:
+        real = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return False
+    return os.path.realpath(os.path.expanduser("~")) == os.path.realpath(real)
+
+
 def empty_trash(timeout: float = 900) -> tuple[bool, str]:
     """macOS only: empty the Trash through Finder, like Finder > Empty Trash.
     The first time, macOS asks whether your terminal may control Finder.
     Returns (succeeded, error message)."""
     if sys.platform != "darwin":
         return False, "emptying the Trash is only supported on macOS"
+    if not _home_is_real():
+        # Finder empties the account's own Trash, not the one under $HOME that
+        # disksage measured and moved things into.
+        return False, "HOME isn't your account's home folder, so Finder would empty a different Trash"
     try:
         result = subprocess.run(
             ["osascript", "-e", 'tell application "Finder" to empty trash'],

@@ -18,8 +18,8 @@ import os
 import re
 from dataclasses import dataclass
 
-from . import dedup, knowledge, llm
-from .scan import FileInfo, Item
+from . import contents, dedup, knowledge, leftovers, llm, safety
+from .scan import FileInfo, Item, dir_size
 
 # The only tiers the AI may assign. "safe" is deliberately missing.
 AI_TIERS = {"review", "keep"}
@@ -103,6 +103,80 @@ def is_app_data(path: str, home: str | None = None) -> bool:
                       os.path.join(os.path.realpath(home), _APP_SUPPORT))
 
 
+def _left_behind(it: Item) -> bool:
+    """Label an Application Support folder that no installed app uses (see
+    leftovers.py). CHECK, never pre-ticked: it may hold saves or settings you'd
+    want if you reinstall."""
+    if not safety.is_safe_to_trash(it.path)[0]:
+        return False
+    changed = leftovers.is_leftover(it.path)
+    if not changed:
+        return False
+    name = os.path.basename(it.path)
+    inside = contents.inspect(it.path)
+    if inside.precious or not inside.complete:
+        # The app is gone, but what it made isn't: worlds, saves, a database.
+        held = inside.describe() or "more files than disksage looks through"
+        it.tier, it.label, it.source = "keep", f"{name} (no app uses it)", "leftover-kept"
+        it.why = (f"no installed app uses it, but it holds {held}, so it's left alone")
+        return True
+    it.tier, it.label, it.source = "review", f"{name} (no app uses it)", "leftover"
+    it.why = (f"no installed app uses this folder; last changed {leftovers.ago(changed)}. "
+              "It may hold settings you'd want if you reinstall")
+    it.touched = changed
+    return True
+
+
+# Folders named like a cache that are CHECK by name alone: CACHE once their
+# layout shows Chromium wrote them.
+_CHROMIUM_NAMED = {"Cache", "Cache_Data", "CachedData"}
+
+
+def _verify_cache(it: Item) -> None:
+    if (it.tier == "review" and it.kind == "dir"
+            and os.path.basename(it.path) in _CHROMIUM_NAMED
+            and contents.is_chromium_cache(it.path)):
+        it.tier, it.label = "safe", "App cache (Chromium)"
+        it.why = "laid out as a Chromium cache: the app rebuilds it"
+
+
+def fold_into_leftovers(items: list[Item]) -> None:
+    """An offered leftover goes whole: drop what was listed inside it, and
+    measure it whole (sizes leave out folders listed on their own)."""
+    gone = [i.path.rstrip(os.sep) + os.sep for i in items if i.source == "leftover"]
+    if not gone:
+        return
+    items[:] = [i for i in items if not any(i.path.startswith(g) for g in gone)]
+    for i in items:
+        if i.source == "leftover":
+            i.size = dir_size(i.path)
+
+
+def _owner(path: str) -> str:
+    """The app folder a cache belongs to: ~/Library/Caches/<X> or
+    ~/Library/Application Support/<X>/…"""
+    parts = os.path.realpath(path).split(os.sep)
+    for marker in ("Caches", "Application Support"):
+        if marker in parts:
+            i = parts.index(marker)
+            if i + 1 < len(parts) and parts[i - 1] == "Library":
+                return parts[i + 1]
+    return ""
+
+
+def mark_in_use(items: list[Item], running: leftovers.Installed | None = None) -> None:
+    """Caches of apps that are open right now aren't pre-ticked: deleting
+    them under a running app can make it misbehave until it restarts."""
+    running = running if running is not None else leftovers.running()
+    for it in items:
+        if it.tier != "safe" or it.kind != "dir":
+            continue
+        owner = _owner(it.path)
+        if owner and running.uses(owner):
+            it.in_use = owner
+            it.why = f"{it.why} · {owner} is open: quit it first, then tick this"
+
+
 def annotate_known(items: list[Item]) -> list[Item]:
     """Apply the knowledge base. Returns the items still unrecognized.
 
@@ -114,10 +188,13 @@ def annotate_known(items: list[Item]) -> list[Item]:
         hit = knowledge.look_up(it.path)
         if hit:
             it.tier, it.label, it.why, it.source = hit.tier, hit.label, hit.why, "knowledge"
+            _verify_cache(it)
         elif it.kind == "dir" and has_cachedir_tag(it.path):
             it.tier, it.label, it.why, it.source = (
                 "review", "Cache (marked by its app)",
                 "the app tagged this folder as re-creatable (CACHEDIR.TAG)", "cachedir")
+        elif it.kind == "dir" and is_app_data(it.path) and _left_behind(it):
+            pass
         elif it.kind == "dir" and is_app_data(it.path):
             # An app's whole folder in Application Support holds its settings,
             # saves and profiles (a browser's passwords, a game's worlds). Only
@@ -129,6 +206,9 @@ def annotate_known(items: list[Item]) -> list[Item]:
             it.tier, it.label, it.why, it.source = (
                 "review", "unrecognized", "not in knowledge base", "unknown")
             unknown.append(it)
+    fold_into_leftovers(items)
+    unknown = [u for u in unknown if u in items]
+    mark_in_use(items)
     return unknown
 
 

@@ -333,7 +333,10 @@ def _span(seconds: float) -> str:
     return "under a minute"
 
 
-def _place_name(path: str) -> str:
+def _place_name(path: str, rest: bool = False) -> str:
+    if rest:
+        # A folder inside it is listed on its own line; this is everything else.
+        return f"{_short(path)}  · the rest of it"
     hit = knowledge.look_up(path)
     short = _short(path)
     return f"{short}  · {hit.label}" if hit and hit.tier != "keep" else short
@@ -377,16 +380,20 @@ def cmd_grew(args) -> int:
     if grown:
         _say(con, "\n[bold]Grew[/bold]", "\nGrew")
         for c in grown:
-            _say(con, f"  [yellow]{_signed(c.delta):>10}[/yellow]  {_place_name(c.path)}",
-                 f"  {_signed(c.delta):>10}  {_place_name(c.path)}", hang=14)
+            name = _place_name(c.path, c.rest)
+            _say(con, f"  [yellow]{_signed(c.delta):>10}[/yellow]  {name}",
+                 f"  {_signed(c.delta):>10}  {name}", hang=14)
     if shrunk:
         _say(con, "\n[bold]Shrank[/bold]", "\nShrank")
         for c in shrunk:
-            _say(con, f"  [green]{_signed(c.delta):>10}[/green]  {_place_name(c.path)}",
-                 f"  {_signed(c.delta):>10}  {_place_name(c.path)}", hang=14)
+            name = _place_name(c.path, c.rest)
+            _say(con, f"  [green]{_signed(c.delta):>10}[/green]  {name}",
+                 f"  {_signed(c.delta):>10}  {name}", hang=14)
     if abs(report.unmeasured) >= grew.REPORT_MIN:
-        _echo(f"\n  {_signed(report.unmeasured):>10}  in places disksage can't measure: "
-              "other apps' private data, Docker's disk, snapshots and macOS itself",
+        # Unmeasured is a change in *used* space: more used means less free.
+        what = "more used" if report.unmeasured > 0 else "less used"
+        _echo(f"\n  {human(abs(report.unmeasured)):>10}  {what} in places disksage can't "
+              "measure: other apps' private data, Docker's disk, snapshots and macOS itself",
               hang=14)
     if not grown and not shrunk:
         _echo("\nNo folder changed by more than 50 MB.")
@@ -466,14 +473,30 @@ def cmd_history(args) -> int:
     return 0
 
 
+def _say_blocked(blocked: list) -> None:
+    if not blocked:
+        return
+    _echo(f"{_n(len(blocked), 'item')} can't go back: something new is in "
+          f"{_v(len(blocked), 'its', 'their')} old place, and undo never overwrites it. "
+          f"{_v(len(blocked), 'It is', 'They are')} still in the Trash:")
+    for e in blocked:
+        _echo(f"  {_short(e.path)}  ← in the Trash as {_short(e.trash_path)}", hang=4)
+    _echo("Move the new one away, then run `disksage undo` again, or drag "
+          f"{_v(len(blocked), 'it', 'them')} out of the Trash yourself.\n")
+
+
 def cmd_undo(args) -> int:
     runs = history.runs()
-    target = next((r for r in runs if r.can_undo() and (not args.run or r.id == args.run)), None)
+    target = next((r for r in runs if (r.can_undo() or r.blocked())
+                   and (not args.run or r.id == args.run)), None)
     if target is None:
         _echo("Nothing to put back: no recent run has items still in the Trash. "
               "(Deleted caches can't be put back; they rebuild themselves.)")
         return 0
     todo = target.can_undo()
+    _say_blocked(target.blocked())
+    if not todo:
+        return 1
     _echo(f"From {_when(target.started)} (disksage {target.command}): "
           f"{_n(len(todo), 'item')}, {human(sum(e.bytes for e in todo))}")
     for e in todo:

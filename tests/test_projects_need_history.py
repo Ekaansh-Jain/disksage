@@ -530,9 +530,25 @@ def test_undo_never_overwrites(monkeypatch, capsys):
     run.record("trashed", original, 3, "File", trash_path=landed)
     _make(original, b"new one")                                   # something new took its place
     assert history.runs()[0].can_undo() == []
-    assert cli.main(["undo"]) == 0
+    assert cli.main(["undo"]) == 1
     with open(original, "rb") as f:
         assert f.read() == b"new one"
+    out = " ".join(capsys.readouterr().out.split())
+    assert "can't go back" in out and "still in the Trash" in out
+
+
+def test_undo_puts_back_what_it_can_and_names_what_it_cant(monkeypatch, capsys):
+    run = history.Run("clean")
+    free_spot = _make(os.path.join(HOME, "y/a.txt"), b"a")
+    taken = _make(os.path.join(HOME, "y/b.txt"), b"b")
+    for p in (free_spot, taken):
+        run.record("trashed", p, 1, "File", trash_path=safety.trash(p))
+    _make(taken, b"new b")
+    monkeypatch.setattr("builtins.input", lambda *a: "y")
+    assert cli.main(["undo"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert os.path.exists(free_spot) and "Put back 1 item" in out
+    assert "~/y/b.txt" in out and "can't go back" in out
 
 
 def test_history_survives_a_torn_line():

@@ -2186,3 +2186,9 @@ def test_sort_log_is_written_before_each_move(monkeypatch, tmp_path):
     monkeypatch.setattr(downloads.os, "rename", real_rename)
     assert downloads.undo_sort(log=log) == (1, [])
     assert sorted(os.listdir(root)) == ["a.pdf", "b.pdf"]
+
+
+def test_empty_trash_refuses_when_home_is_not_the_real_one():
+    # The tests run with HOME pointed at a throwaway folder: Finder would empty
+    # the account's real Trash, so the guard must say no.
+    assert not safety._home_is_real()

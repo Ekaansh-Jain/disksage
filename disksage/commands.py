@@ -473,14 +473,30 @@ def cmd_history(args) -> int:
     return 0
 
 
+def _say_blocked(blocked: list) -> None:
+    if not blocked:
+        return
+    _echo(f"{_n(len(blocked), 'item')} can't go back: something new is in "
+          f"{_v(len(blocked), 'its', 'their')} old place, and undo never overwrites it. "
+          f"{_v(len(blocked), 'It is', 'They are')} still in the Trash:")
+    for e in blocked:
+        _echo(f"  {_short(e.path)}  ← in the Trash as {_short(e.trash_path)}", hang=4)
+    _echo("Move the new one away, then run `disksage undo` again, or drag "
+          f"{_v(len(blocked), 'it', 'them')} out of the Trash yourself.\n")
+
+
 def cmd_undo(args) -> int:
     runs = history.runs()
-    target = next((r for r in runs if r.can_undo() and (not args.run or r.id == args.run)), None)
+    target = next((r for r in runs if (r.can_undo() or r.blocked())
+                   and (not args.run or r.id == args.run)), None)
     if target is None:
         _echo("Nothing to put back: no recent run has items still in the Trash. "
               "(Deleted caches can't be put back; they rebuild themselves.)")
         return 0
     todo = target.can_undo()
+    _say_blocked(target.blocked())
+    if not todo:
+        return 1
     _echo(f"From {_when(target.started)} (disksage {target.command}): "
           f"{_n(len(todo), 'item')}, {human(sum(e.bytes for e in todo))}")
     for e in todo:

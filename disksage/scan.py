@@ -82,6 +82,12 @@ PROJECT_MARKERS = (
 
 # Known heavy singletons worth surfacing directly.
 SINGLETONS = [
+    # Inside app folders that are otherwise kept: the part that downloads again.
+    os.path.join(HOME, "Library/Application Support/Spotify/PersistentCache/Update"),
+    *(os.path.join(HOME, "Library/Application Support/minecraft", d)
+      for d in ("assets", "libraries", "versions", "runtime")),
+    *(os.path.join(HOME, "Library/Application Support/PrismLauncher", d)
+      for d in ("assets", "libraries", "meta")),
     os.path.join(HOME, "Library/Arduino15/staging"),
     os.path.join(HOME, "Library/Arduino15/packages"),
     os.path.join(HOME, "Library/Developer/Xcode/DerivedData"),
@@ -153,7 +159,12 @@ BURIED_CACHE_NAMES = {
     "Cache", "Cache_Data", "CachedData", "Crashpad",
     "Component Crx Cache", "component_crx_cache",
     "CachedExtensionVSIXs",  # VS Code's copies of extension installers
+    # Chrome's on-device AI models (Gemini Nano, the page classifier, OCR)
+    "OptGuideOnDeviceModel", "OptGuideOnDeviceClassifierModel", "screen_ai",
 }
+# A buried folder offered by its parts: a Service Worker folder's Database holds
+# sites' registrations (web-app notifications), so only its caches are offered.
+BURIED_BY_PARTS = {"Service Worker": ("CacheStorage", "ScriptCache")}
 # Where to look for them, and how deep (Chrome nests them under profiles).
 DRILL_ROOTS = [os.path.join(HOME, "Library/Application Support")]
 DRILL_DEPTH = 5
@@ -176,6 +187,8 @@ class Item:
     original: str = ""
     # kind "command" only: what to run (empty means Docker's own prune)
     command: tuple = ()
+    # the app that owns this cache and is open right now ("" if none)
+    in_use: str = ""
 
 
 class ScanProgress:
@@ -490,13 +503,20 @@ def walk_projects(roots: list[str], file_min: int | None = None,
     return out
 
 
+def _parts(path: str) -> list[str]:
+    parts = BURIED_BY_PARTS.get(os.path.basename(path))
+    if not parts:
+        return [path]
+    return [os.path.join(path, p) for p in parts if os.path.isdir(os.path.join(path, p))]
+
+
 def _drill_one(top: str, base_depth: int) -> list[str]:
     """Buried caches inside one app's folder in Application Support."""
     name = os.path.basename(top)
     if is_package(name):
         return []
     if name in BURIED_CACHE_NAMES:
-        return [top]
+        return _parts(top)
     found = []
     for dirpath, dirnames, _ in os.walk(top):
         if dirpath.count(os.sep) - base_depth >= DRILL_DEPTH:
@@ -506,7 +526,7 @@ def _drill_one(top: str, base_depth: int) -> list[str]:
             if is_package(d):
                 dirnames.remove(d)
             elif d in BURIED_CACHE_NAMES:
-                found.append(os.path.join(dirpath, d))
+                found.extend(_parts(os.path.join(dirpath, d)))
                 dirnames.remove(d)  # don't descend further into it
     return found
 

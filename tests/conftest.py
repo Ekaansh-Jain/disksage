@@ -32,3 +32,19 @@ def _fresh_scan_and_no_docker(monkeypatch):
     # Homebrew too; tests stay inside the throwaway home.
     from disksage import grew
     monkeypatch.setattr(grew, "SYSTEM_PLACES", ())
+    # Emptying the Trash goes through Finder, which empties the *real* Trash,
+    # not the throwaway home's. Tests that answer "y" to every prompt used to
+    # do exactly that. Record the call instead.
+    from disksage import cli, commands, safety
+    calls = []
+
+    def fake_empty_trash(*a, **k):
+        calls.append(True)
+        return True, ""
+    for module in (cli, commands, safety):
+        monkeypatch.setattr(module, "empty_trash", fake_empty_trash)
+    # Which apps are installed comes from Spotlight on the machine running the
+    # tests; start every test with none, and let a test add its own.
+    from disksage import leftovers
+    monkeypatch.setattr(leftovers, "_cache", leftovers.Installed())
+    monkeypatch.setattr(leftovers, "running", lambda: leftovers.Installed())

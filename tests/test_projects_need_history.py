@@ -235,7 +235,7 @@ def _items():
         Item(os.path.join(P, "old/node_modules"), 10 * MB, "dir", "review", "Node modules", "",
              "knowledge", touched=OLD),
         Item(os.path.join(P, "new/node_modules"), 20 * MB, "dir", "review", "Node modules",
-             "", "knowledge", touched=time.time()),
+             "", "knowledge", touched=time.time() - 3 * 86400),
         Item(os.path.join(HOME, ".nvm/versions/node/v16.0.0"), 6 * MB, "dir", "review",
              "Old Node version (nvm)", "", "knowledge"),
         Item(os.path.join(HOME, "Documents/thesis.pdf"), 50 * MB, "file", "review",
@@ -270,6 +270,14 @@ def test_need_never_plans_your_files_or_ai_guesses():
     assert os.path.join(HOME, "Documents/thesis.pdf") not in planned
     assert os.path.join(HOME, "weird") not in planned
     assert [s.key for s in plan.steps] == ["cache", "copy", "stale", "tooling", "recent"]
+
+
+def test_need_leaves_projects_in_use_today_alone():
+    today = Item(os.path.join(P, "open/.venv"), 900 * MB, "dir", "review",
+                 "Python virtualenv", "", "knowledge", touched=time.time() - 3600)
+    plan = need.make_plan(_items() + [today], 10_000 * MB, 0, 0, set(),
+                          cli.REBUILDABLE, cli._is_stale)
+    assert today.path not in {i.path for i in plan.items}
 
 
 def test_need_empties_the_trash_first_when_it_has_enough():
@@ -319,6 +327,32 @@ def test_grew_reports_shrinking_and_the_rest_of_a_place():
     after = grew.take(now=2000.0)
     c = grew.compare(base, after, min_change=5 * MB).changes
     assert c and c[0].path == os.path.join(HOME, "Music") and c[0].delta <= -9 * MB
+
+
+def test_grew_marks_the_rest_of_a_place_beside_its_folder():
+    _make(os.path.join(HOME, "Pictures/a.png"), os.urandom(MB))
+    base = grew.take(now=1000.0)
+    _make(os.path.join(HOME, "Pictures/Edits/big.tif"), os.urandom(12 * MB))
+    _make(os.path.join(HOME, "Pictures/loose.tif"), os.urandom(8 * MB))
+    after = grew.take(now=2000.0)
+    changes = {c.path: c for c in grew.compare(base, after, min_change=5 * MB).changes}
+    assert not changes[os.path.join(HOME, "Pictures/Edits")].rest
+    assert changes[os.path.join(HOME, "Pictures")].rest
+    assert "the rest of it" in commands._place_name(os.path.join(HOME, "Pictures"), True)
+
+
+def test_grew_says_unmeasured_space_in_words(monkeypatch, capsys):
+    before = grew.Snapshot(1000.0, free=10 * MB, used=90 * MB)
+    after = grew.Snapshot(2000.0, free=30 * MB, used=70 * MB)
+    monkeypatch.setattr(grew, "load_all", lambda: [before])
+    monkeypatch.setattr(grew, "take", lambda *a, **k: after)
+    monkeypatch.setattr(grew, "save", lambda *a, **k: "")
+    monkeypatch.setattr(grew, "REPORT_MIN", MB)
+    assert cli.main(["grew"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "free space went up by 20.0 MB" in out
+    assert "20.0 MB less used in places disksage can't measure" in out
+    assert "−20.0 MB in places" not in out
 
 
 def test_grew_snapshots_rotate_and_pick_a_baseline(tmp_path):
@@ -496,9 +530,25 @@ def test_undo_never_overwrites(monkeypatch, capsys):
     run.record("trashed", original, 3, "File", trash_path=landed)
     _make(original, b"new one")                                   # something new took its place
     assert history.runs()[0].can_undo() == []
-    assert cli.main(["undo"]) == 0
+    assert cli.main(["undo"]) == 1
     with open(original, "rb") as f:
         assert f.read() == b"new one"
+    out = " ".join(capsys.readouterr().out.split())
+    assert "can't go back" in out and "still in the Trash" in out
+
+
+def test_undo_puts_back_what_it_can_and_names_what_it_cant(monkeypatch, capsys):
+    run = history.Run("clean")
+    free_spot = _make(os.path.join(HOME, "y/a.txt"), b"a")
+    taken = _make(os.path.join(HOME, "y/b.txt"), b"b")
+    for p in (free_spot, taken):
+        run.record("trashed", p, 1, "File", trash_path=safety.trash(p))
+    _make(taken, b"new b")
+    monkeypatch.setattr("builtins.input", lambda *a: "y")
+    assert cli.main(["undo"]) == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert os.path.exists(free_spot) and "Put back 1 item" in out
+    assert "~/y/b.txt" in out and "can't go back" in out
 
 
 def test_history_survives_a_torn_line():

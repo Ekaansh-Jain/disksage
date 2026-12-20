@@ -516,7 +516,7 @@ def _default_checked(it) -> bool:
     # start unchecked: two identical files in different projects may each be
     # used by code, so the user decides. Review and AI-tagged items start
     # unchecked so the user opts in, and so does anything git tracks.
-    if getattr(it, "tracked", 0):
+    if getattr(it, "tracked", 0) or getattr(it, "in_use", ""):
         return False
     if it.tier == "safe":
         return it.source != "ai"
@@ -802,7 +802,7 @@ class Bucket:
 # Plain ANSI colors, so a light or dark terminal theme picks readable shades.
 # Never "white": it vanishes on a light background ("default" is the theme's text).
 BUCKET_STYLE = {"now": "green", "dedupe": "green", "stale": "yellow",
-                "models": "yellow", "docker": "cyan", "judge": "bold"}
+                "models": "yellow", "docker": "cyan", "leftover": "magenta", "judge": "bold"}
 
 # Checklist sections, in the order the summary lists them.
 SECTION_HEADINGS = {
@@ -810,6 +810,7 @@ SECTION_HEADINGS = {
     "stale": "REBUILD IF NEEDED · projects untouched for a while (to the Trash)",
     "models": "RE-DOWNLOAD IF NEEDED · local models (to the Trash; `disksage models` is gentler)",
     "docker": "TOOLS' OWN CLEANUP · run with Docker's or Xcode's own command",
+    "leftover": "APP IS GONE · folders no installed app uses (to the Trash)",
     "judge": "YOURS TO JUDGE · to the Trash",
 }
 
@@ -821,6 +822,8 @@ def _model_stores() -> set[str]:
 def _bucket_of(it, stores: set[str]) -> str:
     if it.kind == "command":
         return "docker"
+    if it.source == "leftover":
+        return "leftover"
     if _deletes_directly(it):
         return "now"
     if _default_checked(it):
@@ -843,7 +846,8 @@ def _buckets(result: ScanResult) -> tuple[list[Bucket], list]:
     (dedupe) and "re-download" (deleting models) split those folders' bytes
     instead of counting them twice."""
     stores = _model_stores()
-    groups: dict[str, list] = {"now": [], "stale": [], "models": [], "judge": []}
+    groups: dict[str, list] = {"now": [], "stale": [], "models": [], "leftover": [],
+                               "judge": []}
     kept = []
     for it in result.items:
         if it.tier == "keep":
@@ -880,6 +884,13 @@ def _buckets(result: ScanResult) -> tuple[list[Bucket], list]:
     if docker:
         buckets.append(Bucket("docker", docker, "Docker's own cleanup",
                               "unused images, containers and build cache"))
+    if groups["leftover"]:
+        n = len(groups["leftover"])
+        names = ", ".join(os.path.basename(i.path) for i in
+                          sorted(groups["leftover"], key=lambda i: -i.size)[:3])
+        buckets.append(Bucket("leftover", total("leftover"), "app is gone",
+                              f"{n} folder{'s' if n != 1 else ''} no installed app uses: "
+                              f"{names}{'…' if n > 3 else ''}"))
     if groups["judge"]:
         judge = sorted(groups["judge"], key=lambda i: -i.size)
         labels = list(dict.fromkeys(i.label for i in judge if i.label))
@@ -915,7 +926,10 @@ def _path_and_note(it, room: int) -> tuple[str, str]:
 
 def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     buckets, kept = _buckets(result)
-    total = sum(b.size for b in buckets)
+    # The headline counts only what disksage can vouch for. "Yours to judge"
+    # (app data, your own big files, AI guesses) is listed apart, not promised.
+    sure = [b for b in buckets if b.key not in ("leftover", "judge")]
+    total = sum(b.size for b in sure)
     free = human(_free_bytes())
     if not buckets:
         _say(con, f"\n[bold]Nothing worth cleaning above the size threshold[/bold] "
@@ -923,11 +937,19 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
              f"\nNothing worth cleaning above the size threshold ({free} free). "
              f"Try --min-size 5.")
     else:
-        approx = "≈" if any(b.approx for b in buckets) else ""
-        _say(con, f"\n[bold]Free up to {approx}{human(total)} on this Mac[/bold] · "
-                  f"{free} free now\n",
-             f"\nFree up to {approx}{human(total)} on this Mac · {free} free now\n")
+        approx = "≈" if any(b.approx for b in sure) else ""
+        if sure:
+            _say(con, f"\n[bold]Free up to {approx}{human(total)} on this Mac[/bold] · "
+                      f"{free} free now\n",
+                 f"\nFree up to {approx}{human(total)} on this Mac · {free} free now\n")
+        else:
+            _say(con, f"\n[bold]Nothing here that rebuilds itself[/bold] · {free} free now\n",
+                 f"\nNothing here that rebuilds itself · {free} free now\n")
+        # A blank line between what's promised and what's listed apart.
+        first_apart = next((b for b in buckets if b.key in ("leftover", "judge")), None)
         for b in buckets:
+            if b is first_apart and sure:
+                _echo("")
             style = BUCKET_STYLE.get(b.key, "default")
             size = ("≈" if b.approx else "") + human(b.size)
             _say(con, f"  {size:>10}  [{style}]{b.effect:<22}[/{style}] {b.what}",
@@ -2166,6 +2188,7 @@ def _scan_json(args) -> int:
         "items": [{"path": i.path, "tier": i.tier, "label": i.label, "why": i.why,
                    "source": i.source, "kind": i.kind, "bytes_on_disk": i.size,
                    "pre_ticked": _default_checked(i), "git_tracked_files": i.tracked,
+                   "app_open": i.in_use,
                    **({"original": i.original} if i.original else {})}
                   for i in sorted(result.items, key=lambda i: -i.size)],
     }, indent=2))

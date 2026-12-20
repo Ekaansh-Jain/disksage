@@ -937,6 +937,38 @@ def test_summary_groups_split_model_bytes_without_counting_twice(monkeypatch):
     assert "Large dataset" in [b for b in buckets if b.key == "judge"][0].what
 
 
+@pytest.mark.parametrize("rel", ["Library/Caches/Firefox", "Library/Caches/Arc",
+                                 "Library/Caches/Comet", "Library/Caches/com.microsoft.edgemac",
+                                 ".npm/_npx", ".cache/uv", "Library/Caches/uv"])
+def test_browser_npx_and_uv_caches_rebuild_themselves(rel):
+    assert knowledge.look_up(os.path.join(HOME, rel)).tier == "safe"
+
+
+def test_headline_counts_only_what_disksage_can_vouch_for(monkeypatch, capsys):
+    from disksage.scan import Item
+    items = [
+        Item(path=os.path.join(HOME, "Library/Caches/pip"), size=100 * MB, tier="safe",
+             source="knowledge"),
+        Item(path=os.path.join(HOME, "Library/Application Support/Claude/vm_bundles"),
+             size=900 * MB, tier="review", label="Claude sandbox images", source="knowledge"),
+    ]
+    monkeypatch.setattr(cli, "_free_bytes", lambda: 5_000 * MB)
+    cli._print_summary(cli.ScanResult(items=items), cli._console())
+    out = " ".join(capsys.readouterr().out.split())
+    assert f"Free up to {cli.human(100 * MB)}" in out
+    assert f"{cli.human(900 * MB)} yours to judge" in out
+
+
+def test_headline_without_anything_safe(monkeypatch, capsys):
+    from disksage.scan import Item
+    items = [Item(path=os.path.join(HOME, "Documents/big.bin"), size=900 * MB, kind="file",
+                  tier="review", label="Large file", source="extension")]
+    monkeypatch.setattr(cli, "_free_bytes", lambda: 5_000 * MB)
+    cli._print_summary(cli.ScanResult(items=items), cli._console())
+    out = " ".join(capsys.readouterr().out.split())
+    assert "Free up to" not in out and "Nothing here that rebuilds itself" in out
+
+
 def test_scan_prints_the_summary_first(capsys):
     _make(os.path.join(HOME, "Library/Caches/pip/http/summary.bin"), os.urandom(2 * MB))
     assert cli.main(["scan", "--no-ai", "--no-files", "--min-size", "1"]) == 0
@@ -2154,3 +2186,9 @@ def test_sort_log_is_written_before_each_move(monkeypatch, tmp_path):
     monkeypatch.setattr(downloads.os, "rename", real_rename)
     assert downloads.undo_sort(log=log) == (1, [])
     assert sorted(os.listdir(root)) == ["a.pdf", "b.pdf"]
+
+
+def test_empty_trash_refuses_when_home_is_not_the_real_one():
+    # The tests run with HOME pointed at a throwaway folder: Finder would empty
+    # the account's real Trash, so the guard must say no.
+    assert not safety._home_is_real()

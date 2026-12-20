@@ -105,6 +105,13 @@ class RunSummary:
         return [e for e in self.items if e.undoable and e.path not in back
                 and os.path.lexists(e.trash_path) and not os.path.lexists(e.path)]
 
+    def blocked(self) -> list[Entry]:
+        """Items still in the Trash that can't go back: something new is in
+        their old place, and undo never overwrites it."""
+        back = self.restored()
+        return [e for e in self.items if e.undoable and e.path not in back
+                and os.path.lexists(e.trash_path) and os.path.lexists(e.path)]
+
 
 def runs() -> list[RunSummary]:
     """Every run, newest first."""

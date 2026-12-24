@@ -4,11 +4,27 @@
 
 epura finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
 
+**[Download Epura for Mac](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.6.0/Epura-0.6.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 18 MB
+
 <p align="center"><img src="demo/scan.svg" alt="epura scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
 
 ## Install
 
-Needs macOS and Python 3.10 or newer.
+### Standalone Mac app
+
+1. [Download the DMG](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.6.0/Epura-0.6.0-arm64.dmg) on a Mac with Apple silicon.
+2. Open the disk image and drag **Epura** into **Applications**.
+3. Eject the disk image and open **Epura** from Applications.
+
+The app includes everything needed for a local scan. No Python or Terminal setup is required. Integrations such as Docker require the corresponding tool.
+
+**First launch** — This build is ad-hoc signed and hasn't been notarized by Apple. If macOS can't verify the developer, confirm you downloaded it from [this release](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.6.0). Only if you trust the download, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports malware or damage.
+
+[Release notes](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.6.0) · [SHA-256 checksum](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.6.0/Epura-0.6.0-arm64.dmg.sha256)
+
+### Command line
+
+The separate command-line installation requires macOS and Python 3.10 or newer.
 
 ```bash
 pipx install epura

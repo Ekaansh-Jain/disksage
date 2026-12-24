@@ -1,8 +1,8 @@
-"""`disksage dedupe --packages`: the same package files, stored once.
+"""`epura dedupe --packages`: the same package files, stored once.
 
 Every virtualenv keeps its own copy of torch, numpy and friends, and every
 node_modules its own copy of the same packages. Where the bytes are identical,
-disksage turns the extra copies into APFS clones (as `dedupe` does for models):
+epura turns the extra copies into APFS clones (as `dedupe` does for models):
 every project keeps a working file at the same path, nothing is deleted, and
 if a project later upgrades a package, APFS gives it its own copy again.
 

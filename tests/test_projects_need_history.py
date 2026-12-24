@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from disksage import cli, commands, devtools, grew, history, need, projects, safety
-from disksage.scan import Item
+from epura import cli, commands, devtools, grew, history, need, projects, safety
+from epura.scan import Item
 
 HOME = os.path.expanduser("~")
 P = os.path.join(HOME, "Projects")
@@ -217,7 +217,7 @@ def test_archive_dry_run_changes_nothing(monkeypatch, capsys):
 
 def test_projects_json():
     _repo("api")
-    out = subprocess.run([sys.executable, "-m", "disksage", "projects", "--root", P, "--json"],
+    out = subprocess.run([sys.executable, "-m", "epura", "projects", "--root", P, "--json"],
                          capture_output=True, text=True, check=True,
                          env={**os.environ, "HOME": HOME}).stdout
     data = json.loads(out)
@@ -351,7 +351,7 @@ def test_grew_says_unmeasured_space_in_words(monkeypatch, capsys):
     assert cli.main(["grew"]) == 0
     out = " ".join(capsys.readouterr().out.split())
     assert "free space went up by 20.0 MB" in out
-    assert "20.0 MB less used in places disksage can't measure" in out
+    assert "20.0 MB less used in places epura can't measure" in out
     assert "−20.0 MB in places" not in out
 
 
@@ -511,7 +511,7 @@ def test_clean_records_history_and_undo_puts_it_back(monkeypatch, capsys):
 
     assert cli.main(["history"]) == 0
     out = capsys.readouterr().out
-    assert "disksage clean" in out and "deleted" in out and "to Trash" in out
+    assert "epura clean" in out and "deleted" in out and "to Trash" in out
     assert "can be put back" in out
 
     assert cli.main(["undo"]) == 0

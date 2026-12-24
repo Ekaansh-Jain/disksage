@@ -3,10 +3,10 @@
 Some space belongs to a tool that knows exactly what's still in use. Its own
 command can free space without throwing away what you still need (uv, pnpm,
 Homebrew, Hugging Face keep what your projects use), and for Docker it's the
-only option: Docker's disk image lives in ~/Library/Containers, which disksage
+only option: Docker's disk image lives in ~/Library/Containers, which epura
 never scans or touches.
 
-disksage only shows these as suggestions in `scan`. The one it can run in
+epura only shows these as suggestions in `scan`. The one it can run in
 `clean` is Docker's: it appears in the checklist, unticked, with Docker's own
 numbers.
 """

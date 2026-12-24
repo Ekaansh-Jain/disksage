@@ -40,7 +40,7 @@ from .safety import in_synced_folder
 
 HOME = os.path.expanduser("~")
 COMPRESSED = getattr(stat, "UF_COMPRESSED", 0x20)
-TMP_PREFIX = ".disksage-compress-"
+TMP_PREFIX = ".epura-compress-"
 RECENT_SECONDS = 24 * 3600
 MIN_SIZE = 8192             # smaller files never got smaller in trials
 BATCH_FILES = 400

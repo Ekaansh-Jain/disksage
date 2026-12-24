@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Write the Homebrew formula for a disksage release published on PyPI.
+"""Write the Homebrew formula for an epura release published on PyPI.
 
-    python3 packaging/brew_formula.py 0.4.0 [dist/disksage-0.4.0-py3-none-any.whl] > disksage.rb
+    python3 packaging/brew_formula.py 0.4.0 [dist/epura-0.4.0-py3-none-any.whl] > epura.rb
 
 Homebrew installs Python apps into their own virtualenv from source archives,
 so the formula lists every dependency as a `resource` with its sdist's URL and
 sha256. This reads them from PyPI: the version of each dependency is the
-newest one that a fresh install of disksage resolves to (read with
+newest one that a fresh install of epura resolves to (read with
 `pip install --dry-run --report`). Give the wheel a release just built and
 the dependencies are resolved from it, so pip never waits for PyPI's index
 to list the new version (it can lag the JSON API by many minutes).
@@ -22,7 +22,7 @@ import tempfile
 import time
 import urllib.request
 
-HEADER = '''class Disksage < Formula
+HEADER = '''class Epura < Formula
   include Language::Python::Virtualenv
 
   desc "Developer disk cleaner for macOS that never deletes your files without asking"
@@ -41,8 +41,8 @@ FOOTER = '''
   end
 
   test do
-    assert_match version.to_s, shell_output("#{bin}/disksage --version")
-    assert_match "Your disk:", shell_output("#{bin}/disksage why")
+    assert_match version.to_s, shell_output("#{bin}/epura --version")
+    assert_match "Your disk:", shell_output("#{bin}/epura why")
   end
 end
 '''
@@ -81,11 +81,11 @@ def main() -> None:
     if len(sys.argv) not in (2, 3):
         raise SystemExit(__doc__)
     version = sys.argv[1]
-    requirement = sys.argv[2] if len(sys.argv) == 3 else f"disksage=={version}"
-    url, sha = sdist("disksage", version, tries=20)
+    requirement = sys.argv[2] if len(sys.argv) == 3 else f"epura=={version}"
+    url, sha = sdist("epura", version, tries=20)
     out = [HEADER.format(url=url, sha256=sha)]
     for name, ver in sorted(resolved(requirement).items()):
-        if name == "disksage":
+        if name == "epura":
             continue
         r_url, r_sha = sdist(name, ver)
         out.append(f'\n  resource "{name}" do\n    url "{r_url}"\n    sha256 "{r_sha}"\n  end\n')

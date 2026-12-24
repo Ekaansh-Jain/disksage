@@ -37,5 +37,5 @@ jobs:
       - run: python -m pytest -q
       - name: Smoke test (read-only scan)
         run: |
-          disksage --version
-          disksage scan --no-ai --min-size 1
+          epura --version
+          epura scan --no-ai --min-size 1

@@ -116,7 +116,7 @@ def _left_behind(it: Item) -> bool:
     inside = contents.inspect(it.path)
     if inside.precious or not inside.complete:
         # The app is gone, but what it made isn't: worlds, saves, a database.
-        held = inside.describe() or "more files than disksage looks through"
+        held = inside.describe() or "more files than epura looks through"
         it.tier, it.label, it.source = "keep", f"{name} (no app uses it)", "leftover-kept"
         it.why = (f"no installed app uses it, but it holds {held}, so it's left alone")
         return True

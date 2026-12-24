@@ -2,12 +2,12 @@
 # Builds a fake home folder full of typical clutter, so you can record the demo GIF
 # (and test `clean`) without touching or showing your real files. Uses about 1.9 GB.
 #
-#   bash demo/make_demo_home.sh           # creates /tmp/disksage-demo
-#   HOME=/tmp/disksage-demo disksage      # scan it
-#   rm -rf /tmp/disksage-demo             # clean up afterwards
+#   bash demo/make_demo_home.sh           # creates /tmp/epura-demo
+#   HOME=/tmp/epura-demo epura      # scan it
+#   rm -rf /tmp/epura-demo             # clean up afterwards
 set -euo pipefail
 
-DEMO="${1:-/tmp/disksage-demo}"
+DEMO="${1:-/tmp/epura-demo}"
 case "$DEMO" in
   /tmp/?*|/private/tmp/?*) ;;
   *) echo "Refusing to use '$DEMO': pick a folder under /tmp." >&2; exit 1 ;;
@@ -55,7 +55,7 @@ mkdir -p "$lms"
 cat "$DEMO/model.tmp" > "$lms/Llama-3.2-3B-Instruct-Q4_K_M.gguf"
 rm "$DEMO/model.tmp"
 
-# A big file that's yours: disksage must call it CHECK, never CACHE
+# A big file that's yours: epura must call it CHECK, never CACHE
 blob "$DEMO/Documents/datasets/survey-2025.parquet" 150
 
 # ~/Downloads: a PDF downloaded twice, a download that never finished, old slides
@@ -68,4 +68,4 @@ blob "$DEMO/Downloads/receipt.pdf" 1
 stale "$DEMO/Downloads/"*
 
 echo "Demo home ready at $DEMO ($(du -sh "$DEMO" | cut -f1))."
-echo "Scan it with:  HOME=$DEMO disksage"
+echo "Scan it with:  HOME=$DEMO epura"

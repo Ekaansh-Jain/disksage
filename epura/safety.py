@@ -269,7 +269,7 @@ def empty_trash(timeout: float = 900) -> tuple[bool, str]:
         return False, "emptying the Trash is only supported on macOS"
     if not _home_is_real():
         # Finder empties the account's own Trash, not the one under $HOME that
-        # disksage measured and moved things into.
+        # epura measured and moved things into.
         return False, "HOME isn't your account's home folder, so Finder would empty a different Trash"
     try:
         result = subprocess.run(

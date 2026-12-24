@@ -1,4 +1,4 @@
-"""disksage compress: same files, less space, and never a changed byte."""
+"""epura compress: same files, less space, and never a changed byte."""
 
 import os
 import shutil
@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from disksage import cli, compress
+from epura import cli, compress
 
 pytestmark = pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("ditto"),
                                 reason="APFS compression is macOS only")

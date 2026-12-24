@@ -1,40 +1,44 @@
-# disksage
+# epura
 
 **Get back the disk space your Mac's Storage screen hides, without breaking anything.**
 
-disksage finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
+epura finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
 
-<p align="center"><img src="demo/scan.svg" alt="disksage scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
+<p align="center"><img src="demo/scan.svg" alt="epura scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
 
 ## Install
 
 Needs macOS and Python 3.10 or newer.
 
 ```bash
-pipx install disksage
+pipx install epura
 ```
 
-Or run it once without installing anything: `uvx disksage`.
+Or run it once without installing anything: `uvx epura`.
 
 With Homebrew (it asks you to trust a tap that isn't Homebrew's own once):
 
 ```bash
 brew tap ekaansh-jain/disksage
 brew trust ekaansh-jain/disksage
-brew install disksage
-``` To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
+brew install epura
+```
+
+To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
+
+epura was called disksage until version 0.6. `pip install disksage` still works and installs epura, and your settings, ignore list and history carry over the first time it runs.
 
 ## Use
 
-Run `disksage`. It scans, shows what you can free grouped by what it costs you, and asks whether to clean now:
+Run `epura`. It scans, shows what you can free grouped by what it costs you, and asks whether to clean now:
 
 ```text
 Free up to ≈1.7 GB on this Mac · 13.5 GB free now
 
     430.0 MB  nothing lost           3 caches that rebuild themselves
-   ≈600.0 MB  nothing deleted        1 model stored by more than one app · disksage dedupe
+   ≈600.0 MB  nothing deleted        1 model stored by more than one app · epura dedupe
     400.0 MB  rebuild if needed      2 folders in 2 projects untouched for 30+ days
-    300.0 MB  re-download if needed  the local models themselves · disksage models
+    300.0 MB  re-download if needed  the local models themselves · epura models
 
 Biggest items
     300.0 MB  Ollama models             ~/.ollama/models
@@ -48,41 +52,41 @@ Pick what to clean? You choose each item, and nothing is removed until you type 
 Press Enter for a checklist with the same groups. Each item is marked CACHE (rebuilds itself), COPY (an extra copy), CHECK (look before you tick it) or KEEP (never touched). Only the things that cost you nothing to rebuild start ticked, and nothing changes until you type `yes`.
 
 ```bash
-disksage            # scan, see what can be freed, then choose what to clean
-disksage scan       # the same report without cleaning (--details lists every item)
-disksage clean      # straight to the checklist; reuses a scan from the last 10 minutes
-disksage need 30GB  # get to 30 GB free, giving up as little as possible
-disksage projects   # every project: size, what rebuilds itself, git state; slim or archive
-disksage grew       # what took your space since last time
-disksage docker     # Docker's images, containers, volumes and build cache, one by one
-disksage xcode      # DerivedData, simulators, runtimes and device support, one by one
-disksage history    # what disksage changed; `disksage undo` puts the last run back
-disksage models     # every local model, and which ones are stored by more than one app
-disksage dedupe     # store duplicate models once, as APFS clones; every app keeps its file
-disksage dedupe --packages  # the same for torch, numpy, … repeated across virtualenvs and node_modules
-disksage compress   # store toolchains, conda, packages and apps compressed: same files, less space
-disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
-disksage why        # deleted a lot but free space barely moved? this says what holds it
-disksage ignore ~/Projects/thesis/data   # never show or clean this again
-disksage watch --install   # a monthly notification of how your disk changed
-disksage help       # what the words mean, what's safe, and how to undo
+epura            # scan, see what can be freed, then choose what to clean
+epura scan       # the same report without cleaning (--details lists every item)
+epura clean      # straight to the checklist; reuses a scan from the last 10 minutes
+epura need 30GB  # get to 30 GB free, giving up as little as possible
+epura projects   # every project: size, what rebuilds itself, git state; slim or archive
+epura grew       # what took your space since last time
+epura docker     # Docker's images, containers, volumes and build cache, one by one
+epura xcode      # DerivedData, simulators, runtimes and device support, one by one
+epura history    # what epura changed; `epura undo` puts the last run back
+epura models     # every local model, and which ones are stored by more than one app
+epura dedupe     # store duplicate models once, as APFS clones; every app keeps its file
+epura dedupe --packages  # the same for torch, numpy, … repeated across virtualenvs and node_modules
+epura compress   # store toolchains, conda, packages and apps compressed: same files, less space
+epura downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
+epura why        # deleted a lot but free space barely moved? this says what holds it
+epura ignore ~/Projects/thesis/data   # never show or clean this again
+epura watch --install   # a monthly notification of how your disk changed
+epura help       # what the words mean, what's safe, and how to undo
 ```
 
 Add `--dry-run` to see what `clean`, `need`, `projects` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
 
 ## What's different about it
 
-- **Duplicate models across apps.** Ollama, LM Studio and Hugging Face each keep their own copy of the same weights. disksage matches them (Ollama and Hugging Face name files by SHA-256, so most matches need no hashing) and `dedupe` turns the extra copies into APFS clones. Every app keeps a working file at the same path, and the bytes are stored once.
+- **Duplicate models across apps.** Ollama, LM Studio and Hugging Face each keep their own copy of the same weights. epura matches them (Ollama and Hugging Face name files by SHA-256, so most matches need no hashing) and `dedupe` turns the extra copies into APFS clones. Every app keeps a working file at the same path, and the bytes are stored once.
 - **Numbers you can trust.** Sizes are bytes on disk. Hard links are counted once, sparse files count only what they use, and iCloud placeholders are skipped (they free nothing, and reading them would download them). After `clean` or `dedupe`, the last line is the measured change in free space.
 - **It explains what it finds.** A built-in list covers known caches. Anything else can go to an optional AI (a cloud provider, or a local model through Ollama or LM Studio) that sees only paths and sizes. The AI can explain an item but can never mark it safe to delete.
 - **A safety floor the AI can't override.** Only your home folder. Never keychains, app containers, Mail, Messages, Photos and other libraries, iCloud Drive, cloud-sync folders, iPhone backups, credentials, or anything inside a macOS package. Folders with git-tracked files or unpushed commits are flagged and never pre-ticked. Project folders inside iCloud Drive are deleted directly, because moving them to the Trash can stall on iCloud, and anything else there is marked: removing it removes it from all your devices.
-- **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so disksage asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune`, `go clean -cache` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
-- **Leftovers of apps you've removed.** Dragging an app to the Trash leaves its folder in `~/Library/Application Support`. disksage finds every installed app with Spotlight, wherever it lives, and offers only the folders nothing uses: no app, command-line tool, plug-in or launch agent matches them, and nothing in them changed for 60 days. They go to the Trash, unticked.
+- **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so epura asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune`, `go clean -cache` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
+- **Leftovers of apps you've removed.** Dragging an app to the Trash leaves its folder in `~/Library/Application Support`. epura finds every installed app with Spotlight, wherever it lives, and offers only the folders nothing uses: no app, command-line tool, plug-in or launch agent matches them, and nothing in them changed for 60 days. They go to the Trash, unticked.
 - **Every language's leftovers.** Cargo, Go, Bun, CocoaPods, Deno, Gradle, JetBrains and Flutter caches, Android emulators and system images, and Node, Python and Rust versions installed by nvm, pyenv and rustup other than the one you use.
 
 ## Need space for something?
 
-`disksage need 30GB` builds the cheapest plan to get to 30 GB free and stops as soon as it gets there:
+`epura need 30GB` builds the cheapest plan to get to 30 GB free and stops as soon as it gets there:
 
 ```text
 You want 75.0 GB free and have 60.0 GB: 15.0 GB to find.
@@ -95,14 +99,14 @@ The cheapest way there
   4.    4.9 GB  local AI models  · download again to use
 
 That frees 10.6 GB, for 70.5 GB free.
-It's 4.5 GB short of 75.0 GB. For the rest, look at `disksage why`, `disksage docker`, …
+It's 4.5 GB short of 75.0 GB. For the rest, look at `epura why`, `epura docker`, …
 ```
 
 The order is: what's already in the Trash, caches, extra copies of files, rebuildable folders in projects you haven't touched for a month, old language versions, rebuildable folders in projects you're working on, and local models. Within a step, if one item covers what's left it takes the smallest such item, so a 1 GB gap never costs a 20 GB folder. Your own files, AI guesses and anything git tracks never go into a plan. You see the full list and type `yes`, like `clean`.
 
 ## Projects
 
-`disksage projects` lists every project folder with what it costs and what you can safely do about it:
+`epura projects` lists every project folder with what it costs and what you can safely do about it:
 
 ```text
 41 projects · 10.7 GB · 4.5 GB rebuilds itself
@@ -115,12 +119,12 @@ The order is: what's already in the Trash, caches, extra copies of files, rebuil
 ```
 
 - `--slim` removes only what rebuilds itself (`node_modules`, virtualenvs whatever their name, `target`, build output). Your code and data stay. Projects untouched for a month start ticked.
-- `--archive` moves a whole project to the Trash, but only when git has all of it: a remote, nothing uncommitted, no commits missing from the remote on any branch, no stash, and nothing ignored that isn't rebuildable (`.env`, `data/`, `models/` block it). It's offered only after 90 days without changes, and disksage asks the remote itself that it has the current commit before anything moves.
-- `--restore NAME` brings an archived project back: from the Trash if it's still there, otherwise by cloning the remote and branch that disksage saved.
+- `--archive` moves a whole project to the Trash, but only when git has all of it: a remote, nothing uncommitted, no commits missing from the remote on any branch, no stash, and nothing ignored that isn't rebuildable (`.env`, `data/`, `models/` block it). It's offered only after 90 days without changes, and epura asks the remote itself that it has the current commit before anything moves.
+- `--restore NAME` brings an archived project back: from the Trash if it's still there, otherwise by cloning the remote and branch that epura saved.
 
 ## What grew?
 
-`disksage grew` measures the same places as `why`, one folder deeper, and compares with the last snapshot:
+`epura grew` measures the same places as `why`, one folder deeper, and compares with the last snapshot:
 
 ```text
 Since Dec 3, 10:00 (7 days): free space went down by 14.2 GB
@@ -130,36 +134,36 @@ Grew
      +1.6 GB  ~/Downloads
    +917.7 MB  ~/Library/Caches/com.brave.Browser  · App cache
 
-     +8.6 GB  in places disksage can't measure: other apps' private data, Docker's disk,
+     +8.6 GB  in places epura can't measure: other apps' private data, Docker's disk,
               snapshots and macOS itself
 ```
 
-The first run saves a baseline. The monthly reminder (`disksage watch --install`) takes a snapshot on each run and names the folder that grew most. `--since 7d` compares with a snapshot at least a week old. It only reads.
+The first run saves a baseline. The monthly reminder (`epura watch --install`) takes a snapshot on each run and names the folder that grew most. `--since 7d` compares with a snapshot at least a week old. It only reads.
 
 ## Docker and Xcode
 
-`disksage docker` asks Docker for its own numbers and lists each image no container uses, each stopped container, each volume no container uses, and the build cache, every one as its own item. Volumes say what they may hold (a database's files), and nothing starts ticked.
+`epura docker` asks Docker for its own numbers and lists each image no container uses, each stopped container, each volume no container uses, and the build cache, every one as its own item. Volumes say what they may hold (a database's files), and nothing starts ticked.
 
-`disksage xcode` lists DerivedData per project (projects whose folder is gone come first), simulators that are unavailable, never booted or idle for 90 days, simulator runtimes not used in 6 months, and device support files for every iOS version except the newest. Simulators and runtimes are removed with `xcrun simctl`, so Xcode's own records stay right.
+`epura xcode` lists DerivedData per project (projects whose folder is gone come first), simulators that are unavailable, never booted or idle for 90 days, simulator runtimes not used in 6 months, and device support files for every iOS version except the newest. Simulators and runtimes are removed with `xcrun simctl`, so Xcode's own records stay right.
 
 ## History and undo
 
-Every change disksage makes is recorded: what was deleted, moved to the Trash, archived, cloned or run, and for each item in the Trash, exactly where it landed. `disksage history` shows the recent runs, and `disksage undo` puts the last run's items back where they were, as long as they're still in the Trash and nothing new has taken their place. Deleted caches can't come back, but they rebuild themselves.
+Every change epura makes is recorded: what was deleted, moved to the Trash, archived, cloned or run, and for each item in the Trash, exactly where it landed. `epura history` shows the recent runs, and `epura undo` puts the last run's items back where they were, as long as they're still in the Trash and nothing new has taken their place. Deleted caches can't come back, but they rebuild themselves.
 
 ## Ignore
 
-`disksage ignore <path>` hides a folder or file from every command, and the scan doesn't look inside it. `~` and globs work (`~/Projects/*/data`). `disksage ignore` lists what's ignored, `--remove <path>` shows it again, and the list is a plain file you can edit: `~/.config/disksage/ignore`.
+`epura ignore <path>` hides a folder or file from every command, and the scan doesn't look inside it. `~` and globs work (`~/Projects/*/data`). `epura ignore` lists what's ignored, `--remove <path>` shows it again, and the list is a plain file you can edit: `~/.config/epura/ignore`.
 
 ## Packages stored more than once
 
-Each virtualenv keeps its own torch, and each `node_modules` its own copy of the same packages. `disksage dedupe --packages` finds the files that are byte-for-byte identical across your projects and turns the extra copies into APFS clones, as `dedupe` does for models. Every project keeps a working file at the same path, and if one project upgrades a package later, APFS gives it its own copy again. Files that already share their bytes (uv makes clones) are skipped, so the number shown is what you'd really get back. Projects in iCloud Drive or another synced folder are left alone: changing files there makes them upload again.
+Each virtualenv keeps its own torch, and each `node_modules` its own copy of the same packages. `epura dedupe --packages` finds the files that are byte-for-byte identical across your projects and turns the extra copies into APFS clones, as `dedupe` does for models. Every project keeps a working file at the same path, and if one project upgrades a package later, APFS gives it its own copy again. Files that already share their bytes (uv makes clones) are skipped, so the number shown is what you'd really get back. Projects in iCloud Drive or another synced folder are left alone: changing files there makes them upload again.
 
 ## Same files, less space
 
-`disksage compress` stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk, the way macOS stores its own apps. Nothing is deleted and nothing changes for whatever uses them: every file keeps its name, place, bytes, permissions and dates, and macOS unpacks it as it's read. They take 30–55% less space.
+`epura compress` stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk, the way macOS stores its own apps. Nothing is deleted and nothing changes for whatever uses them: every file keeps its name, place, bytes, permissions and dates, and macOS unpacks it as it's read. They take 30–55% less space.
 
 ```
-$ disksage compress --dry-run
+$ epura compress --dry-run
 Compressing these would free about 7.6 GB, and nothing is deleted:
      2.1 GB  of    3.4 GB  pyenv's Pythons          ~/.pyenv/versions
      1.8 GB  of    2.9 GB  conda                    /opt/anaconda3
@@ -169,11 +173,11 @@ Compressing these would free about 7.6 GB, and nothing is deleted:
   Left out: Firefox (open now), Google Chrome (open now). Quit an app to include it.
 ```
 
-Each file is copied compressed beside itself, checked byte for byte against the original, and swapped in with one rename, so a path always holds a whole file. It leaves alone what's written to (databases, disk images, logs), what's already compressed (archives, media, models), files changed in the last day, files with hard links or that aren't yours, apps that are open, and anything synced to iCloud Drive, where a rewritten file is uploaded again. Name folders to do just those (`disksage compress ~/code/app/.venv`). A file that's written to later, by an update or `pip install`, is stored plain again, so run it now and then. `disksage compress --undo PATH` stores a folder's files plain again.
+Each file is copied compressed beside itself, checked byte for byte against the original, and swapped in with one rename, so a path always holds a whole file. It leaves alone what's written to (databases, disk images, logs), what's already compressed (archives, media, models), files changed in the last day, files with hard links or that aren't yours, apps that are open, and anything synced to iCloud Drive, where a rewritten file is uploaded again. Name folders to do just those (`epura compress ~/code/app/.venv`). A file that's written to later, by an update or `pip install`, is stored plain again, so run it now and then. `epura compress --undo PATH` stores a folder's files plain again.
 
 ## Downloads
 
-`disksage downloads` lists the loose files in `~/Downloads`, with where each came from and when you last opened it, both from what macOS records:
+`epura downloads` lists the loose files in `~/Downloads`, with where each came from and when you last opened it, both from what macOS records:
 
 ```text
 346 loose files in ~/Downloads, 833.0 MB
@@ -185,11 +189,11 @@ Each file is copied compressed beside itself, checked byte for byte against the 
 
 Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished (Safari's included) start ticked. When identical files are found, the one with the tidier name stays (`notes.pdf`, not `notes (1).pdf` or `notes copy.pdf`). Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
 
-`disksage downloads --sort` files the loose files into `PDFs/`, `Slides/`, `Images/`, `Installers/` and so on, inside Downloads. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `disksage downloads` still finds them there. `--undo-sort` puts everything back.
+`epura downloads --sort` files the loose files into `PDFs/`, `Slides/`, `Images/`, `Installers/` and so on, inside Downloads. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `epura downloads` still finds them there. `--undo-sort` puts everything back.
 
 ## Where did my space go?
 
-`disksage why` measures where your disk's space is, then lists what can keep space after you delete files, and what to do about each:
+`epura why` measures where your disk's space is, then lists what can keep space after you delete files, and what to do about each:
 
 ```text
 Your disk: 245.1 GB  ·  211.5 GB used  ·  33.6 GB free
@@ -212,14 +216,14 @@ Why deleting files might not free space
 
 What you can do
   1. Install the waiting update: System Settings > General > Software Update, then restart.
-  2. Run `disksage` to clear caches and old project folders in the places above.
+  2. Run `epura` to clear caches and old project folders in the places above.
 ```
 
 It takes about half a minute, and only reads. It never opens other apps' private data (Mail, Messages, `~/Library/Containers`), so that part is shown as one unmeasured total. Docker's reclaimable space and old Xcode simulators are listed when you have them.
 
 ## A monthly reminder
 
-`disksage watch --install` adds a macOS LaunchAgent that shows one notification a month (`--every week` for weekly): free space and how much Downloads collected since last time. It never deletes anything. `disksage watch` prints the same without a notification, and `disksage watch --uninstall` removes it.
+`epura watch --install` adds a macOS LaunchAgent that shows one notification a month (`--every week` for weekly): free space and how much Downloads collected since last time. It never deletes anything. `epura watch` prints the same without a notification, and `epura watch --uninstall` removes it.
 
 ## How it decides
 
@@ -234,17 +238,17 @@ scan  ->  built-in list  ->  optional AI labels for the rest  ->  safety floor  
 | CHECK | Reclaimable, but you'd re-download or rebuild it: look before you tick it | Unticked; goes to the Trash |
 | KEEP | Your data | Never offered |
 
-Project folders such as `node_modules`, `.venv` and `build` are only ticked when the project hasn't been touched for 30 days, and they go to the Trash. Model caches are CHECK: re-downloading them costs gigabytes, so use `disksage dedupe` or each app's own remove command instead.
+Project folders such as `node_modules`, `.venv` and `build` are only ticked when the project hasn't been touched for 30 days, and they go to the Trash. Model caches are CHECK: re-downloading them costs gigabytes, so use `epura dedupe` or each app's own remove command instead.
 
 ## AI labels (optional)
 
-Run `disksage setup` and pick a provider: Groq or Google Gemini (free cloud APIs, paste a key once), a local model server (Ollama, LM Studio, llama.cpp, Jan, … are detected automatically), or none. Without an AI, unrecognized folders simply stay CHECK. `disksage doctor` shows which provider is active.
+Run `epura setup` and pick a provider: Groq or Google Gemini (free cloud APIs, paste a key once), a local model server (Ollama, LM Studio, llama.cpp, Jan, … are detected automatically), or none. Without an AI, unrecognized folders simply stay CHECK. `epura doctor` shows which provider is active.
 
 ## Privacy
 
 - Scanning happens on your Mac. Nothing is uploaded unless you set up a cloud AI provider.
 - With a cloud provider, only folder paths (your home folder shown as `~`) and sizes are sent, to the provider you picked. With a local model, nothing leaves your Mac.
-- Choose "No AI" in `disksage setup`, or add `--no-ai`, and nothing is sent anywhere, not even to a local model.
+- Choose "No AI" in `epura setup`, or add `--no-ai`, and nothing is sent anywhere, not even to a local model.
 - No telemetry.
 
 ## When to use something else
@@ -253,11 +257,11 @@ Run `disksage setup` and pick a provider: Groq or Google Gemini (free cloud APIs
 - To clear only `node_modules`, `npx npkill` is quick.
 - To turn duplicates of all your files (photos, documents) into clones, look at [Hyperspace](https://hypercritical.co/hyperspace/).
 
-disksage focuses on developer and local-AI clutter, and on explaining what it finds.
+epura focuses on developer and local-AI clutter, and on explaining what it finds.
 
 ## Contributing
 
-The most useful contribution is teaching disksage a folder it doesn't recognize, which takes about five minutes: see [CONTRIBUTING.md](CONTRIBUTING.md). If it ever offers to delete something it shouldn't, please report it privately ([SECURITY.md](SECURITY.md)).
+The most useful contribution is teaching epura a folder it doesn't recognize, which takes about five minutes: see [CONTRIBUTING.md](CONTRIBUTING.md). If it ever offers to delete something it shouldn't, please report it privately ([SECURITY.md](SECURITY.md)).
 
 ## License
 

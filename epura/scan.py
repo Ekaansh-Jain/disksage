@@ -15,7 +15,7 @@ Folders are sized one at a time by default. Measured on a warm disk cache,
 threads made sizing 3-4x *slower*: the per-file work is Python code, and
 Python runs it on one core however many threads wait for it. On a cold cache
 (the first scan after a restart) the disk may be the bottleneck instead, and
-threads could help there; set DISKSAGE_SCAN_WORKERS=4 to measure it.
+threads could help there; set EPURA_SCAN_WORKERS=4 to measure it.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ HOME = os.path.expanduser("~")
 
 def _workers_from_env() -> int:
     try:
-        return max(1, min(32, int(os.environ.get("DISKSAGE_SCAN_WORKERS", "1"))))
+        return max(1, min(32, int(os.environ.get("EPURA_SCAN_WORKERS", "1"))))
     except ValueError:
         return 1
 
@@ -95,7 +95,7 @@ SINGLETONS = [
     os.path.join(HOME, "Library/Developer/Xcode/watchOS DeviceSupport"),
     os.path.join(HOME, "Library/Developer/Xcode/Archives"),
     # (~/.Trash is deliberately not here: it can't be moved into itself, and
-    #  `disksage clean` offers to empty it at the end instead.)
+    #  `epura clean` offers to empty it at the end instead.)
     os.path.join(HOME, ".m2/repository"),
     os.path.join(HOME, ".gradle/caches"),
     os.path.join(HOME, ".npm/_cacache"),

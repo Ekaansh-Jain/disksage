@@ -1,8 +1,9 @@
 # Push a tag like v0.2.0 to publish to PyPI and create a GitHub release.
 # One-time setup:
 #   1. On pypi.org: Account -> Publishing -> add a pending publisher with
-#      project "disksage", owner "Ekaansh-Jain", repository "disksage",
-#      workflow "release.yml", environment "pypi".
+#      project "epura", owner "Ekaansh-Jain", repository "disksage",
+#      workflow "release.yml", environment "pypi". The project "disksage"
+#      (compat/disksage, a package that installs epura) already has one.
 #   2. On GitHub: Settings -> Environments -> New environment "pypi".
 name: Release
 
@@ -30,17 +31,23 @@ jobs:
           fi
       - run: python -m pip install build
       - run: python -m build
+      - name: Build the disksage package, which only installs epura
+        run: python -m build compat/disksage --outdir dist-disksage
       - uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-disksage
+          path: dist-disksage/
 
   publish-pypi:
     needs: build
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/disksage/
+      url: https://pypi.org/project/epura/
     permissions:
       id-token: write  # trusted publishing: no API token stored anywhere
     steps:
@@ -49,6 +56,16 @@ jobs:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+      # After epura, which it depends on. Its version only changes when
+      # compat/disksage does, so most releases have nothing to upload here.
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-disksage
+          path: dist-disksage/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-disksage/
+          skip-existing: true
 
   github-release:
     needs: publish-pypi
@@ -69,7 +86,9 @@ jobs:
 
   # Builds the Homebrew formula from what was just published, installs it on a
   # Mac and runs its test, then attaches it to the release. Copy it into the
-  # tap repo (Ekaansh-Jain/homebrew-disksage, Formula/disksage.rb) to ship it.
+  # tap repo (Ekaansh-Jain/homebrew-disksage, Formula/epura.rb) to ship it.
+  # The first time, also add formula_renames.json there, {"disksage": "epura"},
+  # so `brew upgrade` moves people who installed it under the old name.
   homebrew:
     needs: github-release
     runs-on: macos-latest
@@ -86,17 +105,17 @@ jobs:
           path: dist/
       - name: Write the formula (dependencies resolved from the wheel just built)
         run: |
-          python packaging/brew_formula.py "${GITHUB_REF_NAME#v}" dist/*.whl > disksage.rb
-          cat disksage.rb
+          python packaging/brew_formula.py "${GITHUB_REF_NAME#v}" dist/*.whl > epura.rb
+          cat epura.rb
       - name: Install it from a local tap and run its test
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
         run: |
-          brew tap-new --no-git disksage/ci
-          cp disksage.rb "$(brew --repository)/Library/Taps/disksage/homebrew-ci/Formula/disksage.rb"
-          brew install --build-from-source disksage/ci/disksage
-          brew test disksage/ci/disksage
+          brew tap-new --no-git epura/ci
+          cp epura.rb "$(brew --repository)/Library/Taps/epura/homebrew-ci/Formula/epura.rb"
+          brew install --build-from-source epura/ci/epura
+          brew test epura/ci/epura
       - name: Attach the formula to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" disksage.rb --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$GITHUB_REF_NAME" epura.rb --repo "$GITHUB_REPOSITORY"

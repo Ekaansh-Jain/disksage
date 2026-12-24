@@ -1,13 +1,13 @@
-"""What disksage did, and putting it back.
+"""What epura did, and putting it back.
 
-Every change disksage makes is appended to one line of JSON in
-~/.local/state/disksage/history.jsonl: what happened to which path, how big it
+Every change epura makes is appended to one line of JSON in
+~/.local/state/epura/history.jsonl: what happened to which path, how big it
 was, and for anything moved to the Trash, where it landed there. Runs are
-grouped by a run id, so `disksage undo` can put back the last run's items.
+grouped by a run id, so `epura undo` can put back the last run's items.
 
 What can be undone:
   - trashed:  yes, while it's still in the Trash (moved back to where it was)
-  - archived: yes, from the Trash; once the Trash is emptied, `disksage
+  - archived: yes, from the Trash; once the Trash is emptied, `epura
               projects --restore` clones it again from its remote
   - deleted:  no; these were caches that rebuild themselves
   - cloned:   nothing to undo; every file is still there

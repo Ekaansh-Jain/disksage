@@ -1,4 +1,4 @@
-"""`disksage why`: where your disk's space is, and what keeps it after you delete.
+"""`epura why`: where your disk's space is, and what keeps it after you delete.
 
 After a big clean, free space often rises by less than what was deleted.
 The usual reasons are outside any folder a scan can see:

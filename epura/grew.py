@@ -1,11 +1,11 @@
-"""`disksage grew`: what took your space since last time.
+"""`epura grew`: what took your space since last time.
 
-Each run measures the same places `disksage why` does, one level deeper (the
+Each run measures the same places `epura why` does, one level deeper (the
 folders inside each place), and saves the sizes. The next run compares: which
-folders grew, which shrank, and how much changed in places disksage can't
+folders grew, which shrank, and how much changed in places epura can't
 measure (other apps' private data, Docker's disk, snapshots).
 
-The reminder (`disksage watch --install`) takes one of these snapshots on each
+The reminder (`epura watch --install`) takes one of these snapshots on each
 run, so there's usually a baseline already. Only reads.
 """
 

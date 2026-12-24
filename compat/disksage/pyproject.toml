@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "disksage"
+version = "0.6.0"
+description = "disksage is now epura: this installs it and keeps the disksage command working"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "Ekaansh Jain" }]
+classifiers = ["Operating System :: MacOS", "Programming Language :: Python :: 3 :: Only"]
+# Always the newest epura, so this package rarely needs a release of its own.
+dependencies = ["epura>=0.6.0"]
+
+[project.urls]
+Homepage = "https://github.com/Ekaansh-Jain/disksage"
+
+[project.scripts]
+disksage = "disksage:main"
+
+[tool.setuptools]
+packages = ["disksage"]

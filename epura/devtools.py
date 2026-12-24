@@ -1,8 +1,8 @@
-"""`disksage docker` and `disksage xcode`: the two biggest developer space users,
+"""`epura docker` and `epura xcode`: the two biggest developer space users,
 item by item instead of all-or-nothing.
 
 Docker
-  Its disk image lives in ~/Library/Containers, which disksage never reads, so
+  Its disk image lives in ~/Library/Containers, which epura never reads, so
   everything here comes from Docker itself (`docker system df -v`):
     - images no container uses       `docker image rm`      re-pull to use
     - stopped containers             `docker container rm`  their changes go

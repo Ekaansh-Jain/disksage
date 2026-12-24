@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "disksage"
+name = "epura"
 version = "0.6.0"
 description = "Developer disk cleaner for macOS that explains every folder it finds and never deletes your files without asking"
 readme = "README.md"
@@ -40,10 +40,10 @@ Issues = "https://github.com/Ekaansh-Jain/disksage/issues"
 Changelog = "https://github.com/Ekaansh-Jain/disksage/blob/main/CHANGELOG.md"
 
 [project.scripts]
-disksage = "disksage.cli:main"
+epura = "epura.cli:main"
 
 [tool.setuptools]
-packages = ["disksage"]
+packages = ["epura"]
 
 [tool.ruff]
 line-length = 100

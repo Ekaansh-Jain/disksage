@@ -4,8 +4,8 @@ import os
 import subprocess
 import time
 
-from disksage import classify, cli, leftovers
-from disksage.scan import Item
+from epura import classify, cli, leftovers
+from epura.scan import Item
 
 HOME = os.path.expanduser("~")
 SUPPORT = os.path.join(HOME, "Library/Application Support")

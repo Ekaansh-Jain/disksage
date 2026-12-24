@@ -1,6 +1,6 @@
-"""`disksage watch`: a reminder, never a cleaner.
+"""`epura watch`: a reminder, never a cleaner.
 
-`--install` adds a macOS LaunchAgent that runs `disksage watch --notify` once
+`--install` adds a macOS LaunchAgent that runs `epura watch --notify` once
 a month (or week). That run only measures: free space, and what ~/Downloads
 has collected since last time. It shows one notification and deletes
 nothing. `--uninstall` removes the agent.
@@ -23,8 +23,10 @@ from .classify import human
 from .models import STATE_DIR
 
 HOME = os.path.expanduser("~")
-LABEL = "disksage.watch"
+LABEL = "epura.watch"
 AGENT = os.path.join(HOME, "Library/LaunchAgents", f"{LABEL}.plist")
+OLD_LABEL = "disksage.watch"        # the reminder's name before epura was renamed
+OLD_AGENT = os.path.join(HOME, "Library/LaunchAgents", f"{OLD_LABEL}.plist")
 STATE = os.path.join(STATE_DIR, "watch.json")
 LOG = os.path.join(STATE_DIR, "watch.log")    # the reminder's errors, if it ever fails
 SCHEDULES = {
@@ -78,7 +80,7 @@ def message(now: Check, last: Check | None) -> str:
         if last and now.downloads_files > last.downloads_files:
             dl += f" (+{now.downloads_files - last.downloads_files})"
         parts.append(dl)
-    return ". ".join(parts) + ". Run `disksage` to see what can go."
+    return ". ".join(parts) + ". Run `epura` to see what can go."
 
 
 def _when(then: float, now: float) -> str:
@@ -86,7 +88,7 @@ def _when(then: float, now: float) -> str:
     return "yesterday" if days <= 1 else f"{days} days ago"
 
 
-def notify(text: str, title: str = "disksage") -> bool:
+def notify(text: str, title: str = "epura") -> bool:
     """A macOS notification. The text goes in as an argument, never into the
     script itself, so no quoting can break it."""
     if sys.platform != "darwin":
@@ -104,9 +106,9 @@ def notify(text: str, title: str = "disksage") -> bool:
 
 def stable_python(executable: str | None = None, exists=os.path.exists) -> str:
     """The Python to start the reminder with, by a path that outlives
-    upgrades. Homebrew runs disksage from a folder named after the version
-    (…/Cellar/disksage/0.4.2/…) and deletes it after `brew upgrade`; its
-    …/opt/disksage link always points at the installed version."""
+    upgrades. Homebrew runs epura from a folder named after the version
+    (…/Cellar/epura/0.4.2/…) and deletes it after `brew upgrade`; its
+    …/opt/epura link always points at the installed version."""
     executable = executable or sys.executable
     m = re.match(r"(.*)/Cellar/([^/]+)/[^/]+/(.*)$", executable)
     if m:
@@ -119,7 +121,7 @@ def stable_python(executable: str | None = None, exists=os.path.exists) -> str:
 def agent_plist(every: str = "month", python: str | None = None, log: str | None = None) -> bytes:
     return plistlib.dumps({
         "Label": LABEL,
-        "ProgramArguments": [python or stable_python(), "-m", "disksage", "watch", "--notify"],
+        "ProgramArguments": [python or stable_python(), "-m", "epura", "watch", "--notify"],
         "StartCalendarInterval": SCHEDULES[every],
         "ProcessType": "Background",
         "LowPriorityIO": True,
@@ -139,7 +141,8 @@ class Status:
 def status(agent: str | None = None, exists=os.path.exists) -> Status:
     """Whether a reminder is set up, how often, and whether it can still run
     (the Python it starts can disappear: an uninstall, an upgrade)."""
-    agent = agent or AGENT
+    if agent is None:
+        agent = OLD_AGENT if not os.path.exists(AGENT) and os.path.exists(OLD_AGENT) else AGENT
     try:
         with open(agent, "rb") as fh:
             data = plistlib.load(fh)
@@ -176,15 +179,23 @@ def install(every: str = "month", agent: str | None = None) -> tuple[bool, str]:
     if loaded is None or loaded.returncode != 0:
         err = (loaded.stderr.strip() if loaded else "") or "launchctl failed"
         return False, f"saved {agent}, but macOS didn't load it ({err})"
+    if agent == AGENT:
+        _remove(OLD_LABEL, OLD_AGENT)       # or it would notify twice
     return True, agent
 
 
 def uninstall(agent: str | None = None) -> bool:
     """Unload and remove the LaunchAgent. True if there was one."""
-    agent = agent or AGENT
-    existed = os.path.exists(agent)
+    if agent is not None:
+        return _remove(LABEL, agent)
+    removed = [_remove(LABEL, AGENT), _remove(OLD_LABEL, OLD_AGENT)]
+    return any(removed)
+
+
+def _remove(label: str, agent: str) -> bool:
+    if not os.path.exists(agent):
+        return False
     if sys.platform == "darwin":
-        _launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
-    if existed:
-        os.remove(agent)
-    return existed
+        _launchctl("bootout", f"gui/{os.getuid()}/{label}")
+    os.remove(agent)
+    return True

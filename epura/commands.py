@@ -140,7 +140,7 @@ def cmd_projects(args) -> int:
         action = {"s": "slim", "a": "archive" if archivable else None}.get(answer[:1])
     if action is None:
         if not cli._is_interactive():
-            _echo("\nNext: disksage projects --slim (remove what rebuilds itself) or "
+            _echo("\nNext: epura projects --slim (remove what rebuilds itself) or "
                   "--archive (remove whole projects git has, to clone again later).")
         return 0
     if action == "slim":
@@ -174,7 +174,7 @@ def _archive(found: list[projects.Project], args, con) -> int:
               f"on in the last {projects.ARCHIVE_DAYS} days.")
         return 0
     _echo("\nArchiving moves a whole project to the Trash. It's only offered when git has "
-          "all of it, and disksage keeps its remote so `disksage projects --restore NAME` "
+          "all of it, and epura keeps its remote so `epura projects --restore NAME` "
           "clones it back.")
     rows = [(f"{human(p.size):>9}  {_fit(p.name, 24):<24}  touched {cli._ago(p.touched)}  · "
              f"{_fit(p.git.remote, 40)}", p, False) for p in candidates]
@@ -217,7 +217,7 @@ def _archive(found: list[projects.Project], args, con) -> int:
             run.record("archived", p.path, p.size, p.name, trash_path=landed or "",
                        remote=p.git.remote, branch=p.git.branch)
             trashed += p.size
-            _echo(f"  archived: {_short(p.path)}  (bring back: disksage projects --restore "
+            _echo(f"  archived: {_short(p.path)}  (bring back: epura projects --restore "
                   f"{p.name})")
         except Exception as e:
             _echo(f"  FAILED: {_short(p.path)} — {e}")
@@ -231,7 +231,7 @@ def _restore(name: str, con) -> int:
     entries = [e for e in history.entries() if e.action == "archived"
                and (e.path == target or os.path.basename(e.path) == name)]
     if not entries:
-        _echo(f"No archived project called {name!r}. `disksage history` shows what was archived.")
+        _echo(f"No archived project called {name!r}. `epura history` shows what was archived.")
         return 1
     e = entries[-1]
     if os.path.lexists(e.path):
@@ -276,8 +276,8 @@ def cmd_need(args) -> int:
     plan = need.make_plan(result.items, target, free, tinfo.size or 0, cli._model_stores(),
                           cli.REBUILDABLE, cli._is_stale)
     if not plan.steps:
-        _echo("\nNothing disksage can vouch for would help. `disksage why` shows where the "
-              "space is; `disksage docker` and `disksage xcode` look inside those tools.")
+        _echo("\nNothing epura can vouch for would help. `epura why` shows where the "
+              "space is; `epura docker` and `epura xcode` look inside those tools.")
         return 1
     _say(con, "\n[bold]The cheapest way there[/bold]", "\nThe cheapest way there")
     got = 0
@@ -292,8 +292,8 @@ def cmd_need(args) -> int:
     _echo(f"\nThat frees {human(plan.planned)}, for {human(free + plan.planned)} free.")
     if not plan.reaches:
         _echo(f"It's {human(plan.gap - plan.planned)} short of {human(target)}. "
-              "For the rest, look at `disksage why`, `disksage docker`, `disksage xcode` "
-              "and `disksage projects --archive`.")
+              "For the rest, look at `epura why`, `epura docker`, `epura xcode` "
+              "and `epura projects --archive`.")
     if getattr(args, "dry_run", False):
         _echo("\nDry run: nothing was changed.")
         return 0
@@ -358,8 +358,8 @@ def cmd_grew(args) -> int:
     grew.save(now)
     base = grew.baseline(snaps, now.when, since)
     if base is None:
-        _echo("Saved a first snapshot of where your space is. Run `disksage grew` again "
-              "later to see what changed; `disksage watch --install` takes one each month "
+        _echo("Saved a first snapshot of where your space is. Run `epura grew` again "
+              "later to see what changed; `epura watch --install` takes one each month "
               "for you.")
         return 0
     report = grew.compare(base, now)
@@ -392,14 +392,14 @@ def cmd_grew(args) -> int:
     if abs(report.unmeasured) >= grew.REPORT_MIN:
         # Unmeasured is a change in *used* space: more used means less free.
         what = "more used" if report.unmeasured > 0 else "less used"
-        _echo(f"\n  {human(abs(report.unmeasured)):>10}  {what} in places disksage can't "
+        _echo(f"\n  {human(abs(report.unmeasured)):>10}  {what} in places epura can't "
               "measure: other apps' private data, Docker's disk, snapshots and macOS itself",
               hang=14)
     if not grown and not shrunk:
         _echo("\nNo folder changed by more than 50 MB.")
     elif grown:
-        _echo("\nTo get space back: `disksage` for caches and old project folders, "
-              "`disksage need <size>` for a plan.")
+        _echo("\nTo get space back: `epura` for caches and old project folders, "
+              "`epura need <size>` for a plan.")
     return 0
 
 
@@ -494,7 +494,7 @@ def cmd_compress(args) -> int:
         return 0 if not args.paths else 1
     if args.undo:
         if not args.paths:
-            _echo("Name the folders to store plain again: disksage compress --undo PATH")
+            _echo("Name the folders to store plain again: epura compress --undo PATH")
             return 2
         return _compress_undo(places, args, con)
 
@@ -536,7 +536,7 @@ def cmd_compress(args) -> int:
         return 0
     if compress.free_space() < compress.MIN_FREE:
         _echo(f"Compressing needs {human(compress.MIN_FREE)} free to work in, and there's "
-              f"{human(compress.free_space())}. Free a little first (disksage clean).")
+              f"{human(compress.free_space())}. Free a little first (epura clean).")
         return 1
     about = human(sum(pl.saving for pl in picked))
     if not args.yes and _ask(
@@ -565,7 +565,7 @@ def cmd_compress(args) -> int:
     if saved and gained < saved // 2:
         _echo(f"Free space grew by {human(max(0, gained))} so far: local snapshots still "
               "hold the old copies, and macOS frees that space when they expire.")
-    _echo("To store a folder plain again: disksage compress --undo PATH")
+    _echo("To store a folder plain again: epura compress --undo PATH")
     cli._invalidate_scan()
     return 0
 
@@ -580,20 +580,20 @@ _ACTION_WORDS = {"trashed": "to Trash", "deleted": "deleted", "archived": "archi
 def cmd_history(args) -> int:
     runs = [r for r in history.runs() if any(e.action != "restored" for e in r.items)]
     if not runs:
-        _echo("disksage hasn't changed anything yet.")
+        _echo("epura hasn't changed anything yet.")
         return 0
     for r in runs[:args.limit]:
         items = [e for e in r.items if e.action != "restored"]
         back = r.restored()
         undo = len(r.can_undo())
-        _echo(f"\n{_when(r.started)} · disksage {r.command} · {_n(len(items), 'item')}, "
+        _echo(f"\n{_when(r.started)} · epura {r.command} · {_n(len(items), 'item')}, "
               f"{human(r.bytes)}" + (f" · {undo} can be put back" if undo else ""))
         for e in items[:args.items]:
             state = "put back" if e.path in back else _ACTION_WORDS.get(e.action, e.action)
             _echo(f"  {state:<9} {human(e.bytes):>9}  {_short(e.path)}", hang=23)
         if len(items) > args.items:
             _echo(f"  … and {len(items) - args.items} more")
-    _echo("\n`disksage undo` puts back the last run's items that are still in the Trash.")
+    _echo("\n`epura undo` puts back the last run's items that are still in the Trash.")
     return 0
 
 
@@ -605,7 +605,7 @@ def _say_blocked(blocked: list) -> None:
           f"{_v(len(blocked), 'It is', 'They are')} still in the Trash:")
     for e in blocked:
         _echo(f"  {_short(e.path)}  ← in the Trash as {_short(e.trash_path)}", hang=4)
-    _echo("Move the new one away, then run `disksage undo` again, or drag "
+    _echo("Move the new one away, then run `epura undo` again, or drag "
           f"{_v(len(blocked), 'it', 'them')} out of the Trash yourself.\n")
 
 
@@ -621,7 +621,7 @@ def cmd_undo(args) -> int:
     _say_blocked(target.blocked())
     if not todo:
         return 1
-    _echo(f"From {_when(target.started)} (disksage {target.command}): "
+    _echo(f"From {_when(target.started)} (epura {target.command}): "
           f"{_n(len(todo), 'item')}, {human(sum(e.bytes for e in todo))}")
     for e in todo:
         _echo(f"  {human(e.bytes):>9}  {_short(e.path)}")
@@ -656,7 +656,7 @@ def register(sub) -> None:
     pp.add_argument("--dry-run", action="store_true", help="show what would happen")
 
     np_ = sub.add_parser("need", help="get to this much free space, cheapest first "
-                                      "(e.g. disksage need 30GB)")
+                                      "(e.g. epura need 30GB)")
     np_.add_argument("size", help="free space you want: 30GB, 500MB, 1.5TB")
     np_.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     np_.add_argument("--rescan", action="store_true", help="scan again instead of reusing")
@@ -689,12 +689,12 @@ def register(sub) -> None:
     cp.add_argument("--dry-run", action="store_true", help="measure only, change nothing")
     cp.add_argument("--yes", action="store_true", help="don't ask before compressing")
 
-    hp = sub.add_parser("history", help="what disksage changed, and what can be put back")
+    hp = sub.add_parser("history", help="what epura changed, and what can be put back")
     hp.add_argument("--limit", type=int, default=10, help="how many runs to show")
     hp.add_argument("--items", type=int, default=8, help="items shown per run")
 
     up = sub.add_parser("undo", help="put back the last run's items from the Trash")
-    up.add_argument("--run", help="a specific run id (from disksage history)")
+    up.add_argument("--run", help="a specific run id (from epura history)")
 
 
 def argparse_suppress():

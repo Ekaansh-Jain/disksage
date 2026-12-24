@@ -37,7 +37,7 @@ _HEX64 = re.compile(r"[0-9a-f]{64}")
 # Where `dedupe` remembers the clones it made, so later runs don't report
 # already-shared copies as reclaimable again.
 STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"),
-                         "disksage")
+                         "epura")
 CLONES_FILE = os.path.join(STATE_DIR, "clones.json")
 
 STORE_NAMES = {"ollama": "Ollama", "huggingface": "Hugging Face", "lmstudio": "LM Studio"}
@@ -357,7 +357,7 @@ def record_clone(records: dict[str, dict], keep: str, clone: str) -> None:
 
 
 def already_shared(records: dict[str, dict], keep: ModelFile, copy: ModelFile) -> bool:
-    """True if `copy` is a clone disksage made of this same `keep` file. If either
+    """True if `copy` is a clone epura made of this same `keep` file. If either
     file was replaced since (an app re-downloaded it), its inode changed and the
     copy counts as a full duplicate again."""
     record = records.get(_inode_key(copy.path) or "")
@@ -405,7 +405,7 @@ def replace_with_clone(keep: str, duplicate: str, on_bytes=None,
     if keep_digest != sha256_file(duplicate, on_bytes=on_bytes):
         return 0
     tmp = os.path.join(os.path.dirname(duplicate),
-                       f".{os.path.basename(duplicate)}.disksage-clone")
+                       f".{os.path.basename(duplicate)}.epura-clone")
     with contextlib.suppress(FileNotFoundError):
         os.remove(tmp)  # left over from an interrupted run
     _clonefile(keep, tmp)

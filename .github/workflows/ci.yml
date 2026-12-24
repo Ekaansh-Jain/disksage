@@ -35,6 +35,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: python -m pip install -e ".[dev]"
       - run: python -m pytest -q
+      - name: Compile the Mac window
+        if: matrix.os == 'macos-latest' && matrix.python-version == '3.x'
+        run: python -c "from pathlib import Path; from epura.desktop import build; build(Path('build/Epura.app'))"
       - name: Smoke test (read-only scan)
         run: |
           epura --version

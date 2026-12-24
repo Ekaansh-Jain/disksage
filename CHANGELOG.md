@@ -2,9 +2,9 @@
 
 Notable changes to epura. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] - 2026-12-25
 
-disksage is now **epura**: same tool, new name. Entries below 0.6 use the old one.
+disksage is now **epura**: same tool, new name. Entries below this one use the old name.
 
 ### Renamed
 
@@ -13,9 +13,17 @@ disksage is now **epura**: same tool, new name. Entries below 0.6 use the old on
 
 ### Added
 
-- `epura compress`: stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk (APFS compression, as macOS does for its own apps). Nothing is deleted, every file keeps its bytes, permissions and dates, and apps still pass Gatekeeper. Each copy is checked byte for byte before it replaces the original with one atomic rename. Databases, disk images, logs, models, archives, open apps, files changed in the last day and synced folders are left alone. `--dry-run` measures by compressing a sample; `--undo PATH` stores files plain again. On the Mac it was tested on: about 7.6 GB.
+- `epura need 30GB` gets you to that much free space while giving up as little as possible. It plans cheapest first: what's already in the Trash, caches, extra copies of files, rebuildable folders in stale projects, old language versions, rebuildable folders in active projects, then local models. It stops as soon as the target is reached and says how far short it is if it can't get there. Your own files, AI guesses and anything git tracks never go into a plan. `--dry-run` shows the plan only.
+- `epura projects`: every project with its size, how much of it rebuilds itself, when you last worked on it, and its git state (uncommitted, unpushed, stashed, and ignored files that aren't rebuildable, like `.env` or `data/`).
+  - `--slim` removes only what rebuilds itself.
+  - `--archive` moves whole projects to the Trash. It's offered only when git has all of the project and nobody has touched it for 90 days, and the remote is checked before anything moves.
+  - `--restore NAME` brings an archived project back from the Trash, or by cloning it again.
+- `epura grew` says which folders grew and shrank since the last snapshot, and how much changed in places epura can't measure. The monthly reminder now takes a snapshot too and names what grew most.
+- `epura docker` lists unused images, stopped containers, unused volumes and the build cache one by one, each removed with Docker's own command.
+- `epura xcode` lists DerivedData per project (flagging projects that are gone), unavailable, never-booted and idle simulators, old simulator runtimes, and older device support files.
+- `epura history` shows every change epura made. `epura undo` puts the last run's trashed items back where they were, if they're still in the Trash and nothing has taken their place.
+- `epura compress`: stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk (APFS compression, as macOS does for its own apps). Nothing is deleted, every file keeps its bytes, permissions and dates, and apps still pass Gatekeeper. Each copy is checked byte for byte before it replaces the original with one atomic rename. Databases, disk images, logs, models, archives, open apps, files changed in the last day and synced folders are left alone. `--dry-run` measures by compressing a sample; `--undo PATH` stores files plain again. On the Mac it was tested on it saved 7.8 GB.
 - Folders left behind by apps you've removed. A folder in `~/Library/Application Support` that no installed app uses gets its own line, "app is gone", and its own section in the checklist. Apps are found with Spotlight wherever they are (`~/Applications`, `~/Downloads`, a game launcher's folder) and matched by bundle id, name, executable and words of them. A folder counts only if no command-line tool, Homebrew package, audio plug-in, launch agent or `/Library/Application Support` folder carries its name, it isn't Apple's, and nothing in it changed for 60 days. It's CHECK, never pre-ticked, goes to the Trash, and isn't counted in the headline.
-
 - epura looks inside a folder before judging it by its name. Game worlds and saves, a database server's data, a git repository, keys and project files keep a folder from ever being offered as a leftover, and the reason is shown ("holds 3 Minecraft worlds"). Folders named `Cache`, `Cache_Data` or `CachedData` are CACHE when their layout shows Chromium or Electron wrote them, and stay CHECK otherwise.
 - New finds: Chrome's on-device AI models (Gemini Nano, about 4 GB), Spotify's downloaded update, and Minecraft's game files (assets, libraries, versions, runtime), which the launcher downloads again. Worlds in `saves/` are never offered.
 - A cache whose app is open right now isn't pre-ticked, and says to quit the app first.
@@ -26,35 +34,18 @@ disksage is now **epura**: same tool, new name. Entries below 0.6 use the old on
 - A Service Worker folder is offered by its caches only (`CacheStorage`, `ScriptCache`). Its `Database` holds sites' registrations, which web apps' notifications need.
 - Matching a folder to an installed app needs a whole word in common (camelCase split, so `UnityHub` matches Unity Hub), and command-line tools match only by their full name. Before, the `open` and `launch` commands made OpenEmu and TLauncher look installed.
 
+### Removed
+
+- `explore`. It browsed folders but didn't help you decide anything; `epura projects` and `epura grew` answer the questions it was meant to.
+
 ### Fixed
 
 - A leftover offered whole no longer also lists the folders inside it, so their bytes aren't counted twice.
-- The caches of Firefox, Arc, Comet, Edge, Vivaldi and Chromium, uv's cache and npx's package cache are now known caches. They used to be marked CHECK and go to the Trash, which left gigabytes out of "nothing lost" and made `need` give up models and virtualenvs before a browser cache.
+- The caches of Firefox, Arc, Comet, Edge, Vivaldi and Chromium, uv's cache and npx's package cache are now known caches. They used to be marked CHECK and go to the Trash, which left gigabytes out of "nothing lost".
 - The headline "Free up to …" counts only what epura can vouch for. "Yours to judge" (app data, your own big files, AI guesses) is listed below it, apart, instead of inflating the number.
-- `need` never plans the rebuildable folders of a project touched in the last day: that's the project you have open.
-- `grew` says unmeasured changes in words ("7.3 GB less used") instead of a minus sign under "free space went up", and a place listed beside one of its own folders is labelled "the rest of it".
 - Claude's sandbox images say to quit Claude before removing them.
-- `undo` says which items it can't put back because something new is in their place, and where each one is in the Trash. It used to skip them without a word.
 - Emptying the Trash refuses when `HOME` isn't your account's home folder, since Finder would empty a different Trash than the one epura used.
 - The test suite no longer empties your real Trash. Tests that answered "y" to every prompt reached Finder's "empty trash" on macOS.
-
-## [0.6.0] - 2026-12-10
-
-### Added
-
-- `disksage need 30GB` gets you to that much free space while giving up as little as possible. It plans cheapest first: what's already in the Trash, caches, extra copies of files, rebuildable folders in stale projects, old language versions, rebuildable folders in active projects, then local models. It stops as soon as the target is reached and says how far short it is if it can't get there. Your own files, AI guesses and anything git tracks never go into a plan. `--dry-run` shows the plan only.
-- `disksage projects`: every project with its size, how much of it rebuilds itself, when you last worked on it, and its git state (uncommitted, unpushed, stashed, and ignored files that aren't rebuildable, like `.env` or `data/`).
-  - `--slim` removes only what rebuilds itself.
-  - `--archive` moves whole projects to the Trash. It's offered only when git has all of the project and nobody has touched it for 90 days, and the remote is checked before anything moves.
-  - `--restore NAME` brings an archived project back from the Trash, or by cloning it again.
-- `disksage grew` says which folders grew and shrank since the last snapshot, and how much changed in places disksage can't measure. The monthly reminder now takes a snapshot too and names what grew most.
-- `disksage docker` lists unused images, stopped containers, unused volumes and the build cache one by one, each removed with Docker's own command.
-- `disksage xcode` lists DerivedData per project (flagging projects that are gone), unavailable, never-booted and idle simulators, old simulator runtimes, and older device support files.
-- `disksage history` shows every change disksage made. `disksage undo` puts the last run's trashed items back where they were, if they're still in the Trash and nothing has taken their place.
-
-### Removed
-
-- `disksage explore`. It browsed folders but didn't help you decide anything; `disksage projects` and `disksage grew` answer the questions it was meant to.
 
 ## [0.5.0] - 2026-12-07
 

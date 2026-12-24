@@ -60,6 +60,7 @@ disksage history    # what disksage changed; `disksage undo` puts the last run b
 disksage models     # every local model, and which ones are stored by more than one app
 disksage dedupe     # store duplicate models once, as APFS clones; every app keeps its file
 disksage dedupe --packages  # the same for torch, numpy, … repeated across virtualenvs and node_modules
+disksage compress   # store toolchains, conda, packages and apps compressed: same files, less space
 disksage downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
 disksage why        # deleted a lot but free space barely moved? this says what holds it
 disksage ignore ~/Projects/thesis/data   # never show or clean this again
@@ -152,6 +153,23 @@ Every change disksage makes is recorded: what was deleted, moved to the Trash, a
 ## Packages stored more than once
 
 Each virtualenv keeps its own torch, and each `node_modules` its own copy of the same packages. `disksage dedupe --packages` finds the files that are byte-for-byte identical across your projects and turns the extra copies into APFS clones, as `dedupe` does for models. Every project keeps a working file at the same path, and if one project upgrades a package later, APFS gives it its own copy again. Files that already share their bytes (uv makes clones) are skipped, so the number shown is what you'd really get back. Projects in iCloud Drive or another synced folder are left alone: changing files there makes them upload again.
+
+## Same files, less space
+
+`disksage compress` stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk, the way macOS stores its own apps. Nothing is deleted and nothing changes for whatever uses them: every file keeps its name, place, bytes, permissions and dates, and macOS unpacks it as it's read. They take 30–55% less space.
+
+```
+$ disksage compress --dry-run
+Compressing these would free about 7.6 GB, and nothing is deleted:
+     2.1 GB  of    3.4 GB  pyenv's Pythons          ~/.pyenv/versions
+     1.8 GB  of    2.9 GB  conda                    /opt/anaconda3
+     1.2 GB  of    2.1 GB  Homebrew packages        /opt/homebrew/Cellar
+   637.7 MB  of    1.1 GB  VS Code extensions       ~/.vscode/extensions
+   …
+  Left out: Firefox (open now), Google Chrome (open now). Quit an app to include it.
+```
+
+Each file is copied compressed beside itself, checked byte for byte against the original, and swapped in with one rename, so a path always holds a whole file. It leaves alone what's written to (databases, disk images, logs), what's already compressed (archives, media, models), files changed in the last day, files with hard links or that aren't yours, apps that are open, and anything synced to iCloud Drive, where a rewritten file is uploaded again. Name folders to do just those (`disksage compress ~/code/app/.venv`). A file that's written to later, by an update or `pip install`, is stored plain again, so run it now and then. `disksage compress --undo PATH` stores a folder's files plain again.
 
 ## Downloads
 

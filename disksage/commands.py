@@ -1,4 +1,4 @@
-"""The 0.6 commands: projects, need, grew, docker, xcode, history and undo.
+"""The 0.6 commands: projects, need, grew, docker, xcode, compress, history and undo.
 
 They reuse cli.py's building blocks (scanning, the checklist, the final
 confirmation and its safety checks), so every change still goes through the
@@ -13,7 +13,7 @@ import re
 import sys
 import time
 
-from . import cli, devtools, grew, history, knowledge, need, projects, space
+from . import cli, compress, devtools, grew, history, knowledge, need, projects, space
 from .classify import human
 from .safety import empty_trash, in_synced_folder, is_safe_to_trash, trash
 from .scan import Item
@@ -447,10 +447,134 @@ def cmd_xcode(args) -> int:
     return _tool_command("Xcode", items, args, con, "")
 
 
+# ---- compress ----
+
+WORTH = 50 * 1024 ** 2      # a folder that saves less isn't offered
+
+
+def _compress_places(args):
+    if not args.paths:
+        return [p for p in compress.default_places() if not compress.refuse(p.path)]
+    places = []
+    for raw in args.paths:
+        path = os.path.abspath(os.path.expanduser(raw))
+        why = compress.refuse(path)
+        if why:
+            _echo(f"Leaving {_short(path)} alone: it {why}.")
+        else:
+            places.append(compress.Place(path, os.path.basename(path.rstrip("/")) or path))
+    return places
+
+
+def _compress_undo(places, args, con) -> int:
+    for pl in places:
+        _echo(f"Store the files under {_short(pl.path)} plain again? They take more space "
+              "that way, and open exactly the same.")
+        if args.dry_run:
+            _echo("Nothing changed (--dry-run).")
+            continue
+        if not args.yes and _ask("[y/N] ") != "y":
+            _echo("Nothing changed.")
+            continue
+        with cli._status(con, f"Storing {_short(pl.path)} plain…"):
+            r = compress.compress(pl.path, undo=True)
+        _echo(f"  {r.files:,} files stored plain again · {human(-r.saved)} more space used")
+        for e in r.errors[:3]:
+            _echo(f"    couldn't: {e}")
+        history.Run("compress --undo").record("expanded", pl.path, r.saved, pl.label)
+    cli._invalidate_scan()
+    return 0
+
+
+def cmd_compress(args) -> int:
+    con = cli._console()
+    places = _compress_places(args)
+    if not places:
+        _echo("Nothing to compress here." if not args.paths else "Nothing changed.")
+        return 0 if not args.paths else 1
+    if args.undo:
+        if not args.paths:
+            _echo("Name the folders to store plain again: disksage compress --undo PATH")
+            return 2
+        return _compress_undo(places, args, con)
+
+    running = compress.running_apps()
+    skips = {pl.path: compress.app_skips(pl, running) for pl in places}
+    with cli._status(con, "Measuring what compresses…") as st:
+        for pl in places:
+            if st:
+                st.update(f"Measuring {_short(pl.path)} (compressing a sample of it)…")
+            compress.measure(pl, skips[pl.path])
+    worth = sorted((pl for pl in places if pl.saving >= WORTH), key=lambda p: -p.saving)
+    rest = [pl for pl in places if pl.saving < WORTH]
+    if not worth:
+        _echo("Nothing here would get noticeably smaller: it's already compressed, "
+              "or it's a kind of file that doesn't compress.")
+        return 0
+    total = sum(pl.saving for pl in worth)
+    _echo(f"Compressing these would free about {human(total)}, and nothing is deleted:")
+    for pl in worth:
+        _echo(f"  {human(pl.saving):>9}  of {human(pl.bytes):>9}  {pl.label:<24} "
+              f"{_short(pl.path)}", hang=13)
+    skipped = [s for pl in places for s in pl.skipped]
+    if skipped:
+        _echo(f"  Left out: {', '.join(skipped)}. Quit an app to include it.", hang=4)
+    if rest:
+        _echo("  Little to gain in: " + ", ".join(_short(pl.path) for pl in rest), hang=4)
+    _echo("\nEvery file keeps its name, place and contents, and opens as before: macOS "
+          "unpacks it as it's read, as it does for its own apps. A file that's changed "
+          "later (an update, pip install) is stored plain again, so run this again now and "
+          "then. The figures are estimates from a sample.")
+    if args.dry_run:
+        _echo("Nothing changed (--dry-run).")
+        return 0
+    picked = worth if args.yes else _pick("Compress which folders?",
+                   [(f"{human(pl.saving):>9}  {pl.label} · {_short(pl.path)}", pl, True)
+                    for pl in worth])
+    if not picked:
+        _echo("Nothing changed.")
+        return 0
+    if compress.free_space() < compress.MIN_FREE:
+        _echo(f"Compressing needs {human(compress.MIN_FREE)} free to work in, and there's "
+              f"{human(compress.free_space())}. Free a little first (disksage clean).")
+        return 1
+    about = human(sum(pl.saving for pl in picked))
+    if not args.yes and _ask(
+            f"\nCompress {_n(len(picked), 'folder')}, about {about}? Time Machine will back "
+            "these files up once more. [y/N] ") != "y":
+        _echo("Nothing changed.")
+        return 0
+
+    run = history.Run("compress")
+    free_before, saved = compress.free_space(), 0
+    for pl in picked:
+        with cli._status(con, f"Compressing {_short(pl.path)}…") as st:
+            def progress(r, st=st, pl=pl):
+                if st:
+                    st.update(f"Compressing {_short(pl.path)}… {r.files:,} files, "
+                              f"{human(r.saved)} saved")
+            r = compress.compress(pl.path, skips[pl.path], progress=progress)
+        saved += r.saved
+        left = f" ({r.left:,} changed while it ran, left as they were)" if r.left else ""
+        _echo(f"  {human(r.saved):>9} saved  {_short(pl.path)} · {r.files:,} files{left}")
+        for e in r.errors[:3]:
+            _echo(f"    couldn't: {e}", hang=14)
+        run.record("compressed", pl.path, r.saved, pl.label)
+    gained = compress.free_space() - free_before
+    _echo(f"\nSaved {human(saved)}. Every file opens as before.")
+    if saved and gained < saved // 2:
+        _echo(f"Free space grew by {human(max(0, gained))} so far: local snapshots still "
+              "hold the old copies, and macOS frees that space when they expire.")
+    _echo("To store a folder plain again: disksage compress --undo PATH")
+    cli._invalidate_scan()
+    return 0
+
+
 # ---- history and undo ----
 
 _ACTION_WORDS = {"trashed": "to Trash", "deleted": "deleted", "archived": "archived",
-                 "cloned": "cloned", "ran": "ran", "restored": "put back"}
+                 "cloned": "cloned", "ran": "ran", "restored": "put back",
+                 "compressed": "compressed", "expanded": "plain again"}
 
 
 def cmd_history(args) -> int:
@@ -557,6 +681,14 @@ def register(sub) -> None:
         tp.add_argument("--top", type=int, default=20, help="how many to list")
         tp.add_argument("--dry-run", action="store_true", help="show what would happen")
 
+    cp = sub.add_parser("compress", help="store toolchains, conda, packages and apps "
+                                         "compressed: same files, less space")
+    cp.add_argument("paths", nargs="*", metavar="PATH",
+                    help="folders to compress (default: the usual tool and app folders)")
+    cp.add_argument("--undo", action="store_true", help="store PATH's files plain again")
+    cp.add_argument("--dry-run", action="store_true", help="measure only, change nothing")
+    cp.add_argument("--yes", action="store_true", help="don't ask before compressing")
+
     hp = sub.add_parser("history", help="what disksage changed, and what can be put back")
     hp.add_argument("--limit", type=int, default=10, help="how many runs to show")
     hp.add_argument("--items", type=int, default=8, help="items shown per run")
@@ -572,6 +704,7 @@ def argparse_suppress():
 
 COMMANDS = {"projects": cmd_projects, "need": cmd_need, "grew": cmd_grew,
             "docker": cmd_docker, "xcode": cmd_xcode, "history": cmd_history,
+            "compress": cmd_compress,
             "undo": cmd_undo}
 
 

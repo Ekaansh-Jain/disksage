@@ -11,6 +11,8 @@
                         (`--rescan` to scan again)
     disksage models     every local model, and the ones stored by more than one app
     disksage dedupe     store duplicate models once, as APFS clones
+    disksage compress   store toolchains, conda, packages and apps compressed on
+                        disk: the same files, in 30-55% less space
     disksage downloads  the loose files in ~/Downloads: copies, installers you've
                         used, and what you haven't opened in months
     disksage setup      pick an AI provider for unrecognized folders (optional)
@@ -2209,6 +2211,7 @@ def main(argv=None) -> int:
             "  disksage models       every local model, and the ones stored twice\n"
             "  disksage dedupe       reclaim duplicate models as APFS clones\n"
             "  disksage dedupe --packages   the same for virtualenvs and node_modules\n"
+            "  disksage compress     store toolchains, conda and apps compressed: same files\n"
             "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
             "  disksage downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
             "  disksage need 30GB    get to 30 GB free, giving up as little as possible\n"
@@ -2223,7 +2226,7 @@ def main(argv=None) -> int:
             "  disksage help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,downloads,models,dedupe,watch,history,undo,ignore,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(

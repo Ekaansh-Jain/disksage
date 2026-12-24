@@ -20,6 +20,13 @@ disksage is now **epura**: same tool, new name. Entries below 0.6 use the old on
 - New finds: Chrome's on-device AI models (Gemini Nano, about 4 GB), Spotify's downloaded update, and Minecraft's game files (assets, libraries, versions, runtime), which the launcher downloads again. Worlds in `saves/` are never offered.
 - A cache whose app is open right now isn't pre-ticked, and says to quit the app first.
 
+- `epura roots` lists the folders epura looks for projects in, and `--add DIR` adds your own. More common names are found by themselves: `~/dev`, `~/workspace`, `~/Sites`, `~/github`, `~/go/src` and others.
+- Old Node, Python and Rust versions name the project that asks for them (`.nvmrc`, `.node-version`, `.python-version`, `.tool-versions`, `rust-toolchain`), and `need` never plans one a project asks for.
+- `--json` for `need`, `docker`, `xcode` and `history`.
+- `epura completion zsh|bash|fish` prints a Tab-completion script.
+- `epura undo --dry-run`, and `epura history` shows the ids that `epura undo --run` takes.
+- New finds in projects: CocoaPods' `Pods`, Swift's `.build`, `.svelte-kit`, `.angular`, `.parcel-cache`, `.dart_tool`, `.tox`, `.nox` and `.terraform`. New caches: pre-commit, pnpm, Yarn Berry, Corepack, golangci-lint, Composer, Ivy, NuGet, Terraform providers, Vagrant boxes, minikube, Puppeteer and Whisper.
+
 ### Changed
 
 - `~/Library/Caches` is CACHE, as macOS defines it: only what an app can rebuild. Folders there holding account, sync or download state (iCloud, Wallet, Family Sharing, the App Store, OneDrive, SharePoint) stay CHECK. Apps' downloaded updates (`*-updater`, `*.update`) are CACHE.
@@ -28,6 +35,15 @@ disksage is now **epura**: same tool, new name. Entries below 0.6 use the old on
 
 ### Fixed
 
+- A git that failed or timed out counted as "git tracks nothing here" and "nothing unpushed", so a committed `build/` could be pre-ticked and a project could look fully pushed. Now epura says git couldn't tell, never pre-ticks or plans such a folder, and never archives such a project.
+- `projects` and `scan` no longer make macOS download files from iCloud. `git status` in a project that "Optimize Mac Storage" had moved to iCloud waited minutes for each one, and filled the disk. epura now asks macOS not to download anything while it looks, and says which projects are partly in iCloud.
+- `projects` listed every project twice, and doubled the total, when `~/Projects` also answers to `~/projects` (the default on a Mac).
+- A project with linked `git worktree` folders is no longer offered for archiving: moving it would break them.
+- `--root` with a folder that doesn't exist is an error. It used to report that there was nothing to clean. `--root .` and `--root=~/code` work, and `clean` reuses their scan.
+- `epura compress FOLDER` offers a folder you name when it would save 1 MB or more. Below 50 MB it used to say the files don't compress, even for plain text. When every file is too new to touch, it now says that instead.
+- `clean` no longer suggests `epura dedupe` for models it has just removed.
+- Two runs in the same second of one process no longer share an id, which `undo` would have mixed up.
+- A mistyped command suggests the right one, `need 1..5GB` explains itself, and `ignore` points out a path that isn't there.
 - A leftover offered whole no longer also lists the folders inside it, so their bytes aren't counted twice.
 - The caches of Firefox, Arc, Comet, Edge, Vivaldi and Chromium, uv's cache and npx's package cache are now known caches. They used to be marked CHECK and go to the Trash, which left gigabytes out of "nothing lost" and made `need` give up models and virtualenvs before a browser cache.
 - The headline "Free up to …" counts only what epura can vouch for. "Yours to judge" (app data, your own big files, AI guesses) is listed below it, apart, instead of inflating the number.

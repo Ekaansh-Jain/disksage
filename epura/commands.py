@@ -7,13 +7,29 @@ same `yes` and the same safety floor as `clean`.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import re
 import sys
 import time
 
-from . import cli, compress, devtools, grew, history, knowledge, need, projects, space
+from . import (
+    cli,
+    completion,
+    compress,
+    devtools,
+    grew,
+    history,
+    icloud,
+    knowledge,
+    need,
+    projects,
+    roots,
+    scan,
+    space,
+)
 from .classify import human
 from .safety import empty_trash, in_synced_folder, is_safe_to_trash, trash
 from .scan import Item
@@ -75,16 +91,22 @@ def cmd_projects(args) -> int:
     con = cli._console()
     if args.restore:
         return _restore(args.restore, con)
-    roots = [os.path.abspath(os.path.expanduser(args.root))] if args.root else None
-    with cli._status(con, "Finding your projects…"):
-        paths = projects.find_projects(roots)
-    if not paths:
-        _echo("No projects found in " + (", ".join(_short(r) for r in roots) if roots else
-                                          "~/Desktop, ~/Documents, ~/Projects, ~/Developer, …")
-              + ". Point at one with --root.")
+    look_in = [args.root] if args.root else None
+    # --json prints JSON and nothing else.
+    quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
+    with quiet, cli._status(con, "Finding your projects…"), icloud.no_downloads():
+        paths = projects.find_projects(look_in)
+    if not paths and args.json:
+        print("[]")
         return 0
-    with cli._status(con, f"Measuring {_n(len(paths), 'project')} and asking git about "
-                          "each…") as status:
+    if not paths:
+        _echo("No projects found in " + (_short(args.root) if args.root else
+                                          "~/Desktop, ~/Documents, ~/Projects, ~/Developer, …")
+              + ". Point at one with --root, or add a folder for good: epura roots --add DIR")
+        return 0
+    quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
+    with quiet, cli._status(con, f"Measuring {_n(len(paths), 'project')} and asking git about "
+                                 "each…") as status:
         done = []
 
         def progress(p):
@@ -109,17 +131,17 @@ def cmd_projects(args) -> int:
               f"{human(slim)} rebuilds itself",
          f"\n{_n(len(found), 'project')} · {human(total)} · {human(slim)} rebuilds itself")
     width = cli._columns()
-    name_w = max(12, min(24, max(len(p.name) for p in found)))
+    names = [p.name for p in found]
+    # Two projects with one name (a fork, a copy): add the folder they're in.
+    title = {p.path: (f"{os.path.basename(os.path.dirname(p.path))}/{p.name}"
+                      if names.count(p.name) > 1 else p.name) for p in found}
+    name_w = max(12, min(28, max(map(len, title.values()))))
     git_w = max(12, width - name_w - 41)
     _echo(f"\n  {'project':<{name_w}}  {'size':>9}  {'rebuilds':>9}  {'touched':<13}  git")
     shown = found if args.all else found[:25]
-    names = [p.name for p in found]
     for p in shown:
         mark = "  → can archive" if p.archivable else ""
-        # Two projects with one name (a fork, a copy): add the folder they're in.
-        name = (f"{os.path.basename(os.path.dirname(p.path))}/{p.name}"
-                if names.count(p.name) > 1 else p.name)
-        line = (f"  {_fit(name, name_w):<{name_w}}  {human(p.size):>9}  "
+        line = (f"  {_fit(title[p.path], name_w):<{name_w}}  {human(p.size):>9}  "
                 f"{human(p.rebuildable_bytes) if p.rebuildable else '—':>9}  "
                 f"{cli._ago(p.touched) if p.touched else '?':<13}  ")
         git = _fit(_git_cell(p) + mark, git_w)
@@ -263,6 +285,8 @@ def cmd_need(args) -> int:
     except ValueError as e:
         _echo(str(e))
         return 2
+    if args.json:
+        return _need_json(args, target)
     free = cli._free_bytes()
     if free >= target:
         _echo(f"You already have {human(free)} free, more than {human(target)}. Nothing to do.")
@@ -314,6 +338,24 @@ def cmd_need(args) -> int:
     return 0
 
 
+def _need_json(args, target: int) -> int:
+    """The plan as data. Like --dry-run, it changes nothing."""
+    free = cli._free_bytes()
+    with contextlib.redirect_stdout(io.StringIO()):   # keep progress text out of the JSON
+        result = None if args.rescan else cli._load_scan(args)
+        if result is None:
+            result = cli._scan(args, None)
+    plan = need.make_plan(result.items, target, free, space.trash_info().size or 0,
+                          cli._model_stores(), cli.REBUILDABLE, cli._is_stale)
+    print(json.dumps({
+        "target_bytes": target, "free_bytes": free, "planned_bytes": plan.planned,
+        "reaches_target": plan.reaches,
+        "steps": [{"step": s.key, "title": s.title, "cost": s.cost, "bytes": s.bytes,
+                   "items": [{"path": i.path, "bytes": i.size, "label": i.label}
+                             for i in s.items]} for s in plan.steps]}, indent=2))
+    return 0 if plan.reaches else 1
+
+
 # ---- grew ----
 
 def _since_days(text: str | None) -> float | None:
@@ -354,7 +396,8 @@ def cmd_grew(args) -> int:
         def on_place(path):
             if status is not None:
                 status.update(f"Measuring {_short(path)}…")
-        now = grew.take(on_place)
+        with icloud.no_downloads():
+            now = grew.take(on_place)
     grew.save(now)
     base = grew.baseline(snaps, now.when, since)
     if base is None:
@@ -406,6 +449,12 @@ def cmd_grew(args) -> int:
 # ---- docker and xcode ----
 
 def _tool_command(name: str, items: list | None, args, con, missing: str) -> int:
+    if args.json:       # null: the tool isn't there to ask
+        print(json.dumps(None if items is None else [
+            {"label": i.label, "bytes": i.size, "why": i.why,
+             **({"command": list(i.command)} if i.command else {"path": i.path})}
+            for i in items], indent=2))
+        return 0
     if items is None:
         _echo(missing)
         return 0
@@ -429,8 +478,9 @@ def _tool_command(name: str, items: list | None, args, con, missing: str) -> int
 
 
 def cmd_docker(args) -> int:
-    con = cli._console()
-    with cli._status(con, "Asking Docker what it stores…"):
+    con = None if args.json else cli._console()
+    quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
+    with quiet, cli._status(con, "Asking Docker what it stores…"):
         items = devtools.docker_items()
     return _tool_command("Docker", items, args, con,
                          "Docker isn't installed, or isn't running. Start Docker Desktop "
@@ -438,18 +488,23 @@ def cmd_docker(args) -> int:
 
 
 def cmd_xcode(args) -> int:
-    con = cli._console()
+    con = None if args.json else cli._console()
     if not os.path.isdir(devtools.DEV):
+        if args.json:
+            print("null")
+            return 0
         _echo("No Xcode data here (~/Library/Developer doesn't exist).")
         return 0
-    with cli._status(con, "Looking at DerivedData, simulators and device support…"):
+    quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
+    with quiet, cli._status(con, "Looking at DerivedData, simulators and device support…"):
         items = devtools.xcode_items()
     return _tool_command("Xcode", items, args, con, "")
 
 
 # ---- compress ----
 
-WORTH = 50 * 1024 ** 2      # a folder that saves less isn't offered
+WORTH = 50 * 1024 ** 2      # a usual folder that saves less isn't offered
+WORTH_NAMED = 1024 ** 2     # but one you named yourself is, for much less
 
 
 def _compress_places(args):
@@ -505,8 +560,13 @@ def cmd_compress(args) -> int:
             if st:
                 st.update(f"Measuring {_short(pl.path)} (compressing a sample of it)…")
             compress.measure(pl, skips[pl.path])
-    worth = sorted((pl for pl in places if pl.saving >= WORTH), key=lambda p: -p.saving)
-    rest = [pl for pl in places if pl.saving < WORTH]
+    least = WORTH_NAMED if args.paths else WORTH
+    worth = sorted((pl for pl in places if pl.saving >= least), key=lambda p: -p.saving)
+    rest = [pl for pl in places if pl.saving < least]
+    if not worth and not any(pl.files for pl in places):
+        _echo("No file here can be compressed now. epura leaves alone files changed in the "
+              "last day, files under 8 KB, databases and logs, and what's already compressed.")
+        return 0
     if not worth:
         _echo("Nothing here would get noticeably smaller: it's already compressed, "
               "or it's a kind of file that doesn't compress.")
@@ -579,6 +639,15 @@ _ACTION_WORDS = {"trashed": "to Trash", "deleted": "deleted", "archived": "archi
 
 def cmd_history(args) -> int:
     runs = [r for r in history.runs() if any(e.action != "restored" for e in r.items)]
+    if args.json:
+        print(json.dumps([{
+            "run": r.id, "command": r.command, "started": r.started, "bytes": r.bytes,
+            "items": [{"path": e.path, "action": e.action, "bytes": e.bytes, "label": e.label,
+                       "put_back": e.path in r.restored(),
+                       "can_put_back": e in r.can_undo()}
+                      for e in r.items if e.action != "restored"]}
+            for r in runs[:args.limit]], indent=2))
+        return 0
     if not runs:
         _echo("epura hasn't changed anything yet.")
         return 0
@@ -587,7 +656,8 @@ def cmd_history(args) -> int:
         back = r.restored()
         undo = len(r.can_undo())
         _echo(f"\n{_when(r.started)} · epura {r.command} · {_n(len(items), 'item')}, "
-              f"{human(r.bytes)}" + (f" · {undo} can be put back" if undo else ""))
+              f"{human(r.bytes)}"
+              + (f" · {undo} can be put back: epura undo --run {r.id}" if undo else ""))
         for e in items[:args.items]:
             state = "put back" if e.path in back else _ACTION_WORDS.get(e.action, e.action)
             _echo(f"  {state:<9} {human(e.bytes):>9}  {_short(e.path)}", hang=23)
@@ -611,6 +681,10 @@ def _say_blocked(blocked: list) -> None:
 
 def cmd_undo(args) -> int:
     runs = history.runs()
+    if args.run and not any(r.id == args.run for r in runs):
+        _echo(f"No run called {args.run!r}. `epura history` shows the ids of runs that can "
+              "be put back.")
+        return 2
     target = next((r for r in runs if (r.can_undo() or r.blocked())
                    and (not args.run or r.id == args.run)), None)
     if target is None:
@@ -625,6 +699,9 @@ def cmd_undo(args) -> int:
           f"{_n(len(todo), 'item')}, {human(sum(e.bytes for e in todo))}")
     for e in todo:
         _echo(f"  {human(e.bytes):>9}  {_short(e.path)}")
+    if args.dry_run:
+        _echo("\nDry run: nothing was put back.")
+        return 0
     if _ask(f"\nPut {_v(len(todo), 'it', 'them')} back? [y/N] ") != "y":
         _echo("Nothing changed.")
         return 0
@@ -640,6 +717,39 @@ def cmd_undo(args) -> int:
     _echo(f"\nPut back {_n(back, 'item')}.")
     cli._invalidate_scan()
     return 0 if back == len(todo) else 1
+
+
+# ---- roots ----
+
+def cmd_roots(args) -> int:
+    """`epura roots`: where epura looks for projects; --add and --remove yours."""
+    if args.add:
+        why = roots.why_not(args.add)
+        if why:
+            _echo(f"Can't add {args.add}: {why}.")
+            return 2
+        added = roots.add(args.add)
+        _echo(f"epura now looks for projects in {args.add} too." if added
+              else f"{args.add} is already on the list.")
+        cli._invalidate_scan()
+        return 0
+    if args.remove:
+        if roots.remove(args.remove):
+            _echo(f"epura no longer looks in {args.remove}.")
+            cli._invalidate_scan()
+            return 0
+        _echo(f"{args.remove} isn't a folder you added. `epura roots` lists them; to hide one "
+              "of the usual places, use `epura ignore`.")
+        return 1
+    mine = {os.path.realpath(p) for p in roots.extra()}
+    _echo("epura looks for projects in:")
+    for p in scan.project_roots():
+        _echo(f"  {_short(p)}" + ("  · added by you" if os.path.realpath(p) in mine else ""))
+    for p in roots.extra():
+        if not os.path.isdir(p):
+            _echo(f"  {_short(p)}  · added by you, but it's not there now")
+    _echo("Keep projects somewhere else? epura roots --add DIR")
+    return 0
 
 
 def register(sub) -> None:
@@ -660,6 +770,8 @@ def register(sub) -> None:
     np_.add_argument("size", help="free space you want: 30GB, 500MB, 1.5TB")
     np_.add_argument("--dry-run", action="store_true", help="show the plan, change nothing")
     np_.add_argument("--rescan", action="store_true", help="scan again instead of reusing")
+    np_.add_argument("--json", action="store_true",
+                     help="print the plan as JSON and change nothing (exit code 1: it falls short)")
     for flag, default in (("--min-size", 20), ("--big-size", 200), ("--dup-size", 50)):
         np_.add_argument(flag, type=int, default=default, help=argparse_suppress())
     np_.add_argument("--no-files", action="store_true", help=argparse_suppress())
@@ -679,6 +791,7 @@ def register(sub) -> None:
         tp = sub.add_parser(name, help=text)
         tp.add_argument("--list", action="store_true", help="only list, don't offer to clean")
         tp.add_argument("--top", type=int, default=20, help="how many to list")
+        tp.add_argument("--json", action="store_true", help="print the list as JSON")
         tp.add_argument("--dry-run", action="store_true", help="show what would happen")
 
     cp = sub.add_parser("compress", help="store toolchains, conda, packages and apps "
@@ -692,9 +805,21 @@ def register(sub) -> None:
     hp = sub.add_parser("history", help="what epura changed, and what can be put back")
     hp.add_argument("--limit", type=int, default=10, help="how many runs to show")
     hp.add_argument("--items", type=int, default=8, help="items shown per run")
+    hp.add_argument("--json", action="store_true", help="print the runs as JSON")
 
     up = sub.add_parser("undo", help="put back the last run's items from the Trash")
-    up.add_argument("--run", help="a specific run id (from epura history)")
+    up.add_argument("--run", metavar="ID", help="a specific run (epura history shows the ids)")
+    up.add_argument("--dry-run", action="store_true", help="show what would be put back")
+
+    rp = sub.add_parser("roots", help="the folders epura looks for projects in; add your own")
+    rp.add_argument("--add", metavar="DIR", help="look for projects in this folder too")
+    rp.add_argument("--remove", metavar="DIR", help="stop looking in a folder you added")
+
+    shells = sub.add_parser("completion", help="print a Tab-completion script for your shell",
+                            epilog="zsh: " + completion.HOW["zsh"] + "  ·  bash: "
+                                   + completion.HOW["bash"] + "  ·  fish: "
+                                   + completion.HOW["fish"])
+    shells.add_argument("shell", choices=completion.SHELLS)
 
 
 def argparse_suppress():
@@ -705,7 +830,7 @@ def argparse_suppress():
 COMMANDS = {"projects": cmd_projects, "need": cmd_need, "grew": cmd_grew,
             "docker": cmd_docker, "xcode": cmd_xcode, "history": cmd_history,
             "compress": cmd_compress,
-            "undo": cmd_undo}
+            "undo": cmd_undo, "roots": cmd_roots}
 
 
 def run(args) -> int | None:

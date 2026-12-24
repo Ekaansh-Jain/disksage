@@ -22,13 +22,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import stat
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import ignore
+from . import ignore, roots
 
 HOME = os.path.expanduser("~")
 
@@ -59,14 +60,32 @@ CONTAINER_DIRS = [
 PROJECT_ROOTS = [
     os.path.join(HOME, d)
     for d in ("Desktop", "Documents", "Developer", "Projects", "projects",
-              "code", "Code", "src", "git", "repos", "work")
+              "code", "Code", "src", "git", "repos", "work", "dev", "Dev",
+              "workspace", "Workspace", "workspaces", "Sites", "github", "GitHub",
+              "repositories", "source", "go/src")
 ]
+
+
+def project_roots() -> list[str]:
+    """The usual places that exist here, plus the ones you added (`epura roots`).
+
+    On a case-insensitive disk (the macOS default) ~/Projects answers to
+    ~/projects too: keep the name the folder really has."""
+    try:
+        real_names = set(os.listdir(HOME))
+    except OSError:
+        real_names = set()
+    usual = [r for r in PROJECT_ROOTS if os.path.isdir(r)
+             and (os.path.dirname(r) != HOME or os.path.basename(r) in real_names)]
+    return once_each([*usual, *(r for r in roots.extra() if os.path.isdir(r))],
+                     follow_symlinks=True)
 
 # Directory names that are reclaimable wherever they appear in a project.
 CRUFT_DIR_NAMES = {
     "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache",
     ".mypy_cache", ".ruff_cache", ".turbo", "target", "dist", "build",
-    ".next", ".nuxt", ".gradle",
+    ".next", ".nuxt", ".gradle", ".svelte-kit", ".angular", ".parcel-cache",
+    ".dart_tool", ".tox", ".nox", ".build", "Pods", ".terraform",
     # ML leftovers: often big, but they can hold results you can't regenerate,
     # so they're always REVIEW and never pre-ticked (see knowledge.py).
     "wandb", "mlruns", "lightning_logs", ".ipynb_checkpoints",
@@ -115,6 +134,16 @@ SINGLETONS = [
     os.path.join(HOME, ".pub-cache"),
     os.path.join(HOME, ".bun/install/cache"),
     os.path.join(HOME, ".gradle/wrapper/dists"),
+    os.path.join(HOME, "Library/pnpm/store"),
+    os.path.join(HOME, ".pnpm-store"),
+    os.path.join(HOME, ".yarn/berry/cache"),
+    os.path.join(HOME, ".composer/cache"),
+    os.path.join(HOME, ".nuget/packages"),
+    os.path.join(HOME, ".ivy2/cache"),
+    os.path.join(HOME, ".terraform.d/plugin-cache"),
+    # Virtual machine images: Vagrant boxes, minikube's downloads
+    os.path.join(HOME, ".vagrant.d/boxes"),
+    os.path.join(HOME, ".minikube/cache"),
     # Android: emulator disks and the system images they boot from
     os.path.join(HOME, ".android/avd"),
     os.path.join(HOME, "Library/Android/sdk/system-images"),
@@ -189,6 +218,8 @@ class Item:
     command: tuple = ()
     # the app that owns this cache and is open right now ("" if none)
     in_use: str = ""
+    # a language version only: the project whose .nvmrc, .python-version, … asks for it
+    pinned: str = ""
 
 
 class ScanProgress:
@@ -320,7 +351,7 @@ def dir_size(path: str, stop: set[str] | None = None,
     return total
 
 
-def _once_each(paths, follow_symlinks: bool) -> list[str]:
+def once_each(paths, follow_symlinks: bool) -> list[str]:
     """`paths` without the ones that are another name for an earlier one.
 
     On a case-insensitive disk (the macOS default) ~/Projects and ~/projects
@@ -353,6 +384,14 @@ _OUTPUT_EVIDENCE = {
     ".nuxt": ("package.json",),
     "target": ("Cargo.toml", "pom.xml", "build.sbt", "project.clj"),
     ".gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
+    ".svelte-kit": ("package.json",),
+    ".angular": ("package.json",),
+    ".parcel-cache": ("package.json",),
+    ".dart_tool": ("pubspec.yaml",),
+    ".tox": ("tox.ini", "pyproject.toml", "setup.cfg"),
+    ".nox": ("noxfile.py",),
+    ".build": ("Package.swift",),
+    "Pods": ("Podfile",),
 }
 _ANY_PROJECT = (*PROJECT_MARKERS, "CMakeLists.txt", "Makefile", "setup.cfg", "tsconfig.json")
 
@@ -412,6 +451,7 @@ class ProjectWalk:
     files: list[FileInfo] = field(default_factory=list)  # big loose files, if asked for
     cloud_only_files: int = 0
     cloud_only_bytes: int = 0
+    pins: list[str] = field(default_factory=list)        # .nvmrc, .python-version, …
 
 
 def _map(fn, items: list, progress: ScanProgress | None = None) -> list:
@@ -450,6 +490,7 @@ def _walk_project_root(root: str, file_min: int | None, seen: set[tuple[int, int
                 continue  # listed (and sized) as a folder of its own
             descend.append(name)
         dirnames[:] = descend
+        found.pins.extend(os.path.join(dirpath, n) for n in filenames if n in PIN_FILES)
         if file_min is None:
             continue
         for name in filenames:
@@ -491,7 +532,7 @@ def walk_projects(roots: list[str], file_min: int | None = None,
     name of a hard-linked file is kept, so a file can't be offered as a
     "duplicate" of itself. Cloud placeholders are skipped and counted (they free
     nothing, and reading them downloads them)."""
-    roots = [r for r in _once_each(roots, follow_symlinks=True) if os.path.isdir(r)]
+    roots = [r for r in once_each(roots, follow_symlinks=True) if os.path.isdir(r)]
     seen: set[tuple[int, int]] = set()
     parts = _map(lambda r: _walk_project_root(r, file_min, seen, progress), roots, progress)
     out = ProjectWalk()
@@ -500,6 +541,10 @@ def walk_projects(roots: list[str], file_min: int | None = None,
         out.files.extend(part.files)
         out.cloud_only_files += part.cloud_only_files
         out.cloud_only_bytes += part.cloud_only_bytes
+        out.pins.extend(part.pins)
+    # A root you added may sit inside one of the usual ones.
+    out.cruft = list(dict.fromkeys(out.cruft))
+    out.pins = list(dict.fromkeys(out.pins))
     return out
 
 
@@ -616,6 +661,66 @@ def _rustup_toolchains() -> list[str]:
     return [os.path.join(root, n) for n in names if n not in keep]
 
 
+# Files that say which version a project needs. The first three hold a bare
+# version; asdf and mise list "tool version" lines; rust-toolchain may be TOML.
+PIN_FILES = {".nvmrc": "node", ".node-version": "node", ".python-version": "python",
+             ".tool-versions": "", "rust-toolchain": "rust", "rust-toolchain.toml": "rust"}
+_VERSION_DIRS = {"node": os.path.join(HOME, ".nvm/versions/node"),
+                 "python": os.path.join(HOME, ".pyenv/versions"),
+                 "rust": os.path.join(HOME, ".rustup/toolchains")}
+_ASDF_TOOLS = {"nodejs": "node", "node": "node", "python": "python", "rust": "rust"}
+
+
+def _pins_in(path: str) -> list[tuple[str, str]]:
+    """(tool, version) for each version a pin file asks for."""
+    name, text = os.path.basename(path), _read(path)
+    lines = [x.split("#")[0].strip() for x in text.splitlines()]
+    lines = [x for x in lines if x]
+    if name == ".tool-versions":
+        return [(_ASDF_TOOLS[w[0]], v) for w in map(str.split, lines)
+                if w[0] in _ASDF_TOOLS for v in w[1:]]
+    if name.startswith("rust-toolchain"):
+        channel = re.search(r'''^\s*channel\s*=\s*["\']([^"\']+)''', text, re.MULTILINE)
+        if channel:
+            return [("rust", channel.group(1))]
+        return [("rust", lines[0])] if lines and "[" not in lines[0] else []
+    return [(PIN_FILES[name], x) for x in (lines if name == ".python-version" else lines[:1])]
+
+
+def _installed_for(tool: str, wanted: str) -> list[str]:
+    """The installed versions `wanted` picks: "20" is the newest 20.x."""
+    root = _VERSION_DIRS[tool]
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return []
+    if tool == "rust":      # a toolchain's folder adds the Mac's architecture
+        return [os.path.join(root, n) for n in names
+                if n == wanted or n.startswith(wanted + "-")]
+    if tool == "node":
+        for _ in range(2):  # nvm's alias lts/* names another alias, lts/iron
+            if wanted.startswith("lts/"):
+                wanted = _read(os.path.join(HOME, ".nvm/alias", wanted))
+    newest = tool == "node" and wanted in ("node", "stable")
+    wanted = wanted.lstrip("v")
+    if not wanted:
+        return []
+    match = [n for n in names if newest or n.lstrip("v") == wanted
+             or n.lstrip("v").startswith(wanted + ".")]
+    match.sort(key=lambda n: [int(x) if x.isdigit() else 0 for x in n.lstrip("v").split(".")])
+    return [os.path.join(root, match[-1])] if match else []
+
+
+def pinned_versions(pins: list[str]) -> dict[str, str]:
+    """{installed version's folder: the project that asks for it}."""
+    out: dict[str, str] = {}
+    for path in pins:
+        for tool, wanted in _pins_in(path):
+            for folder in _installed_for(tool, wanted):
+                out.setdefault(folder, os.path.dirname(path))
+    return out
+
+
 def old_language_versions() -> list[str]:
     """Installed Node, Python and Rust versions other than the ones in use."""
     return _nvm_versions() + _pyenv_versions() + _rustup_toolchains()
@@ -625,14 +730,14 @@ def collect_candidates(root: str | None = None, cruft: list[str] | None = None) 
     """Every folder worth sizing. Pass `cruft` from an earlier walk_projects()
     call to avoid walking the project folders a second time."""
     if cruft is None:
-        cruft = walk_projects([root] if root else PROJECT_ROOTS).cruft
+        cruft = walk_projects([root] if root else project_roots()).cruft
 
     # Custom-root mode: just this folder's cruft dirs (node_modules, .venv,
     # build, …). Big loose files and duplicates inside it are surfaced
     # separately by the file scan, so we deliberately do NOT list every
     # subfolder as a blob — that would double-count the files within them.
     if root:
-        return _once_each(sorted(p for p in set(cruft) if not ignore.is_ignored(p)),
+        return once_each(sorted(p for p in set(cruft) if not ignore.is_ignored(p)),
                           follow_symlinks=False)
 
     paths: set[str] = set()
@@ -663,7 +768,7 @@ def collect_candidates(root: str | None = None, cruft: list[str] | None = None) 
 
     paths.update(old_language_versions())
 
-    return _once_each(sorted(p for p in paths if not ignore.is_ignored(p)),
+    return once_each(sorted(p for p in paths if not ignore.is_ignored(p)),
                       follow_symlinks=False)
 
 
@@ -695,7 +800,7 @@ def collect_files(file_min: int, roots: list[str] | None = None,
     project roots), skipping cruft/.git dirs (already accounted for as
     directories). See walk_projects(); pass a `stats` dict to get how many
     cloud-only files were skipped."""
-    walk = walk_projects(roots if roots is not None else PROJECT_ROOTS, file_min=file_min)
+    walk = walk_projects(roots if roots is not None else project_roots(), file_min=file_min)
     if stats is not None:
         stats["cloud_only_files"] = stats.get("cloud_only_files", 0) + walk.cloud_only_files
         stats["cloud_only_bytes"] = stats.get("cloud_only_bytes", 0) + walk.cloud_only_bytes

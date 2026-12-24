@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import difflib
 import io
 import json
 import os
@@ -49,6 +50,7 @@ from . import (
     config,
     downloads,
     history,
+    icloud,
     ignore,
     knowledge,
     llm,
@@ -60,6 +62,7 @@ from . import (
 )
 from .classify import annotate_known, annotate_with_ai, build_file_items, human
 from .safety import (
+    CANT_TELL,
     empty_trash,
     git_risk,
     in_synced_folder,
@@ -70,11 +73,12 @@ from .safety import (
 )
 from .scan import (
     CRUFT_DIR_NAMES,
-    PROJECT_ROOTS,
     Item,
     ScanProgress,
     is_project_output,
+    pinned_versions,
     project_last_touched,
+    project_roots,
     scan_dirs,
     walk_projects,
 )
@@ -458,7 +462,8 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
 # fresh venv, the next build). Only these get pre-ticked, and only in projects
 # nobody has touched for STALE_DAYS; they still go to the Trash, not deleted.
 REBUILDABLE = {"node_modules", ".venv", "venv", "target", "build", "dist",
-               ".next", ".nuxt", ".gradle"}
+               ".next", ".nuxt", ".gradle", ".svelte-kit", ".angular", ".parcel-cache",
+               ".dart_tool", ".tox", ".nox", ".build", "Pods"}
 STALE_DAYS = 30
 
 
@@ -498,6 +503,11 @@ def _flag_project_folders(items) -> None:
     for it, count in zip(folders, counts, strict=True):
         name = os.path.basename(it.path)
         it.tracked = count
+        if count == CANT_TELL:
+            it.tier = "review"
+            it.why = ("⚠ git couldn't say whether it tracks files here, so check it's "
+                      "build output first")
+            continue
         if it.tracked:
             it.tier = "review"
             it.why = (f"⚠ {_n(it.tracked, 'file')} here {_v(it.tracked, 'is', 'are')} tracked by git: "
@@ -512,6 +522,16 @@ def _flag_project_folders(items) -> None:
         it.touched = project_last_touched(it.path)
         if it.touched and name in REBUILDABLE:
             it.why = f"{it.why}; project last touched {_ago(it.touched)}"
+
+
+def _flag_pinned(items, pinned: dict[str, str] | None = None) -> None:
+    """Say which project asks for an old Node, Python or Rust version. Without
+    `pinned`, repeat what an earlier scan found."""
+    for it in items:
+        if pinned is not None:
+            it.pinned = pinned.get(it.path, "")
+        if it.pinned:
+            it.why = f"{_short_path(it.pinned)} asks for this version; removing it breaks that project"
 
 
 def _default_checked(it) -> bool:
@@ -639,7 +659,7 @@ def _scan(args, con) -> ScanResult:
     """Scan, classify and remember the result for `clean`."""
     _print_provider_banner(con)
     progress = ScanProgress()
-    roots = [args.root] if args.root else PROJECT_ROOTS
+    roots = [args.root] if args.root else project_roots()
     file_min = None if args.no_files else args.dup_size * MB
 
     with ThreadPoolExecutor(max_workers=2) as side:
@@ -647,15 +667,17 @@ def _scan(args, con) -> ScanResult:
         # (A --root scan is about one folder, so skip them there.)
         docker_job = None if args.root else side.submit(tools.docker_report)
         dupes_job = None if args.root else side.submit(_estimate_model_duplicates)
-        with _live_progress(con, progress, "Scanning"):
+        with _live_progress(con, progress, "Scanning"), icloud.no_downloads():
             walk = walk_projects(roots, file_min=file_min, progress=progress)
             dir_items = scan_dirs(min_size=args.min_size * MB, root=args.root,
                                   cruft=walk.cruft, progress=progress)
+            pinned = pinned_versions(walk.pins)
         docker = docker_job.result() if docker_job else None
         dupes = dupes_job.result() if dupes_job else None
 
     unknown = annotate_known(dir_items)
     _flag_project_folders(dir_items)
+    _flag_pinned(dir_items, pinned)
     provider = None if args.no_ai else llm.resolve()
     if unknown and provider:
         with _status(con, f"Identifying {_n(len(unknown), 'unrecognized folder')} "
@@ -749,6 +771,7 @@ def _rederive(items: list) -> None:
             it.tier = "review"
         it.tracked, it.touched = 0, 0.0
     _flag_project_folders(items)
+    _flag_pinned(items)
 
 
 def _load_scan(args) -> ScanResult | None:
@@ -909,8 +932,11 @@ def _item_notes(it) -> list[str]:
     """A short note for the biggest-items list, longest wording first."""
     if it.kind == "duplicate" and it.original:
         return [f"same as {_short_path(it.original)}", "duplicate"]
+    if getattr(it, "pinned", ""):
+        name = os.path.basename(it.pinned)
+        return [f"{name} asks for this version", f"needed by {name}"]
     if getattr(it, "tracked", 0):
-        return ["tracked by git"]
+        return ["git couldn't check it" if it.tracked == CANT_TELL else "tracked by git"]
     if it.touched and os.path.basename(it.path) in REBUILDABLE:
         return [f"last touched {_ago(it.touched)}", _ago(it.touched)]
     return []
@@ -942,9 +968,11 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     else:
         approx = "≈" if any(b.approx for b in sure) else ""
         if sure:
-            _say(con, f"\n[bold]Free up to {approx}{human(total)} on this Mac[/bold] · "
+            root = result.options.get("root")
+            where = f"in {_short_path(root)}" if root else "on this Mac"
+            _say(con, f"\n[bold]Free up to {approx}{human(total)} {where}[/bold] · "
                       f"{free} free now\n",
-                 f"\nFree up to {approx}{human(total)} on this Mac · {free} free now\n")
+                 f"\nFree up to {approx}{human(total)} {where} · {free} free now\n")
         else:
             _say(con, f"\n[bold]Nothing here that rebuilds itself[/bold] · {free} free now\n",
                  f"\nNothing here that rebuilds itself · {free} free now\n")
@@ -994,7 +1022,9 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
             notes.append(f"~/Downloads has {count} loose files ({human(size)}). "
                          f"`epura downloads` finds the copies, the installers you've "
                          f"used, and what you haven't touched in months.")
-    tips = [c.display for c in tools.available() if c.tool != "docker"]
+    # (Not for a --root scan: that's about one folder, and these aren't.)
+    tips = ([] if result.options.get("root")
+            else [c.display for c in tools.available() if c.tool != "docker"])
     if tips:   # one per line, so a command is never broken across two
         notes.append("Your tools' own cleanups (they keep what you still use):\n"
                      + "\n".join(f"  {t}" for t in tips))
@@ -1073,7 +1103,7 @@ def cmd_clean(args) -> int:
     result = None if args.rescan else _load_scan(args)
     if result:
         _say(con, f"[dim]Using the scan from {_ago_short(result.created)} "
-                  f"({len(result.items)} items). Add --rescan to scan again.[/dim]",
+                  f"({_n(len(result.items), 'item')}). Add --rescan to scan again.[/dim]",
              f"Using the scan from {_ago_short(result.created)}. Add --rescan to scan again.")
     else:
         result = _scan(args, con)
@@ -1098,9 +1128,9 @@ def _clean(result: ScanResult, args, con) -> int:
         return 0
 
     total = sum(i.size for i in actionable)
-    _say(con, f"\n[bold]Choose what to clean[/bold] · {len(actionable)} items, up to "
+    _say(con, f"\n[bold]Choose what to clean[/bold] · {_n(len(actionable), 'item')}, up to "
               f"{human(total)}. Caches are deleted; everything else goes to the Trash.",
-         f"\nChoose what to clean: {len(actionable)} items, up to {human(total)}.")
+         f"\nChoose what to clean: {_n(len(actionable), 'item')}, up to {human(total)}.")
     queue = _select_tui(actionable) if _tui_available() else _select_prompts(actionable)
     if not queue:
         _echo("\nNothing selected. Nothing changed.")
@@ -1133,7 +1163,9 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
             label = it.label if len(it.label) <= 22 else it.label[:21] + "…"
             line = f"    {human(it.size):>9}  {label:<22}  {_display_path(it)}"
             risk = git_risk(it.path) if it.kind == "dir" else None
-            if getattr(it, "tracked", 0):
+            if getattr(it, "tracked", 0) == CANT_TELL:
+                risk = risk or "git couldn't say whether it tracks files here"
+            elif getattr(it, "tracked", 0):
                 tracked = f"{_n(it.tracked, 'file')} tracked by git: source, not build output"
                 risk = f"{risk}; {tracked}" if risk else tracked
             if risk:
@@ -1202,7 +1234,10 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
 
     _invalidate_scan()  # the disk changed; the next clean should scan again
     _report_freed(free_before, trashed)
-    if result and result.dupes and result.dupes.reclaimable:
+    # (Not after removing models: the estimate counted the ones that just went.)
+    stores = _model_stores()
+    if (result and result.dupes and result.dupes.reclaimable
+            and not any(_bucket_of(i, stores) == "models" for i in queue)):
         _echo(f"Also: {human(result.dupes.reclaimable)} of duplicate models can be reclaimed "
               f"with `epura dedupe` (nothing gets deleted).")
     return 0
@@ -1446,7 +1481,7 @@ def cmd_dedupe_packages(args) -> int:
     from . import packages
     from .safety import in_synced_folder
     con = _console()
-    with _status(con, "Finding virtualenvs and node_modules…"):
+    with _status(con, "Finding virtualenvs and node_modules…"), icloud.no_downloads():
         envs = packages.environments([args.root] if args.root else None)
     synced = [e for e in envs if in_synced_folder(e)]
     with _status(con, f"Looking at the files in {_n(len(envs), 'environment')}…"):
@@ -1945,7 +1980,7 @@ def cmd_why(args) -> int:
     con = None if args.json else _console()
     measuring = (con.status("Measuring your folders…", spinner="dots") if con
                  else contextlib.nullcontext())
-    with measuring as status:
+    with measuring as status, icloud.no_downloads():
         def on_place(path):
             if status is not None:
                 status.update(f"Measuring {_short_path(path)}…")
@@ -2090,8 +2125,10 @@ HELP_GUIDE = [
                    "does the same for virtualenvs and node_modules"),
         ("watch", "how your disk changed; --install for a monthly reminder"),
         ("history", "what epura changed, and what can be put back"),
-        ("undo", "put back the last run's items from the Trash"),
+        ("undo", "put back the last run's items from the Trash; --run ID for an earlier one"),
         ("ignore", "never show or clean a path; no path lists what's ignored"),
+        ("roots", "the folders epura looks for projects in; --add your own"),
+        ("completion", "Tab completion for zsh, bash or fish"),
         ("setup", "let an AI name folders the built-in list doesn't know"),
         ("doctor", "which AI is in use, and which local AI servers are running"),
     ]),
@@ -2129,6 +2166,9 @@ def cmd_ignore(args) -> int:
         return 1
     if args.path:
         if ignore.add(args.path):
+            if not any(c in args.path for c in "*?[") and not os.path.lexists(
+                    os.path.expanduser(args.path)):
+                _echo(f"Note: there's nothing at {args.path} right now. Check the spelling.")
             _echo(f"Ignored {args.path}: epura won't list or clean it, or look inside it. "
                   f"`epura ignore --remove {args.path}` undoes this.")
         else:
@@ -2190,8 +2230,11 @@ def _scan_json(args) -> int:
                     for b in buckets],
         "items": [{"path": i.path, "tier": i.tier, "label": i.label, "why": i.why,
                    "source": i.source, "kind": i.kind, "bytes_on_disk": i.size,
-                   "pre_ticked": _default_checked(i), "git_tracked_files": i.tracked,
+                   "pre_ticked": _default_checked(i),
+                   # null: there's a repo here, but git couldn't read it
+                   "git_tracked_files": None if i.tracked == CANT_TELL else i.tracked,
                    "app_open": i.in_use,
+                   **({"pinned_by": i.pinned} if i.pinned else {}),
                    **({"original": i.original} if i.original else {})}
                   for i in sorted(result.items, key=lambda i: -i.size)],
     }, indent=2))
@@ -2222,12 +2265,13 @@ def main(argv=None) -> int:
             "  epura docker       Docker's images, volumes, cache, one by one (also: xcode)\n"
             "  epura history      what epura changed; epura undo puts it back\n"
             "  epura ignore PATH  never show or clean PATH (no PATH: list them)\n"
+            "  epura roots --add DIR   also look for projects in DIR\n"
             "  epura watch --install   a monthly reminder of how your disk changed\n"
             "  epura setup        choose an AI provider / paste a key\n"
             "  epura help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"epura {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2311,7 +2355,27 @@ def main(argv=None) -> int:
                                      "to undo; `help <command>` for its options")
     hp.add_argument("topic", nargs="?", help="a command, to see its options")
 
+    words = sys.argv[1:] if argv is None else list(argv)
+    if words and not words[0].startswith("-") and words[0] not in sub.choices:
+        close = difflib.get_close_matches(words[0], sub.choices, 1)
+        print(f"epura: no command called {words[0]!r}."
+              + (f" Did you mean `epura {close[0]}`?" if close else "")
+              + " `epura help` lists them all.", file=sys.stderr)
+        return 2
     args = p.parse_args(argv)
+    if getattr(args, "root", None):
+        # Absolute, because a remembered scan only trusts absolute paths, and
+        # with ~ expanded, because `--root=~/code` reaches us as typed.
+        typed, args.root = args.root, os.path.abspath(os.path.expanduser(args.root))
+        if not os.path.isdir(args.root):
+            print(f"epura: --root {typed}: "
+                  + ("not a folder." if os.path.exists(args.root) else "no such folder."),
+                  file=sys.stderr)
+            return 2
+    if args.cmd == "completion":
+        from . import completion
+        print(completion.script(p, args.shell), end="")
+        return 0
     migrate.folders()
     config.load()
     try:

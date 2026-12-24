@@ -160,7 +160,7 @@ def _wanted(name: str, st: os.stat_result, uid: int, now: float) -> bool:
     return not name.startswith(TMP_PREFIX)
 
 
-def walk(root: str, skip_dirs: set[str] = frozenset(), undo: bool = False):
+def walk(root: str, skip_dirs: set[str] = frozenset(), undo: bool = False, *, cleanup=False):
     """Yield (folder, [(name, stat)]) for the files that can be compressed
     (with `undo`: the ones stored compressed), folder by folder."""
     uid, now = os.getuid(), time.time()
@@ -179,7 +179,8 @@ def walk(root: str, skip_dirs: set[str] = frozenset(), undo: bool = False):
                         continue
                     if e.is_dir():
                         if e.name.startswith(TMP_PREFIX):
-                            _clear_leftover(e.path)
+                            if cleanup:
+                                _clear_leftover(e.path)
                         elif e.path not in skip_dirs:
                             stack.append(e.path)
                         continue
@@ -371,7 +372,7 @@ def compress(path: str, skip_dirs: set[str] = frozenset(), undo: bool = False,
 
     with ThreadPoolExecutor(WORKERS) as pool:
         futures = []
-        for d, entries in walk(path, skip_dirs, undo):
+        for d, entries in walk(path, skip_dirs, undo, cleanup=True):
             futures.append(pool.submit(_do_folder, d, entries, undo))
             if len(futures) > 64:
                 add(futures.pop(0).result())

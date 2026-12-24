@@ -24,7 +24,7 @@ The app includes everything needed for a local scan. No Python or Terminal setup
 
 ### Command line
 
-The separate command-line installation requires macOS and Python 3.10 or newer.
+The optional CLI is also included at `/Applications/Epura.app/Contents/Helpers/EpuraEngine.app/Contents/MacOS/epura`. To install the standalone command in your shell with pipx, use Python 3.10 or newer on macOS.
 
 ```bash
 pipx install epura
@@ -43,6 +43,30 @@ brew install epura
 To install the latest code from GitHub: `pipx install git+https://github.com/Ekaansh-Jain/disksage.git`.
 
 epura was called disksage until version 0.6. `pip install disksage` still works and installs epura, and your settings, ignore list and history carry over the first time it runs.
+
+## Mac app
+
+If you installed the CLI, `epura app` opens the standalone app in Applications. When no standalone app is installed, it can build a Python-linked copy in `~/Applications` using Apple's Command Line Tools. Only that development copy needs the original Python environment. Run `epura app` again after updating it.
+
+The gauge shows usage on the volume containing your home folder. The colored bar breaks down scan results, including protected items. Click a category to filter, expand a row for the explanation and Finder actions, or use the toolbar to choose a folder, refresh (⌘R), search or export JSON.
+
+| In the app | What you can do |
+| --- | --- |
+| Overview | Review files, caches, duplicates and old dependencies. Adjust thresholds and AI labeling in Scan Options. |
+| Space Explorer | Inspect volumes, snapshots, large folders and purgeable space. Changes records a snapshot and charts available space over time. |
+| Free Space Plan | Enter a target like `30 GB` and review the lowest-cost suggestions. |
+| Downloads | Find copies, old installers and incomplete downloads, organize files by kind or undo sorting. |
+| Projects | Inspect Git status, remove rebuildable folders, archive idle projects after remote verification or restore them. |
+| Deduplication | Inspect local models and share identical model or package files with APFS clones. |
+| Compression | Estimate savings, compress in place or expand a selected folder. |
+| Docker, Xcode and Tool Caches | Review individual resources and cleanup commands for installed tools. |
+| History | Inspect changes from either interface, restore available items or separately review emptying Trash. |
+| Reminders | Set a weekly or monthly report, turn it off or measure changes now. |
+| Settings | Edit exclusions, configure local or cloud providers and check local servers. |
+
+**Review before changing files.** Check the items you want, choose **Review**, inspect each action and type `yes` to confirm. The app checks your choices against a fresh plan. Close the review to leave files alone. Overview defaults to Trash, with a separate option for permanently deleting verified caches. Emptying Trash affects everything in Finder’s Trash. Tool commands, including Docker volume removal, can also permanently remove data.
+
+The app keeps synced folders locked for removal. Scans use built-in rules unless you enable AI labeling in Scan Options. When enabled, the configured provider receives unknown paths and sizes. File contents stay on your Mac. The app uses the same settings, scan exclusions and history as the terminal. Exported reports contain local paths.
 
 ## Use
 
@@ -69,6 +93,7 @@ Press Enter for a checklist with the same groups. Each item is marked CACHE (reb
 
 ```bash
 epura            # scan, see what can be freed, then choose what to clean
+epura app        # open the native Mac app
 epura scan       # the same report without cleaning (--details lists every item)
 epura clean      # straight to the checklist; reuses a scan from the last 10 minutes
 epura need 30GB  # get to 30 GB free, giving up as little as possible

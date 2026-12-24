@@ -28,7 +28,7 @@ import shutil
 import subprocess
 import time
 
-from . import space
+from . import space, tools
 from .scan import Item, dir_size
 from .tools import parse_docker_size
 
@@ -53,7 +53,7 @@ def _ago(ts: float | None) -> str:
 
 
 def _run(args: list[str], timeout: float = 30) -> str | None:
-    if not shutil.which(args[0]):
+    if not shutil.which(args[0]) or (args[0] == "xcrun" and not tools.developer_tool("xcrun")):
         return None
     try:
         r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)

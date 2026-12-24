@@ -17,7 +17,9 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
+from functools import lru_cache
 
 
 @dataclass(frozen=True)
@@ -61,8 +63,23 @@ NATIVE_CLEANUPS = (
 )
 
 
+@lru_cache
+def developer_tool(name: str) -> bool:
+    """Avoid macOS's developer tools installation dialog on a clean Mac."""
+    path = shutil.which(name)
+    if sys.platform != "darwin" or path != f"/usr/bin/{name}":
+        return bool(path)
+    try:
+        return subprocess.run(["/usr/bin/xcode-select", "-p"], capture_output=True,
+                              timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def _has_simctl() -> bool:
     """xcrun comes with the Command Line Tools too, but simctl only with Xcode."""
+    if not developer_tool("xcrun"):
+        return False
     try:
         return subprocess.run(["xcrun", "--find", "simctl"], capture_output=True,
                               timeout=10).returncode == 0

@@ -24,7 +24,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import icloud, ignore
+from . import icloud, ignore, tools
 from .scan import (
     CRUFT_DIR_NAMES,
     PROJECT_MARKERS,
@@ -194,6 +194,8 @@ def _rebuildable_in(project: str) -> list[str]:
 
 
 def _git(repo: str, *args: str, timeout: float = 10) -> tuple[int, str]:
+    if not tools.developer_tool("git"):
+        return 1, "Git is not installed"
     try:
         with icloud.no_downloads():
             r = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
@@ -327,6 +329,8 @@ def clone_back(remote: str, path: str, branch: str = "") -> tuple[bool, str]:
     if os.path.lexists(path):
         return False, f"something is already at {path}"
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not tools.developer_tool("git"):
+        return False, "Git is not installed"
     args = ["git", "clone", *(["--branch", branch] if branch and branch != "HEAD" else []),
             remote, path]
     try:

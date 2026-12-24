@@ -8,12 +8,17 @@ folder, and lets them create fake ~/Library, ~/.cache, ... trees freely.
 import atexit
 import os
 import shutil
+import sys
 import tempfile
 
 import pytest
 
+if any(name.startswith("epura.") for name in sys.modules):
+    raise RuntimeError("Start pytest before importing epura so all paths use the test home.")
+
 _fake_home = tempfile.mkdtemp(prefix="epura-test-home-")
 os.environ["HOME"] = _fake_home
+os.environ["XDG_STATE_HOME"] = os.path.join(_fake_home, ".local", "state")
 atexit.register(shutil.rmtree, _fake_home, ignore_errors=True)
 
 

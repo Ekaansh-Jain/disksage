@@ -655,29 +655,38 @@ def _print_provider_banner(con) -> None:
         _say(con, f"[dim]{msg}[/dim]", msg)
 
 
+def _scan_local(args, progress):
+    """Shared offline walk for the terminal and desktop. Call _flag_pinned
+    once the folders are labelled: it says which project needs a version."""
+    roots = [args.root] if args.root else project_roots()
+    file_min = None if args.no_files else args.dup_size * MB
+    with icloud.no_downloads():
+        walk = walk_projects(roots, file_min=file_min, progress=progress)
+        dirs = scan_dirs(min_size=args.min_size * MB, root=args.root,
+                         cruft=walk.cruft, progress=progress)
+        pinned = pinned_versions(walk.pins)
+    for it in dirs:
+        it.pinned = pinned.get(it.path, "")
+    return walk, dirs
+
+
 def _scan(args, con) -> ScanResult:
     """Scan, classify and remember the result for `clean`."""
     _print_provider_banner(con)
     progress = ScanProgress()
-    roots = [args.root] if args.root else project_roots()
-    file_min = None if args.no_files else args.dup_size * MB
-
     with ThreadPoolExecutor(max_workers=2) as side:
         # Docker and the model stores are asked in parallel with the file scan.
         # (A --root scan is about one folder, so skip them there.)
         docker_job = None if args.root else side.submit(tools.docker_report)
         dupes_job = None if args.root else side.submit(_estimate_model_duplicates)
-        with _live_progress(con, progress, "Scanning"), icloud.no_downloads():
-            walk = walk_projects(roots, file_min=file_min, progress=progress)
-            dir_items = scan_dirs(min_size=args.min_size * MB, root=args.root,
-                                  cruft=walk.cruft, progress=progress)
-            pinned = pinned_versions(walk.pins)
+        with _live_progress(con, progress, "Scanning"):
+            walk, dir_items = _scan_local(args, progress)
         docker = docker_job.result() if docker_job else None
         dupes = dupes_job.result() if dupes_job else None
 
     unknown = annotate_known(dir_items)
     _flag_project_folders(dir_items)
-    _flag_pinned(dir_items, pinned)
+    _flag_pinned(dir_items)
     provider = None if args.no_ai else llm.resolve()
     if unknown and provider:
         with _status(con, f"Identifying {_n(len(unknown), 'unrecognized folder')} "
@@ -695,7 +704,7 @@ def _scan(args, con) -> ScanResult:
                  f"{_v(outcome.total, 'stays', 'stay')} for you to check.")
 
     file_items = (build_file_items(walk.files, big_min=args.big_size * MB)
-                  if file_min is not None else [])
+                  if not args.no_files else [])
     items = dir_items + file_items
     still_unknown = [i for i in items if i.source == "unknown"]
     result = ScanResult(
@@ -2249,6 +2258,7 @@ def main(argv=None) -> int:
         epilog=(
             "examples:\n"
             "  epura              scan, see what can be freed, then choose what to clean\n"
+            "  epura app          open the native Mac window\n"
             "  epura scan         read-only report (--details for every item)\n"
             "  epura clean        choose what to clean from a checklist\n"
             "  epura clean --dry-run   show what clean would do, change nothing\n"
@@ -2271,7 +2281,7 @@ def main(argv=None) -> int:
             "  epura help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"epura {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,app,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2349,6 +2359,7 @@ def main(argv=None) -> int:
     from . import commands
     commands.register(sub)
 
+    sub.add_parser("app", help="open Epura.app or build a local copy (macOS)")
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
     hp = sub.add_parser("help", help="a short guide: what the words mean, what's safe, how "
@@ -2386,6 +2397,9 @@ def main(argv=None) -> int:
 
 
 def _run(p, args) -> int:
+    if args.cmd == "app":
+        from .desktop import launch
+        return launch()
     if args.cmd == "help":
         return cmd_help(p, args.topic)
     if args.cmd == "setup":

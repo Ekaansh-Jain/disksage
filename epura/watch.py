@@ -119,9 +119,16 @@ def stable_python(executable: str | None = None, exists=os.path.exists) -> str:
 
 
 def agent_plist(every: str = "month", python: str | None = None, log: str | None = None) -> bytes:
+    source = os.path.dirname(os.path.dirname(__file__))
+    prefix = [] if getattr(sys, "frozen", False) else ["-m", "epura"]
     return plistlib.dumps({
         "Label": LABEL,
-        "ProgramArguments": [python or stable_python(), "-m", "epura", "watch", "--notify"],
+        # Finder launches from a source checkout can use a venv in which epura
+        # is not installed. Point launchd at the same checkout in that case.
+        **({"EnvironmentVariables": {"PYTHONPATH": source}}
+           if prefix and os.path.isfile(os.path.join(source, "pyproject.toml"))
+           else {}),
+        "ProgramArguments": [python or stable_python(), *prefix, "watch", "--notify"],
         "StartCalendarInterval": SCHEDULES[every],
         "ProcessType": "Background",
         "LowPriorityIO": True,

@@ -16,6 +16,12 @@ _fake_home = tempfile.mkdtemp(prefix="epura-test-home-")
 os.environ["HOME"] = _fake_home
 atexit.register(shutil.rmtree, _fake_home, ignore_errors=True)
 
+# git tidies up in the background after a commit or a push, and its lock files
+# come and go while a test is reading the repository. A config file, because
+# git doesn't pass GIT_CONFIG_COUNT on to the other side of a push.
+with open(os.path.join(_fake_home, ".gitconfig"), "w") as _f:
+    _f.write("[maintenance]\n\tauto = false\n[receive]\n\tautogc = false\n")
+
 
 @pytest.fixture(autouse=True)
 def _fresh_scan_and_no_docker(monkeypatch):

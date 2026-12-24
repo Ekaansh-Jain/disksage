@@ -246,6 +246,32 @@ def test_new_build_folders_need_their_project_beside_them(folder, marker):
         shutil.rmtree(project)
 
 
+@pytest.mark.parametrize("path,tier", [
+    (".cache/pre-commit", "safe"), ("Library/Caches/pnpm", "safe"),
+    (".yarn/berry/cache", "safe"), (".cache/node/corepack", "safe"),
+    (".cache/go-build", "safe"), ("Library/Caches/golangci-lint", "safe"),
+    (".composer/cache", "safe"), (".ivy2/cache", "safe"),
+    (".terraform.d/plugin-cache", "safe"), (".minikube/cache", "safe"),
+    ("Library/pnpm/store", "review"), (".pnpm-store", "review"),
+    (".nuget/packages", "review"), (".vagrant.d/boxes", "review"),
+    (".cache/puppeteer", "review"), (".cache/whisper", "review"),
+    *((f"code/app/{d}", "review") for d in (
+        ".svelte-kit", ".angular", ".parcel-cache", ".dart_tool", ".tox", ".nox",
+        ".build", "Pods", ".terraform"))])
+def test_new_rules(path, tier):
+    from epura import knowledge
+    hit = knowledge.look_up(os.path.join(HOME, path))
+    assert hit and hit.tier == tier and hit.label != "App cache"
+
+
+@pytest.mark.parametrize("path", [
+    ".ivy2/local", ".minikube/machines", ".composer/auth.json", ".terraform.d/credentials.tfrc.json"])
+def test_what_sits_beside_those_caches_isnt_one(path):
+    from epura import knowledge
+    hit = knowledge.look_up(os.path.join(HOME, path))
+    assert hit is None or hit.tier != "safe"
+
+
 # ---- the command line ----
 
 def test_a_typo_gets_a_suggestion(capsys):

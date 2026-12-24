@@ -1,20 +1,22 @@
 """Command line interface.
 
-    disksage            in a terminal: scan, show what can be freed, then offer
+    epura               in a terminal: scan, show what can be freed, then offer
                         to clean right away using the same scan. When piped,
                         it's the read-only report.
-    disksage scan       read-only report: a summary first, `--details` for every
+    epura scan          read-only report: a summary first, `--details` for every
                         item, `--json` for scripts and agents
-    disksage clean      pick what to remove from a checklist: caches that rebuild
+    epura clean         pick what to remove from a checklist: caches that rebuild
                         themselves are deleted, everything else goes to the
                         Trash. Reuses a scan from the last 10 minutes
                         (`--rescan` to scan again)
-    disksage models     every local model, and the ones stored by more than one app
-    disksage dedupe     store duplicate models once, as APFS clones
-    disksage downloads  the loose files in ~/Downloads: copies, installers you've
+    epura models        every local model, and the ones stored by more than one app
+    epura dedupe        store duplicate models once, as APFS clones
+    epura compress      store toolchains, conda, packages and apps compressed on
+                        disk: the same files, in 30-55% less space
+    epura downloads     the loose files in ~/Downloads: copies, installers you've
                         used, and what you haven't opened in months
-    disksage setup      pick an AI provider for unrecognized folders (optional)
-    disksage doctor     show the AI provider and the local model servers it sees
+    epura setup         pick an AI provider for unrecognized folders (optional)
+    epura doctor        show the AI provider and the local model servers it sees
 
 Flags (scan, clean):
     --min-size MB      ignore folders smaller than this (default 20)
@@ -50,6 +52,7 @@ from . import (
     ignore,
     knowledge,
     llm,
+    migrate,
     models,
     space,
     tools,
@@ -209,7 +212,7 @@ def _hang_of(text: str) -> int:
 def _wrapping() -> bool:
     """Only wrap for a person reading a terminal; piped output keeps each line
     whole for grep and scripts."""
-    return sys.stdout.isatty() and not os.environ.get("DISKSAGE_NO_WRAP")
+    return sys.stdout.isatty() and not os.environ.get("EPURA_NO_WRAP")
 
 
 def _echo(*parts, hang: int | None = None, **kw) -> None:
@@ -341,8 +344,8 @@ def _custom_local(questionary) -> dict:
         if not model or not model.strip():
             return {}
         model = model.strip()
-    return {"DISKSAGE_PROVIDER": "local",
-            "DISKSAGE_LOCAL_BASE_URL": base, "DISKSAGE_LOCAL_MODEL": model}
+    return {"EPURA_PROVIDER": "local",
+            "EPURA_LOCAL_BASE_URL": base, "EPURA_LOCAL_MODEL": model}
 
 
 def _setup_local(questionary) -> dict:
@@ -362,8 +365,8 @@ def _setup_local(questionary) -> dict:
         if len(s["models"]) > 1:
             model = questionary.select("Which model?", choices=s["models"]).ask() or model
         _echo(f"→ Using {s['name']} at {s['base_url']} with {model}")
-        return {"DISKSAGE_PROVIDER": "local",
-                "DISKSAGE_LOCAL_BASE_URL": s["base_url"], "DISKSAGE_LOCAL_MODEL": model}
+        return {"EPURA_PROVIDER": "local",
+                "EPURA_LOCAL_BASE_URL": s["base_url"], "EPURA_LOCAL_MODEL": model}
 
     _echo("No local server found on the usual ports.")
     _echo("Start one first (e.g. `ollama serve`, LM Studio, or `llama-server`).")
@@ -378,7 +381,7 @@ def cmd_doctor(args=None) -> int:
     reminder = watch.status()
     if reminder.installed:
         _echo(f"Reminder: once a {reminder.every or 'month'}"
-              + (f", but it can't run: {reminder.broken}. `disksage watch` fixes it."
+              + (f", but it can't run: {reminder.broken}. `epura watch` fixes it."
                  if reminder.broken else ", working."))
     _echo("Scanning local ports (Ollama, LM Studio, llama.cpp, Jan, …)…")
     servers = llm.detect_local_servers()
@@ -395,7 +398,7 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
     """Interactive first-run / re-run setup: pick an AI provider (or none) and,
     if needed, paste a key. Saved to the user config, never printed back."""
     if not sys.stdin.isatty():
-        _echo("Run `disksage setup` in an interactive terminal.")
+        _echo("Run `epura setup` in an interactive terminal.")
         return 1
     try:
         import questionary
@@ -403,9 +406,9 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
         _echo("Setup needs the `questionary` package (pip install questionary).")
         return 1
 
-    _echo("Set up how disksage identifies unknown files.\n"
+    _echo("Set up how epura identifies unknown files.\n"
           "It only ever sends file paths + sizes to the provider — never contents.\n"
-          "(You can re-run this anytime with `disksage setup`.)\n")
+          "(You can re-run this anytime with `epura setup`.)\n")
 
     choice = questionary.select(
         "Choose an AI provider:",
@@ -425,27 +428,27 @@ def cmd_setup(args=None, first_run: bool = False) -> int:
         key = questionary.password(
             "Paste your Groq API key (free at console.groq.com):").ask()
         if key and key.strip():
-            values = {"DISKSAGE_PROVIDER": "groq", "GROQ_API_KEY": key.strip(),
-                      "DISKSAGE_GROQ_MODEL": "openai/gpt-oss-20b"}
+            values = {"EPURA_PROVIDER": "groq", "GROQ_API_KEY": key.strip(),
+                      "EPURA_GROQ_MODEL": "openai/gpt-oss-20b"}
     elif choice.startswith("Google"):
         key = questionary.password(
             "Paste your Gemini API key (free at aistudio.google.com):").ask()
         if key and key.strip():
-            values = {"DISKSAGE_PROVIDER": "gemini", "GEMINI_API_KEY": key.strip(),
-                      "DISKSAGE_GEMINI_MODEL": "gemini-flash-latest"}
+            values = {"EPURA_PROVIDER": "gemini", "GEMINI_API_KEY": key.strip(),
+                      "EPURA_GEMINI_MODEL": "gemini-flash-latest"}
     elif choice.startswith("Local"):
         values = _setup_local(questionary)
 
     if not values:
         # "No AI", or a prompt left blank — record the choice so we don't ask again.
-        values = {"DISKSAGE_AI": "off"}
+        values = {"EPURA_AI": "off"}
 
     path = config.save(values)
     _invalidate_scan()  # labels may change
     _echo(f"\nSaved to {path}")
     _echo(f"AI provider: {llm.describe()}")
     if not first_run:
-        _echo("\nNext:  disksage   (scan, then choose what to clean)")
+        _echo("\nNext:  epura   (scan, then choose what to clean)")
     return 0
 
 
@@ -611,7 +614,7 @@ def _scan_options(args) -> dict:
         "min_size": args.min_size, "big_size": args.big_size, "dup_size": args.dup_size,
         "no_files": bool(args.no_files), "no_ai": bool(args.no_ai),
         "root": os.path.realpath(args.root) if args.root else None,
-        "provider": os.environ.get("DISKSAGE_PROVIDER", ""),
+        "provider": os.environ.get("EPURA_PROVIDER", ""),
     }
 
 
@@ -808,7 +811,7 @@ BUCKET_STYLE = {"now": "green", "dedupe": "green", "stale": "yellow",
 SECTION_HEADINGS = {
     "now": "NOTHING LOST · caches that rebuild themselves (deleted)",
     "stale": "REBUILD IF NEEDED · projects untouched for a while (to the Trash)",
-    "models": "RE-DOWNLOAD IF NEEDED · local models (to the Trash; `disksage models` is gentler)",
+    "models": "RE-DOWNLOAD IF NEEDED · local models (to the Trash; `epura models` is gentler)",
     "docker": "TOOLS' OWN CLEANUP · run with Docker's or Xcode's own command",
     "leftover": "APP IS GONE · folders no installed app uses (to the Trash)",
     "judge": "YOURS TO JUDGE · to the Trash",
@@ -868,7 +871,7 @@ def _buckets(result: ScanResult) -> tuple[list[Bucket], list]:
         n = result.dupes.groups
         buckets.append(Bucket("dedupe", dedupe, "nothing deleted",
                               f"{n} model{'s' if n != 1 else ''} stored by more than one app"
-                              f" · disksage dedupe", approx=not result.dupes.exact))
+                              f" · epura dedupe", approx=not result.dupes.exact))
     if groups["stale"]:
         n = len(groups["stale"])
         projects = len({os.path.dirname(i.path) for i in groups["stale"]})
@@ -879,7 +882,7 @@ def _buckets(result: ScanResult) -> tuple[list[Bucket], list]:
     models_rest = max(0, total("models") - dedupe) if groups["models"] else 0
     if models_rest:
         buckets.append(Bucket("models", models_rest, "re-download if needed",
-                              "the local models themselves · disksage models"))
+                              "the local models themselves · epura models"))
     docker = result.docker.reclaimable if result.docker else 0
     if docker:
         buckets.append(Bucket("docker", docker, "Docker's own cleanup",
@@ -926,7 +929,7 @@ def _path_and_note(it, room: int) -> tuple[str, str]:
 
 def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     buckets, kept = _buckets(result)
-    # The headline counts only what disksage can vouch for. "Yours to judge"
+    # The headline counts only what epura can vouch for. "Yours to judge"
     # (app data, your own big files, AI guesses) is listed apart, not promised.
     sure = [b for b in buckets if b.key not in ("leftover", "judge")]
     total = sum(b.size for b in sure)
@@ -955,9 +958,9 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
             _say(con, f"  {size:>10}  [{style}]{b.effect:<22}[/{style}] {b.what}",
                  f"  {size:>10}  {b.effect:<22} {b.what}", hang=37)
         if any(b.approx for b in buckets):
-            _say(con, "  [dim]≈ matched by size; `disksage dedupe` checks every file "
+            _say(con, "  [dim]≈ matched by size; `epura dedupe` checks every file "
                       "before changing it[/dim]",
-                 "  ≈ matched by size; `disksage dedupe` checks every file before changing it")
+                 "  ≈ matched by size; `epura dedupe` checks every file before changing it")
     if kept:
         n = len(kept)
         _say(con, f"\n  [dim]Left alone: {n} item{'s' if n != 1 else ''} of your data "
@@ -979,7 +982,7 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     if result.suggest_setup and result.unknown_count:
         n = result.unknown_count
         notes.append(f"{n} folder{'s' if n != 1 else ''} ({human(result.unknown_bytes)}) aren't "
-                     f"in the built-in list. `disksage setup` lets an AI identify them "
+                     f"in the built-in list. `epura setup` lets an AI identify them "
                      f"(it sees only paths and sizes).")
     if result.cloud_only_files:
         notes.append(f"Skipped {_n(result.cloud_only_files, 'file')} "
@@ -989,7 +992,7 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
         count, size = downloads.quick_count()
         if count >= 20:
             notes.append(f"~/Downloads has {count} loose files ({human(size)}). "
-                         f"`disksage downloads` finds the copies, the installers you've "
+                         f"`epura downloads` finds the copies, the installers you've "
                          f"used, and what you haven't touched in months.")
     tips = [c.display for c in tools.available() if c.tool != "docker"]
     if tips:   # one per line, so a command is never broken across two
@@ -1044,14 +1047,14 @@ def cmd_scan(args) -> int:
             _print_docker_rows(result.docker)
     _print_summary(result, con, top=0 if args.details else 8)
     more = "" if args.details else " · `--details` lists every item"
-    _say(con, f"\n[bold]Nothing was changed.[/bold] Next: `disksage clean` to choose what "
+    _say(con, f"\n[bold]Nothing was changed.[/bold] Next: `epura clean` to choose what "
               f"to remove{more}",
-         f"\nNothing was changed. Next: `disksage clean` to choose what to remove{more}")
+         f"\nNothing was changed. Next: `epura clean` to choose what to remove{more}")
     return 0
 
 
 def cmd_home(args) -> int:
-    """`disksage` in a terminal: scan, summarize, then clean using the same scan."""
+    """`epura` in a terminal: scan, summarize, then clean using the same scan."""
     con = _console()
     result = _scan(args, con)
     _print_summary(result, con)
@@ -1059,7 +1062,7 @@ def cmd_home(args) -> int:
         return 0
     if _ask("\nPick what to clean? You choose each item, and nothing is removed until "
             "you type 'yes'. [Y/n] ") in ("n", "no"):
-        _echo("Nothing changed. `disksage clean` picks up from this scan for the next "
+        _echo("Nothing changed. `epura clean` picks up from this scan for the next "
               f"{SCAN_REUSE_SECONDS // 60} minutes.")
         return 0
     return _clean(result, args, con)
@@ -1201,7 +1204,7 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
     _report_freed(free_before, trashed)
     if result and result.dupes and result.dupes.reclaimable:
         _echo(f"Also: {human(result.dupes.reclaimable)} of duplicate models can be reclaimed "
-              f"with `disksage dedupe` (nothing gets deleted).")
+              f"with `epura dedupe` (nothing gets deleted).")
     return 0
 
 
@@ -1339,7 +1342,7 @@ def _report_freed(free_before: int, trashed: int, offer_empty: bool = True) -> N
         _echo("\nFree space hasn't changed yet: what you cleaned is in the Trash.")
     if trashed:
         _echo(f"{human(trashed)} is in the Trash and frees its space once the Trash is emptied. "
-              f"To undo: disksage undo.")
+              f"To undo: epura undo.")
         if offer_empty and sys.platform == "darwin" and _ask(
                 "Empty the Trash now? This also removes anything else already in it. [y/N] ") == "y":
             ok, err = empty_trash()
@@ -1350,13 +1353,13 @@ def _report_freed(free_before: int, trashed: int, offer_empty: bool = True) -> N
                 _echo(f"The Trash wasn't emptied: {_trash_error(err)} "
                       "You can empty it yourself: right-click the Trash in the Dock.")
     _echo(f"Disk: {_free_space()}")
-    _echo("Less than you expected? `disksage why` shows what can hold on to space.")
+    _echo("Less than you expected? `epura why` shows what can hold on to space.")
 
 
 def _trash_error(err: str) -> str:
     """What Finder's AppleScript error means, in words."""
     if "-1743" in err or "Not authorized" in err:
-        return ("macOS didn't let disksage control Finder. Allow your terminal in System "
+        return ("macOS didn't let epura control Finder. Allow your terminal in System "
                 "Settings > Privacy & Security > Automation > Finder.")
     if "-128" in err:
         return "it was cancelled (a Finder dialog was closed, or the permission prompt declined)."
@@ -1369,7 +1372,7 @@ def _trash_error(err: str) -> str:
 
 def _duplicate_plan(min_size: int, con=None):
     """Every model file, plus (keeper, copies, copies-to-clone, reclaimable
-    bytes) per duplicate group. Copies disksage already turned into clones of
+    bytes) per duplicate group. Copies epura already turned into clones of
     the same keeper don't count again."""
     files = models.all_model_files(min_size)
     records = models.load_clones()
@@ -1427,9 +1430,9 @@ def cmd_models(args) -> int:
             _echo(f"  {keep.title} · {human(keep.size)} × {len(group)} copies "
                   f"({_apps(group)}) · {state}")
     if reclaimable:
-        _say(con, f"\n[bold]{human(reclaimable)} reclaimable.[/bold] Run `disksage dedupe` to "
+        _say(con, f"\n[bold]{human(reclaimable)} reclaimable.[/bold] Run `epura dedupe` to "
                   f"store each file once: every app keeps its file, nothing is deleted.",
-             f"\n{human(reclaimable)} reclaimable. Run `disksage dedupe` to store each file once.")
+             f"\n{human(reclaimable)} reclaimable. Run `epura dedupe` to store each file once.")
     _echo("\nTo remove a model for good: "
           + "; ".join(f"{models.STORE_NAMES[s]}: {h}" for s, h in models.REMOVE_HINTS.items()))
     if not args.paths:
@@ -1658,7 +1661,7 @@ def _pick_downloads(files: list) -> list:
     if rest:
         other = "The other " if rest < len(files) else ""
         _echo(f"{other}{_n(rest, 'file')} can be picked one by one when you run "
-              "`disksage downloads` in a terminal.")
+              "`epura downloads` in a terminal.")
     return picked
 
 
@@ -1683,8 +1686,8 @@ def _sort_downloads(files: list, root: str, args) -> int:
     renamed = [dst for src, dst in moves if os.path.basename(src) != os.path.basename(dst)]
     if renamed:
         _echo(f"  {len(renamed)} get a number added, because the folder already has that name.")
-    _echo("Nothing is deleted. `disksage downloads` still finds them there, and "
-          "`disksage downloads --undo-sort` puts them back.")
+    _echo("Nothing is deleted. `epura downloads` still finds them there, and "
+          "`epura downloads --undo-sort` puts them back.")
     if args.dry_run:
         _echo("\nDry run: nothing was moved.")
         return 0
@@ -1701,7 +1704,7 @@ def _sort_downloads(files: list, root: str, args) -> int:
 def _undo_sort() -> int:
     back, stuck = downloads.undo_sort()
     if not back and not stuck:
-        _echo("Nothing to undo: `disksage downloads --sort` hasn't moved anything.")
+        _echo("Nothing to undo: `epura downloads --sort` hasn't moved anything.")
         return 0
     _echo(f"Put {_n(back, 'file')} back where they were.")
     if stuck:
@@ -1891,7 +1894,7 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
     lines += ["", "Why deleting files might not free space"]
     t = r.trash
     if t.items is None:
-        lines.append("  ?  The Trash: macOS didn't let disksage look.")
+        lines.append("  ?  The Trash: macOS didn't let epura look.")
     elif t.items == 0:
         lines.append("  ✓  The Trash is empty.")
     else:
@@ -1919,7 +1922,7 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
     if r.docker and r.docker.reclaimable >= 10**9:
         lines.append(f"  !  Docker could free {human(r.docker.reclaimable)} (its own count). "
                      "Its disk image doesn't shrink by itself.")
-        todo.append("Clear Docker's unused images and build cache: run `disksage clean` "
+        todo.append("Clear Docker's unused images and build cache: run `epura clean` "
                     "and tick Docker.")
     if r.runtimes:
         old = space.old_runtimes(r.runtimes, now)
@@ -1930,7 +1933,7 @@ def _why_lines(r: "space.Report", now: float | None = None) -> list[str]:
             todo.append(f"Remove old simulators: xcrun simctl runtime delete "
                         f"--notUsedSinceDays {space.OLD_RUNTIME_DAYS}")
 
-    todo.append("Run `disksage` to clear caches and old project folders in the places above.")
+    todo.append("Run `epura` to clear caches and old project folders in the places above.")
     lines += ["", "What you can do"]
     lines += [f"  {n}. {step}" for n, step in enumerate(todo, 1)]
     return lines
@@ -2012,7 +2015,7 @@ def cmd_watch(args) -> int:
             return 1
         _echo(f"Done. Once a {args.every}, macOS will show how your disk changed "
               f"(nothing is ever deleted).\nSaved as {_short_path(msg)}. "
-              "To stop: disksage watch --uninstall")
+              "To stop: epura watch --uninstall")
         return 0
     if args.uninstall:
         _echo("Reminder removed." if watch.uninstall() else "There was no reminder set up.")
@@ -2020,11 +2023,11 @@ def cmd_watch(args) -> int:
     reminder = watch.status()
     if reminder.broken and not args.notify:
         # Typically a `brew upgrade` that deleted the version it ran from.
-        # Point it at the disksage running now, on the same schedule.
+        # Point it at the epura running now, on the same schedule.
         ok, msg = watch.install(reminder.every or "month")
         _echo(f"The reminder couldn't run ({reminder.broken}). "
-              + ("Fixed it: it now starts this disksage." if ok
-                 else f"Couldn't fix it: {msg}. Run disksage watch --install."))
+              + ("Fixed it: it now starts this epura." if ok
+                 else f"Couldn't fix it: {msg}. Run epura watch --install."))
     now, last = watch.measure(), watch.load_last()
     text = watch.message(now, last)
     watch.save(now)
@@ -2034,15 +2037,15 @@ def cmd_watch(args) -> int:
     else:
         _echo(text)
         if not reminder.installed:
-            _echo("Get this as a monthly notification: disksage watch --install")
+            _echo("Get this as a monthly notification: epura watch --install")
         else:
             _echo(f"The reminder is on: once a {reminder.every or 'month'}. "
-                  "To stop it: disksage watch --uninstall")
+                  "To stop it: epura watch --uninstall")
     return 0
 
 
 def _watch_growth() -> str:
-    """For the reminder: save a size snapshot (for `disksage grew`) and name
+    """For the reminder: save a size snapshot (for `epura grew`) and name
     what grew most since the last one. Never fails the reminder."""
     try:
         from . import grew
@@ -2057,20 +2060,20 @@ def _watch_growth() -> str:
             return ""
         top = grown[0]
         return (f"\nGrew most: {_short_path(top.path)} (+{human(top.delta)}). "
-                "disksage grew lists the rest.")
+                "epura grew lists the rest.")
     except Exception:
         return ""
 
 
 HELP_GUIDE = [
-    ("disksage frees space on your Mac without losing anything you care about. "
+    ("epura frees space on your Mac without losing anything you care about. "
      "It only reads until you've ticked items and typed 'yes'.", []),
     ("Start here", [
-        ("disksage", "look at your disk, then pick what to clean"),
-        ("disksage why", "where your space went, and why deleting didn't free it"),
-        ("disksage need 30GB", "get to 30 GB free, giving up as little as possible"),
-        ("disksage projects", "every project: what it costs, what rebuilds, what git has"),
-        ("disksage downloads", "tidy ~/Downloads: copies, used installers, old files"),
+        ("epura", "look at your disk, then pick what to clean"),
+        ("epura why", "where your space went, and why deleting didn't free it"),
+        ("epura need 30GB", "get to 30 GB free, giving up as little as possible"),
+        ("epura projects", "every project: what it costs, what rebuilds, what git has"),
+        ("epura downloads", "tidy ~/Downloads: copies, used installers, old files"),
     ]),
     ("Every command", [
         ("scan", "only reads: what you could free, grouped by what it costs you"),
@@ -2086,7 +2089,7 @@ HELP_GUIDE = [
         ("dedupe", "store duplicate models once (each app keeps its file); --packages "
                    "does the same for virtualenvs and node_modules"),
         ("watch", "how your disk changed; --install for a monthly reminder"),
-        ("history", "what disksage changed, and what can be put back"),
+        ("history", "what epura changed, and what can be put back"),
         ("undo", "put back the last run's items from the Trash"),
         ("ignore", "never show or clean a path; no path lists what's ignored"),
         ("setup", "let an AI name folders the built-in list doesn't know"),
@@ -2100,40 +2103,40 @@ HELP_GUIDE = [
         ("KEEP", "your data. Never offered for cleaning"),
         ("🤖", "named by the AI, from the path and size only; never ticked for you"),
     ]),
-    ("What disksage never does", [
+    ("What epura never does", [
         ("", "delete or move anything before you type 'yes'"),
         ("", "touch anything outside your home folder, or keychains, mail, photos, "
              "iCloud and app data"),
         ("", "read what's inside your files: the AI sees paths and sizes only"),
     ]),
     ("Undo", [
-        ("Trash", "disksage undo, or open the Trash, right-click an item, Put Back"),
-        ("archive", "disksage projects --restore NAME (from the Trash, or cloned again)"),
-        ("--sort", "disksage downloads --undo-sort"),
+        ("Trash", "epura undo, or open the Trash, right-click an item, Put Back"),
+        ("archive", "epura projects --restore NAME (from the Trash, or cloned again)"),
+        ("--sort", "epura downloads --undo-sort"),
         ("dedupe", "nothing to undo: every app still has its own working file"),
-        ("ignore", "disksage ignore --remove <path>"),
+        ("ignore", "epura ignore --remove <path>"),
     ]),
 ]
 
 
 def cmd_ignore(args) -> int:
-    """`disksage ignore [path]`: never show or clean a path; no path lists them."""
+    """`epura ignore [path]`: never show or clean a path; no path lists them."""
     if args.remove:
         if ignore.remove(args.remove):
-            _echo(f"disksage shows {args.remove} again.")
+            _echo(f"epura shows {args.remove} again.")
             return 0
-        _echo(f"{args.remove} wasn't ignored. `disksage ignore` lists what is.")
+        _echo(f"{args.remove} wasn't ignored. `epura ignore` lists what is.")
         return 1
     if args.path:
         if ignore.add(args.path):
-            _echo(f"Ignored {args.path}: disksage won't list or clean it, or look inside it. "
-                  f"`disksage ignore --remove {args.path}` undoes this.")
+            _echo(f"Ignored {args.path}: epura won't list or clean it, or look inside it. "
+                  f"`epura ignore --remove {args.path}` undoes this.")
         else:
             _echo(f"{args.path} is already ignored.")
         return 0
     listed = ignore.listed()
     if not listed:
-        _echo("Nothing is ignored. `disksage ignore <path>` hides a folder or file for good.")
+        _echo("Nothing is ignored. `epura ignore <path>` hides a folder or file for good.")
         return 0
     _echo(f"Ignored ({_short_path(ignore.IGNORE_PATH)}):")
     for line in listed:
@@ -2142,7 +2145,7 @@ def cmd_ignore(args) -> int:
 
 
 def cmd_help(p, topic: str | None = None) -> int:
-    """`disksage help`: the guide; `disksage help clean`: clean's options."""
+    """`epura help`: the guide; `epura help clean`: clean's options."""
     con = _console()
     if topic:
         sub = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction))
@@ -2167,8 +2170,8 @@ def cmd_help(p, topic: str | None = None) -> int:
             pad = " " * (width - cell_len(name))
             _say(con, f"  [{style}]{name}[/{style}]{pad}  {text}",
                  f"  {name}{pad}  {text}", hang=width + 4)
-    _say(con, "\n[dim]`disksage help <command>` shows that command's options.[/dim]",
-         "\n`disksage help <command>` shows that command's options.")
+    _say(con, "\n[dim]`epura help <command>` shows that command's options.[/dim]",
+         "\n`epura help <command>` shows that command's options.")
     return 0
 
 
@@ -2197,33 +2200,34 @@ def _scan_json(args) -> int:
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(
-        prog="disksage",
+        prog="epura",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="AI-aware disk cleaner that never deletes without asking.",
         epilog=(
             "examples:\n"
-            "  disksage              scan, see what can be freed, then choose what to clean\n"
-            "  disksage scan         read-only report (--details for every item)\n"
-            "  disksage clean        choose what to clean from a checklist\n"
-            "  disksage clean --dry-run   show what clean would do, change nothing\n"
-            "  disksage models       every local model, and the ones stored twice\n"
-            "  disksage dedupe       reclaim duplicate models as APFS clones\n"
-            "  disksage dedupe --packages   the same for virtualenvs and node_modules\n"
-            "  disksage downloads    tidy ~/Downloads: copies, used installers, old files\n"
-            "  disksage downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
-            "  disksage need 30GB    get to 30 GB free, giving up as little as possible\n"
-            "  disksage why          where your space is, and why deleting didn't free it\n"
-            "  disksage grew         what took your space since last time\n"
-            "  disksage projects     every project: size, what rebuilds, git state\n"
-            "  disksage docker       Docker's images, volumes, cache, one by one (also: xcode)\n"
-            "  disksage history      what disksage changed; disksage undo puts it back\n"
-            "  disksage ignore PATH  never show or clean PATH (no PATH: list them)\n"
-            "  disksage watch --install   a monthly reminder of how your disk changed\n"
-            "  disksage setup        choose an AI provider / paste a key\n"
-            "  disksage help         what the words mean, what's safe, and how to undo\n"
+            "  epura              scan, see what can be freed, then choose what to clean\n"
+            "  epura scan         read-only report (--details for every item)\n"
+            "  epura clean        choose what to clean from a checklist\n"
+            "  epura clean --dry-run   show what clean would do, change nothing\n"
+            "  epura models       every local model, and the ones stored twice\n"
+            "  epura dedupe       reclaim duplicate models as APFS clones\n"
+            "  epura dedupe --packages   the same for virtualenvs and node_modules\n"
+            "  epura compress     store toolchains, conda and apps compressed: same files\n"
+            "  epura downloads    tidy ~/Downloads: copies, used installers, old files\n"
+            "  epura downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
+            "  epura need 30GB    get to 30 GB free, giving up as little as possible\n"
+            "  epura why          where your space is, and why deleting didn't free it\n"
+            "  epura grew         what took your space since last time\n"
+            "  epura projects     every project: size, what rebuilds, git state\n"
+            "  epura docker       Docker's images, volumes, cache, one by one (also: xcode)\n"
+            "  epura history      what epura changed; epura undo puts it back\n"
+            "  epura ignore PATH  never show or clean PATH (no PATH: list them)\n"
+            "  epura watch --install   a monthly reminder of how your disk changed\n"
+            "  epura setup        choose an AI provider / paste a key\n"
+            "  epura help         what the words mean, what's safe, and how to undo\n"
         ))
-    p.add_argument("--version", action="version", version=f"disksage {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,downloads,models,dedupe,watch,history,undo,ignore,setup,doctor,help}")
+    p.add_argument("--version", action="version", version=f"epura {__version__}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2308,6 +2312,7 @@ def main(argv=None) -> int:
     hp.add_argument("topic", nargs="?", help="a command, to see its options")
 
     args = p.parse_args(argv)
+    migrate.folders()
     config.load()
     try:
         return _run(p, args)
@@ -2341,8 +2346,8 @@ def _run(p, args) -> int:
         return code
 
     if getattr(args, "provider", None):
-        os.environ["DISKSAGE_PROVIDER"] = args.provider
-        os.environ.pop("DISKSAGE_AI", None)  # asking for a provider turns the AI on for this run
+        os.environ["EPURA_PROVIDER"] = args.provider
+        os.environ.pop("EPURA_AI", None)  # asking for a provider turns the AI on for this run
 
     # No subcommand: in a terminal, the whole flow (scan → summary → clean);
     # when piped, the read-only report.

@@ -190,7 +190,7 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
     sorted_into = set(sorted_folders(root))
     for folder in sorted_into:
         try:
-            entries.extend(os.scandir(folder))   # files disksage filed away still count
+            entries.extend(os.scandir(folder))   # files epura filed away still count
         except OSError:
             pass
     for entry in entries:

@@ -1,4 +1,4 @@
-"""`disksage need 30GB`: get to that much free space, giving up as little as possible.
+"""`epura need 30GB`: get to that much free space, giving up as little as possible.
 
 Takes what a scan found and spends it cheapest first, stopping as soon as the
 target is reached:
@@ -11,7 +11,7 @@ target is reached:
   6. local AI models                          re-download
 
 The Trash comes first when it holds something: those are things you already
-chose to delete. Anything disksage can't vouch for (AI labels, your own big
+chose to delete. Anything epura can't vouch for (AI labels, your own big
 files, folders with files git tracks, projects touched in the last day) is
 never put in a plan. Within a step
 the biggest items go first, so the plan stays short.

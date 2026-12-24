@@ -1,9 +1,9 @@
-"""Things you told disksage to stop showing you.
+"""Things you told epura to stop showing you.
 
-One path per line in ~/.config/disksage/ignore. `~` is your home folder, and a
+One path per line in ~/.config/epura/ignore. `~` is your home folder, and a
 line may be a glob (`~/Projects/*/data`). Lines starting with # are comments.
 An ignored folder is never listed, never offered for cleaning, and the scan
-doesn't look inside it. Edit the file by hand, or use `disksage ignore`.
+doesn't look inside it. Edit the file by hand, or use `epura ignore`.
 """
 
 from __future__ import annotations
@@ -75,7 +75,7 @@ def listed() -> list[str]:
 
 def _write(lines: list[str]) -> None:
     os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
-    body = ("# Paths disksage never shows or cleans. One per line; ~ and globs work.\n"
+    body = ("# Paths epura never shows or cleans. One per line; ~ and globs work.\n"
             + "".join(f"{x}\n" for x in lines))
     tmp = f"{IGNORE_PATH}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:

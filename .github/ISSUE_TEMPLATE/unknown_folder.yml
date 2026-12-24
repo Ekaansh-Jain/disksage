@@ -1,5 +1,5 @@
 name: Unrecognized or mislabelled folder
-description: disksage didn't know what a folder is, or gave it the wrong label
+description: epura didn't know what a folder is, or gave it the wrong label
 labels: ["rule request"]
 body:
   - type: markdown
@@ -21,7 +21,7 @@ body:
   - type: dropdown
     id: tier
     attributes:
-      label: What should disksage call it?
+      label: What should epura call it?
       options:
         - SAFE (rebuilds itself, nothing is lost)
         - REVIEW (re-downloadable, but costs time or bandwidth)

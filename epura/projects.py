@@ -1,4 +1,4 @@
-"""`disksage projects`: every project, what it costs, and what you can do about it.
+"""`epura projects`: every project, what it costs, and what you can do about it.
 
 For each project folder (one with .git, package.json, pyproject.toml, …):
 
@@ -11,9 +11,9 @@ For each project folder (one with .git, package.json, pyproject.toml, …):
 A project can be archived — removed whole, to be cloned again later — only
 when git has all of it: a remote, nothing uncommitted, no commits that aren't
 on a remote (on any branch), no stash, and nothing outside git except folders
-that rebuild themselves. Before archiving, disksage asks the remote itself
-that it has the current commit. The remote and branch are kept in disksage's
-history, so `disksage projects --restore NAME` brings it back.
+that rebuild themselves. Before archiving, epura asks the remote itself
+that it has the current commit. The remote and branch are kept in epura's
+history, so `epura projects --restore NAME` brings it back.
 """
 
 from __future__ import annotations

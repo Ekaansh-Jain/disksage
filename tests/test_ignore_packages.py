@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from disksage import cli, ignore, knowledge, packages, scan, xattrs
+from epura import cli, ignore, knowledge, packages, scan, xattrs
 
 HOME = os.path.expanduser("~")
 MB = 1_000_000

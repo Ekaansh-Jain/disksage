@@ -11,8 +11,8 @@ import time
 
 import pytest
 
-from disksage import classify, cli, contents, knowledge, leftovers, scan
-from disksage.scan import Item
+from epura import classify, cli, contents, knowledge, leftovers, scan
+from epura.scan import Item
 
 HOME = os.path.expanduser("~")
 SUPPORT = os.path.join(HOME, "Library/Application Support")

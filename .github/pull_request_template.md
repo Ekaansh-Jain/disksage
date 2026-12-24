@@ -5,7 +5,7 @@
 
 - [ ] `python -m pytest -q` passes
 - [ ] `ruff check .` passes
-- [ ] Ran `disksage scan` on a real Mac (macOS version: )
+- [ ] Ran `epura scan` on a real Mac (macOS version: )
 
 ## Safety checklist (rule or deletion changes)
 

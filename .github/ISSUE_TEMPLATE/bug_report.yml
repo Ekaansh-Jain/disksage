@@ -5,13 +5,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        If disksage offered to delete something that wasn't safe, please don't post it here.
+        If epura offered to delete something that wasn't safe, please don't post it here.
         Report it privately instead: see SECURITY.md.
   - type: input
     id: version
     attributes:
-      label: disksage version
-      description: Output of `disksage --version`
+      label: epura version
+      description: Output of `epura --version`
     validations:
       required: true
   - type: input

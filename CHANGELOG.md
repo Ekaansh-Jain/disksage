@@ -1,14 +1,22 @@
 # Changelog
 
-Notable changes to disksage. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+Notable changes to epura. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+disksage is now **epura**: same tool, new name. Entries below 0.6 use the old one.
+
+### Renamed
+
+- The command and the PyPI package are `epura`. The `disksage` package stays: it installs epura, and `disksage` keeps working as a command.
+- Settings and history move from `~/.config/disksage` and `~/.local/state/disksage` to epura's folders the first time it runs, with links left at the old paths. `DISKSAGE_…` variables still count, and `epura watch --install` replaces the old monthly reminder.
+
 ### Added
 
+- `epura compress`: stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk (APFS compression, as macOS does for its own apps). Nothing is deleted, every file keeps its bytes, permissions and dates, and apps still pass Gatekeeper. Each copy is checked byte for byte before it replaces the original with one atomic rename. Databases, disk images, logs, models, archives, open apps, files changed in the last day and synced folders are left alone. `--dry-run` measures by compressing a sample; `--undo PATH` stores files plain again. On the Mac it was tested on: about 7.6 GB.
 - Folders left behind by apps you've removed. A folder in `~/Library/Application Support` that no installed app uses gets its own line, "app is gone", and its own section in the checklist. Apps are found with Spotlight wherever they are (`~/Applications`, `~/Downloads`, a game launcher's folder) and matched by bundle id, name, executable and words of them. A folder counts only if no command-line tool, Homebrew package, audio plug-in, launch agent or `/Library/Application Support` folder carries its name, it isn't Apple's, and nothing in it changed for 60 days. It's CHECK, never pre-ticked, goes to the Trash, and isn't counted in the headline.
 
-- disksage looks inside a folder before judging it by its name. Game worlds and saves, a database server's data, a git repository, keys and project files keep a folder from ever being offered as a leftover, and the reason is shown ("holds 3 Minecraft worlds"). Folders named `Cache`, `Cache_Data` or `CachedData` are CACHE when their layout shows Chromium or Electron wrote them, and stay CHECK otherwise.
+- epura looks inside a folder before judging it by its name. Game worlds and saves, a database server's data, a git repository, keys and project files keep a folder from ever being offered as a leftover, and the reason is shown ("holds 3 Minecraft worlds"). Folders named `Cache`, `Cache_Data` or `CachedData` are CACHE when their layout shows Chromium or Electron wrote them, and stay CHECK otherwise.
 - New finds: Chrome's on-device AI models (Gemini Nano, about 4 GB), Spotify's downloaded update, and Minecraft's game files (assets, libraries, versions, runtime), which the launcher downloads again. Worlds in `saves/` are never offered.
 - A cache whose app is open right now isn't pre-ticked, and says to quit the app first.
 
@@ -22,12 +30,12 @@ Notable changes to disksage. The format follows [Keep a Changelog](https://keepa
 
 - A leftover offered whole no longer also lists the folders inside it, so their bytes aren't counted twice.
 - The caches of Firefox, Arc, Comet, Edge, Vivaldi and Chromium, uv's cache and npx's package cache are now known caches. They used to be marked CHECK and go to the Trash, which left gigabytes out of "nothing lost" and made `need` give up models and virtualenvs before a browser cache.
-- The headline "Free up to …" counts only what disksage can vouch for. "Yours to judge" (app data, your own big files, AI guesses) is listed below it, apart, instead of inflating the number.
+- The headline "Free up to …" counts only what epura can vouch for. "Yours to judge" (app data, your own big files, AI guesses) is listed below it, apart, instead of inflating the number.
 - `need` never plans the rebuildable folders of a project touched in the last day: that's the project you have open.
 - `grew` says unmeasured changes in words ("7.3 GB less used") instead of a minus sign under "free space went up", and a place listed beside one of its own folders is labelled "the rest of it".
 - Claude's sandbox images say to quit Claude before removing them.
 - `undo` says which items it can't put back because something new is in their place, and where each one is in the Trash. It used to skip them without a word.
-- Emptying the Trash refuses when `HOME` isn't your account's home folder, since Finder would empty a different Trash than the one disksage used.
+- Emptying the Trash refuses when `HOME` isn't your account's home folder, since Finder would empty a different Trash than the one epura used.
 - The test suite no longer empties your real Trash. Tests that answered "y" to every prompt reached Finder's "empty trash" on macOS.
 
 ## [0.6.0] - 2026-12-10

@@ -6,11 +6,11 @@ so one standard-library HTTP request covers them all: we just swap the base
 URL + model. "Supporting a local LLM" is therefore just pointing at the right
 localhost port + model.
 
-The provider is the one named in DISKSAGE_PROVIDER, which `disksage setup`
+The provider is the one named in EPURA_PROVIDER, which `epura setup`
 saves and --provider sets for one run. Without it, only a local server is
 auto-detected: a Groq or Gemini key that happens to be set in the shell (for
 another tool) is never used on its own, so nothing leaves the Mac unless the
-user picked a cloud provider. DISKSAGE_AI=off, which "No AI" in setup saves,
+user picked a cloud provider. EPURA_AI=off, which "No AI" in setup saves,
 turns the AI off completely.
 
 The tool works with NO provider at all — classify.py falls back to the
@@ -31,25 +31,25 @@ from dataclasses import dataclass
 from . import __version__
 
 # The model is read from model_env when a request is made, not when this module
-# loads: the user config (where `disksage setup` saves it) is loaded later.
+# loads: the user config (where `epura setup` saves it) is loaded later.
 PROVIDERS = {
     "groq": {
         "base_url": "https://api.groq.com/openai/v1",
         "api_key_env": "GROQ_API_KEY",
-        "model_env": "DISKSAGE_GROQ_MODEL",
+        "model_env": "EPURA_GROQ_MODEL",
         "default_model": "openai/gpt-oss-20b",
     },
     "gemini": {
         "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
         "api_key_env": "GEMINI_API_KEY",
-        "model_env": "DISKSAGE_GEMINI_MODEL",
+        "model_env": "EPURA_GEMINI_MODEL",
         "default_model": "gemini-flash-latest",
     },
 }
 
 # Groq sits behind Cloudflare, which refuses Python's default User-Agent
 # ("Python-urllib/3.x") with HTTP 403 "error code: 1010", whatever the key.
-USER_AGENT = f"disksage/{__version__} (+https://github.com/Ekaansh-Jain/disksage)"
+USER_AGENT = f"epura/{__version__} (+https://github.com/Ekaansh-Jain/disksage)"
 
 # Common local OpenAI-compatible servers, by default port.
 LOCAL_ENDPOINTS = [
@@ -102,8 +102,8 @@ def _detect_local_cached() -> list[dict]:
 
 def _resolve_local() -> dict | None:
     """Configured local server (fast path), else a cached auto-detect."""
-    base = os.environ.get("DISKSAGE_LOCAL_BASE_URL") or os.environ.get("LMSTUDIO_BASE_URL")
-    model = os.environ.get("DISKSAGE_LOCAL_MODEL")
+    base = os.environ.get("EPURA_LOCAL_BASE_URL") or os.environ.get("LMSTUDIO_BASE_URL")
+    model = os.environ.get("EPURA_LOCAL_MODEL")
     if base:
         if not model:
             found = list_models(base)
@@ -118,21 +118,21 @@ def _resolve_local() -> dict | None:
     return None
 
 
-# "No AI" in setup saves DISKSAGE_AI=off; a hand-edited file may say false, 0 or no.
+# "No AI" in setup saves EPURA_AI=off; a hand-edited file may say false, 0 or no.
 _OFF_VALUES = {"off", "0", "false", "no", "none"}
 
 
 def ai_off() -> bool:
     """True when the user chose "No AI": nothing is sent anywhere, even if a
     local server is running or a key is set."""
-    return os.environ.get("DISKSAGE_AI", "").strip().lower() in _OFF_VALUES
+    return os.environ.get("EPURA_AI", "").strip().lower() in _OFF_VALUES
 
 
 def resolve() -> dict | None:
     """The provider the user chose, else a local server; None if neither."""
     if ai_off():
         return None
-    chosen = os.environ.get("DISKSAGE_PROVIDER", "").strip().lower()
+    chosen = os.environ.get("EPURA_PROVIDER", "").strip().lower()
     if chosen in ("", "local"):
         return _resolve_local()
     p = PROVIDERS.get(chosen)
@@ -175,8 +175,8 @@ def _http_error(code: int, body: bytes = b"") -> str:
     if code == 403 and b"error code" in body[:200].lower():
         return "the provider's firewall refused the request (your key wasn't checked)"
     return {
-        401: "the API key was rejected — check it with `disksage setup`",
-        403: "the API key was rejected — check it with `disksage setup`",
+        401: "the API key was rejected — check it with `epura setup`",
+        403: "the API key was rejected — check it with `epura setup`",
         404: "the configured model or endpoint wasn't found for this provider",
         429: "rate limited by the provider — try again in a moment",
     }.get(code, f"the AI service returned HTTP {code}")
@@ -225,5 +225,5 @@ def chat_json(system: str, user: str, timeout: float = 30.0) -> LLMResult:
         except (urllib.error.URLError, OSError):
             return LLMResult(error="can't reach the AI service — check your connection")
         except (KeyError, IndexError, TypeError, ValueError):
-            return LLMResult(error="the AI returned a response disksage couldn't read")
+            return LLMResult(error="the AI returned a response epura couldn't read")
     return LLMResult(error="the AI request failed")

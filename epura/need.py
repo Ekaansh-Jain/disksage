@@ -12,8 +12,8 @@ target is reached:
 
 The Trash comes first when it holds something: those are things you already
 chose to delete. Anything epura can't vouch for (AI labels, your own big
-files, folders with files git tracks, projects touched in the last day) is
-never put in a plan. Within a step
+files, folders with files git tracks, projects touched in the last day, a
+language version one of your projects pins) is never put in a plan. Within a step
 the biggest items go first, so the plan stays short.
 """
 
@@ -88,7 +88,7 @@ class Plan:
 
 def parse_size(text: str) -> int:
     """'30GB', '30 gb', '30G', '500MB', '1.5T', or a bare number of GB."""
-    m = re.fullmatch(r"\s*([\d.]+)\s*([kmgt]?)b?\s*", text.strip().lower())
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?|\.\d+)\s*([kmgt]?)b?\s*", text.strip().lower())
     if not m:
         raise ValueError(f"not a size: {text!r} (try 30GB or 500MB)")
     unit = m.group(2) or "g"
@@ -97,6 +97,8 @@ def parse_size(text: str) -> int:
 
 def step_of(it, model_stores: set[str], rebuildable: set[str], stale) -> str | None:
     """Which step an item belongs to, or None if a plan should never take it."""
+    if getattr(it, "pinned", ""):
+        return None           # a project of yours asks for exactly this version
     if getattr(it, "tracked", 0) or it.source in ("ai", "name-only") or it.kind == "command":
         return None
     if it.tier == "safe" and it.source == "knowledge":

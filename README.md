@@ -84,11 +84,18 @@ epura compress   # store toolchains, conda, packages and apps compressed: same f
 epura downloads  # tidy ~/Downloads: copies, installers you've used, files you forgot
 epura why        # deleted a lot but free space barely moved? this says what holds it
 epura ignore ~/Projects/thesis/data   # never show or clean this again
+epura roots --add ~/clients   # look for projects there too
 epura watch --install   # a monthly notification of how your disk changed
 epura help       # what the words mean, what's safe, and how to undo
 ```
 
-Add `--dry-run` to see what `clean`, `need`, `projects` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan` or `models` for scripts and agents.
+Add `--dry-run` to see what `clean`, `need`, `projects` or `dedupe` would do without changing anything, `--rescan` to make `clean` scan again, and `--json` to `scan`, `need`, `projects`, `why`, `grew`, `models`, `downloads`, `docker`, `xcode` or `history` for scripts and agents. `epura need 20GB --json` changes nothing and exits with 1 when it can't get there.
+
+Tab completion, for zsh (bash and fish work too, see `epura completion --help`):
+
+```bash
+echo 'eval "$(epura completion zsh)"' >> ~/.zshrc
+```
 
 ## What's different about it
 
@@ -98,7 +105,7 @@ Add `--dry-run` to see what `clean`, `need`, `projects` or `dedupe` would do wit
 - **A safety floor the AI can't override.** Only your home folder. Never keychains, app containers, Mail, Messages, Photos and other libraries, iCloud Drive, cloud-sync folders, iPhone backups, credentials, or anything inside a macOS package. Folders with git-tracked files or unpushed commits are flagged and never pre-ticked. Project folders inside iCloud Drive are deleted directly, because moving them to the Trash can stall on iCloud, and anything else there is marked: removing it removes it from all your devices.
 - **Your tools' own cleanup commands.** Docker's disk image is invisible to a file scan, so epura asks Docker for its own numbers and puts `docker system prune` in the checklist (unticked). It also lists commands like `brew cleanup`, `uv cache prune`, `hf cache prune`, `go clean -cache` and `xcrun simctl delete unavailable` (when Xcode is installed) that free space while keeping what you still use.
 - **Leftovers of apps you've removed.** Dragging an app to the Trash leaves its folder in `~/Library/Application Support`. epura finds every installed app with Spotlight, wherever it lives, and offers only the folders nothing uses: no app, command-line tool, plug-in or launch agent matches them, and nothing in them changed for 60 days. They go to the Trash, unticked.
-- **Every language's leftovers.** Cargo, Go, Bun, CocoaPods, Deno, Gradle, JetBrains and Flutter caches, Android emulators and system images, and Node, Python and Rust versions installed by nvm, pyenv and rustup other than the one you use.
+- **Every language's leftovers.** Cargo, Go, Bun, CocoaPods, Deno, Gradle, JetBrains and Flutter caches, Android emulators and system images, and Node, Python and Rust versions installed by nvm, pyenv and rustup other than the one you use. If a project's `.nvmrc`, `.python-version`, `.tool-versions` or `rust-toolchain` asks for a version, epura names the project, and `need` leaves that version alone.
 
 ## Need space for something?
 
@@ -134,8 +141,10 @@ The order is: what's already in the Trash, caches, extra copies of files, rebuil
   thesis-code                193.7 MB    25.4 MB  39 days ago    1 uncommitted · 3 unpushed
 ```
 
+epura looks in `~/Desktop`, `~/Documents`, `~/Projects`, `~/Developer`, `~/code`, `~/dev`, `~/src`, `~/workspace` and other common names. `epura roots` lists the ones you have, and `epura roots --add DIR` adds your own. A project whose files are partly in iCloud says so, and epura never downloads them to look.
+
 - `--slim` removes only what rebuilds itself (`node_modules`, virtualenvs whatever their name, `target`, build output). Your code and data stay. Projects untouched for a month start ticked.
-- `--archive` moves a whole project to the Trash, but only when git has all of it: a remote, nothing uncommitted, no commits missing from the remote on any branch, no stash, and nothing ignored that isn't rebuildable (`.env`, `data/`, `models/` block it). It's offered only after 90 days without changes, and epura asks the remote itself that it has the current commit before anything moves.
+- `--archive` moves a whole project to the Trash, but only when git has all of it: a remote, nothing uncommitted, no commits missing from the remote on any branch, no stash, no linked worktrees, and nothing ignored that isn't rebuildable (`.env`, `data/`, `models/` block it). It's offered only after 90 days without changes, and epura asks the remote itself that it has the current commit before anything moves.
 - `--restore NAME` brings an archived project back: from the Trash if it's still there, otherwise by cloning the remote and branch that epura saved.
 
 ## What grew?
@@ -164,7 +173,7 @@ The first run saves a baseline. The monthly reminder (`epura watch --install`) t
 
 ## History and undo
 
-Every change epura makes is recorded: what was deleted, moved to the Trash, archived, cloned or run, and for each item in the Trash, exactly where it landed. `epura history` shows the recent runs, and `epura undo` puts the last run's items back where they were, as long as they're still in the Trash and nothing new has taken their place. Deleted caches can't come back, but they rebuild themselves.
+Every change epura makes is recorded: what was deleted, moved to the Trash, archived, cloned or run, and for each item in the Trash, exactly where it landed. `epura history` shows the recent runs, and `epura undo` puts the last run's items back where they were, as long as they're still in the Trash and nothing new has taken their place. `epura undo --run ID` does it for an earlier run (`epura history` shows the ids), and `--dry-run` shows what would come back. Deleted caches can't come back, but they rebuild themselves.
 
 ## Ignore
 

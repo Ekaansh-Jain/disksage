@@ -17,6 +17,7 @@ What can be undone:
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import os
 import time
@@ -46,12 +47,21 @@ class Entry:
         return self.action in UNDOABLE and bool(self.trash_path)
 
 
+_count = itertools.count()
+
+
+def _new_id() -> str:
+    """Unique even for two runs in one second of one process (the first keeps
+    the short form)."""
+    n = next(_count)
+    return time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}" + (f"-{n}" if n else "")
+
+
 @dataclass
 class Run:
     """One run of a command that changes things. Use `record()` per item."""
     command: str
-    id: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S")
-                    + f"-{os.getpid()}")
+    id: str = field(default_factory=lambda: _new_id())
 
     def record(self, action: str, path: str, size: int = 0, label: str = "",
                trash_path: str = "", remote: str = "", branch: str = "") -> None:

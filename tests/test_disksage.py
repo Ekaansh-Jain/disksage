@@ -359,6 +359,8 @@ def test_clean_deletes_caches_and_trashes_the_rest(monkeypatch, capsys):
     trashed = []
     monkeypatch.setattr(cli, "trash", trashed.append)
     monkeypatch.setattr("builtins.input", _answer)
+    # Not the real disk: anything else writing to it meanwhile would decide this test.
+    monkeypatch.setattr(cli, "_free_bytes", lambda: 0 if os.path.exists(pip_cache) else 5 * MB)
 
     assert cli.main(["clean", "--no-ai", "--no-files", "--min-size", "1"]) == 0
 

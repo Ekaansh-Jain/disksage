@@ -24,7 +24,7 @@ import subprocess
 import sys
 from fnmatch import fnmatch
 
-from . import xattrs
+from . import icloud, xattrs
 from .scan import is_package
 
 # Resolved, because every check below compares resolved paths (and so do the
@@ -159,17 +159,19 @@ def git_risk(path: str) -> str | None:
         return None
     # Never let git block on a credential/terminal prompt, and don't take locks.
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+    unsure = "could not verify git state — check manually before deleting"
+
+    def ask(*args: str) -> str:
+        # check=True: a git that failed also prints nothing, and that must
+        # never read as "nothing to lose".
+        with icloud.no_downloads():
+            return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                                  timeout=8, env=env, check=True).stdout.strip()
     try:
-        unpushed = subprocess.run(
-            ["git", "-C", repo, "log", "--branches", "--not", "--remotes", "--oneline"],
-            capture_output=True, text=True, timeout=8, env=env,
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", repo, "status", "--short", "--untracked-files=no"],
-            capture_output=True, text=True, timeout=8, env=env,
-        ).stdout.strip()
+        unpushed = ask("rev-list", "--branches", "--not", "--remotes")
+        dirty = ask("status", "--short", "--untracked-files=no")
     except Exception:
-        return "could not verify git state — check manually before deleting"
+        return unsure
 
     parts = []
     if unpushed:
@@ -181,22 +183,42 @@ def git_risk(path: str) -> str | None:
     return "; ".join(parts) if parts else None
 
 
+def _in_a_repo(folder: str) -> bool:
+    """True if `folder` or any folder above it holds a .git."""
+    while True:
+        if os.path.lexists(os.path.join(folder, ".git")):
+            return True
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return False
+        folder = parent
+
+
+# tracked_file_count's answer when there's a repo but git couldn't read it.
+# Not 0: "couldn't tell" must never pass for "git tracks nothing here".
+CANT_TELL = -1
+
+
 def tracked_file_count(path: str, timeout: float = 8.0) -> int:
-    """How many files under `path` the surrounding git repo tracks.
+    """How many files under `path` the surrounding git repo tracks, or
+    CANT_TELL when there is a repo but git failed or took too long.
 
     git_risk() only notices a .git *inside* a folder. A committed build/ or
     dist/ folder has none, yet its files are source, not output — so ask the
-    repo around it. Returns 0 outside a repo or when git isn't installed."""
+    repo around it. Returns 0 outside a repo."""
     real = os.path.realpath(path).rstrip(os.sep)
     parent, name = os.path.split(real)
+    if not _in_a_repo(parent):
+        return 0
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     try:
-        result = subprocess.run(["git", "-C", parent, "ls-files", "-z", "--", name],
-                                capture_output=True, timeout=timeout, env=env)
+        with icloud.no_downloads():
+            result = subprocess.run(["git", "-C", parent, "ls-files", "-z", "--", name],
+                                    capture_output=True, timeout=timeout, env=env)
     except (OSError, subprocess.SubprocessError):
-        return 0
-    if result.returncode != 0:  # not inside a repo
-        return 0
+        return CANT_TELL
+    if result.returncode != 0:
+        return CANT_TELL
     return result.stdout.count(b"\0")
 
 

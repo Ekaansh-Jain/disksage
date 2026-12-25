@@ -23,17 +23,21 @@ never treated as "never opened".
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
+import errno
 import json
 import os
 import plistlib
 import re
 import stat
 import struct
+import sys
 import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from . import dedup, xattrs
+from . import dedup, rules, xattrs
 from .models import STATE_DIR
 from .scan import dir_size, is_dataless, is_package, size_on_disk
 
@@ -80,6 +84,7 @@ class DownloadFile:
     added: float                 # when it arrived in Downloads
     opened: float | None = None  # last opened, if macOS recorded it
     origin: str = ""             # the site it came from, e.g. drive.google.com
+    hosts: tuple[str, ...] = ()  # every site macOS noted: the file's own and the page's
     group: str = OTHER
     original: str = ""           # copies only: the identical file that stays
     app: str = ""                # installers only: the installed app it matches
@@ -115,20 +120,32 @@ def last_opened(path: str) -> float | None:
     return seconds + nanos / 1e9 if seconds > 0 else None
 
 
-def origin_site(path: str) -> str:
-    """The site a file was downloaded from (host name only), or ''."""
+def origins(path: str) -> list[str]:
+    """Every site macOS noted for a download: where the file itself was (often
+    a delivery network) and the page it was on."""
     raw = xattrs.read(path, b"com.apple.metadata:kMDItemWhereFroms")
     if not raw:
-        return ""
+        return []
     try:
         urls = plistlib.loads(raw)
     except Exception:
-        return ""
+        return []
+    hosts = []
     for url in urls if isinstance(urls, list) else []:
         if isinstance(url, str) and url.startswith(("http://", "https://")):
-            host = urlparse(url).hostname or ""
-            return short_site(host.removeprefix("www."))
-    return ""
+            try:
+                host = (urlparse(url).hostname or "").removeprefix("www.")
+            except ValueError:             # "http://[broken"
+                continue
+            if host and host not in hosts:
+                hosts.append(host)
+    return hosts
+
+
+def origin_site(path: str) -> str:
+    """The site a file was downloaded from (host name only), or ''."""
+    hosts = origins(path)
+    return short_site(hosts[0]) if hosts else ""
 
 
 _SECOND_LEVEL = {"ac", "co", "com", "edu", "gov", "net", "org"}
@@ -196,7 +213,8 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
     for entry in entries:
         if entry.name.startswith("."):
             continue                       # .DS_Store, .localized, hidden files
-        if entry.path in sorted_into:
+        if entry.path in sorted_into or any(
+                f.startswith(entry.path + os.sep) for f in sorted_into):
             continue
         try:
             st = entry.stat(follow_symlinks=False)
@@ -212,8 +230,10 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
         if not stat.S_ISREG(st.st_mode) or is_package(entry.name) or is_dataless(st):
             continue                       # links, sockets, iCloud placeholders
         added = getattr(st, "st_birthtime", st.st_mtime)
+        hosts = tuple(origins(entry.path))
         files.append(DownloadFile(entry.path, st.st_size, size_on_disk(st), added,
-                                  last_opened(entry.path), origin_site(entry.path)))
+                                  last_opened(entry.path), short_site(hosts[0]) if hosts else "",
+                                  hosts))
     return files, folders
 
 
@@ -339,6 +359,20 @@ SORT_LOG = os.path.join(STATE_DIR, "downloads-sort.json")
 RECENT = 600   # a file changed in the last 10 minutes may still be downloading
 
 
+MOST = 4000    # moves remembered; the oldest are forgotten first
+FORGET = 90 * 86400   # a file you moved on yourself is forgotten after this
+
+
+@contextlib.contextmanager
+def _alone(log: str):
+    """One process at a time: the window and the automatic run share the log."""
+    import fcntl
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log + ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        yield
+
+
 def _load_log(log: str | None = None) -> dict:
     try:
         log = log or SORT_LOG
@@ -349,89 +383,195 @@ def _load_log(log: str | None = None) -> dict:
         return {}
 
 
-def _same_root(data: dict, root: str) -> bool:
-    """True if the log is about `root`. (An empty root must never match:
-    realpath("") is the current folder.)"""
-    logged = data.get("root")
-    return (isinstance(logged, str) and bool(logged)
-            and os.path.realpath(logged) == os.path.realpath(root)
+def _usable(data: dict) -> bool:
+    return (isinstance(data.get("root"), str) and bool(data["root"])
             and isinstance(data.get("moves"), list) and isinstance(data.get("folders"), list))
 
 
+def _book(data: dict, root: str | None) -> dict:
+    """The part of the log about `root` (the one sorted last when None), ready
+    to add to. Sorting another folder keeps the first one's moves under
+    "others", so both can still be undone. Logs from before Epura 3 have only
+    root, moves and folders; those keys keep their meaning."""
+    if _usable(data) and (root is None or os.path.realpath(data["root"])
+                          == os.path.realpath(root)):
+        found = data
+    elif root is None:
+        return {}
+    else:
+        others = data.get("others") if isinstance(data.get("others"), dict) else {}
+        found = next((dict(v) for v in others.values() if isinstance(v, dict) and _usable(v)
+                      and os.path.realpath(v["root"]) == os.path.realpath(root)),
+                     {"root": root, "moves": [], "folders": [], "made": []})
+        rest = {k: v for k, v in others.items() if k != found["root"]}
+        if _usable(data):
+            rest[data["root"]] = {k: v for k, v in data.items() if k != "others"}
+        found["others"] = rest
+    found["moves"] = [m[:2] for m in found["moves"] if isinstance(m, list) and len(m) >= 2
+                      and all(isinstance(p, str) for p in m[:2])]
+    found["folders"] = [f for f in found["folders"] if isinstance(f, str)]
+    # Before "made", every folder in the log was taken for one sort created.
+    made = found.get("made")
+    found["made"] = ([f for f in made if isinstance(f, str)] if isinstance(made, list)
+                     else list(found["folders"]))
+    for key in ("about", "kept"):
+        if not isinstance(found.get(key), dict):
+            found[key] = {}
+    return found
+
+
 def sorted_folders(root: str, log: str | None = None) -> list[str]:
-    """The folders `sort` created in `root` that still exist."""
-    data = _load_log(log)
-    if not _same_root(data, root):
-        return []
-    return [f for f in data.get("folders", []) if os.path.isdir(f)]
+    """The folders inside `root` that sorting files things in."""
+    data = _book(_load_log(log), root)
+    inside = root.rstrip(os.sep) + os.sep
+    return [f for f in data.get("folders", []) if f.startswith(inside)
+            and os.path.isdir(f) and not os.path.islink(f)]
 
 
 def _free_name(path: str, taken: set[str]) -> str:
     """`path`, or "name 2.ext", "name 3.ext", … if that's taken."""
     stem, ext = os.path.splitext(path)
     n, candidate = 1, path
-    while candidate in taken or os.path.lexists(candidate):
+    while rules.plain(candidate) in taken or os.path.lexists(candidate):
         n += 1
         candidate = f"{stem} {n}{ext}"
     return candidate
 
 
-def plan_sort(files: list[DownloadFile], root: str,
-              now: float | None = None) -> list[tuple[str, str]]:
-    """(from, to) for each loose file directly in `root` with a kind to file it
-    under. Unfinished downloads, files changed in the last few minutes and
-    files of no known kind stay where they are."""
+def still_arriving(f: DownloadFile, now: float, quiet: float = RECENT) -> bool:
+    """A download that isn't finished: by its name, by the unfinished half a
+    browser keeps beside it, or because it changed in the last few minutes."""
+    if f.group == PARTIAL or f.name.lower().endswith((*PARTIAL_SUFFIXES, SAFARI_PARTIAL)):
+        return True
+    if any(os.path.lexists(f.path + s) for s in (*PARTIAL_SUFFIXES, SAFARI_PARTIAL)):
+        return True
+    try:
+        return now - os.lstat(f.path).st_mtime < quiet
+    except OSError:
+        return True
+
+
+def plan_sort(files: list[DownloadFile], root: str, now: float | None = None,
+              book: rules.Book | None = None, quiet: float = RECENT) -> list[tuple[str, str]]:
+    """(from, to) for each loose file directly in `root` that one of your rules
+    or its kind has a folder for. Unfinished downloads, files changed in the
+    last few minutes and files of no known kind stay where they are."""
     now = time.time() if now is None else now
-    moves, taken = [], set()
+    book = rules.load() if book is None else book
+    moves, taken, folders = [], set(), {}
     for f in sorted(files, key=lambda f: f.name.lower()):
-        if os.path.dirname(f.path) != root or f.group == PARTIAL:
+        if os.path.dirname(f.path) != root or still_arriving(f, now, quiet):
             continue
-        folder = SORT_FOLDERS.get(f.kind)
-        if not folder:
+        name = book.folder_for(f, SORT_FOLDERS)
+        if not name:
             continue
-        try:
-            if now - os.lstat(f.path).st_mtime < RECENT:
-                continue
-        except OSError:
+        if name not in folders:
+            folders[name] = rules.target(name, root)
+        folder = folders[name]
+        if _in_the_way(folder, root):
             continue
-        target = _free_name(os.path.join(root, folder, f.name), taken)
-        taken.add(target)
+        target = _free_name(os.path.join(folder, f.name), taken)
+        taken.add(rules.plain(target))
         moves.append((f.path, target))
     return moves
 
 
-def apply_sort(moves: list[tuple[str, str]], root: str,
-               log: str | None = None) -> list[tuple[str, str]]:
+def _in_the_way(folder: str, root: str) -> bool:
+    """True when something that isn't an ordinary folder has the folder's name:
+    a file called "PDFs", or a link that leads somewhere else."""
+    path = folder
+    while path not in (root, os.sep, HOME, ""):
+        if os.path.islink(path) or (os.path.lexists(path) and not os.path.isdir(path)):
+            return True
+        path = os.path.dirname(path)
+    return False
+
+
+def _move(src: str, dst: str) -> None:
+    """Rename, and never onto an existing file, even one that appeared a moment
+    ago: macOS checks and moves in one step."""
+    if sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.renamex_np(os.fsencode(src), os.fsencode(dst), 0x4) == 0:   # RENAME_EXCL
+            return
+        code = ctypes.get_errno()
+        if code not in (errno.ENOTSUP, errno.EINVAL):
+            why = "that folder is on another disk" if code == errno.EXDEV else os.strerror(code)
+            raise OSError(code, why, src, None, dst)
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), src, None, dst)
+    os.rename(src, dst)
+
+
+def apply_sort(moves: list[tuple[str, str]], root: str, log: str | None = None, *,
+               auto: bool = False, batch: str = "",
+               problems: list[str] | None = None) -> list[tuple[str, str]]:
     """Move the files, never over an existing one, and add each move to the
-    log `undo_sort` reads. Returns the moves that happened."""
+    log `put_back` reads. Returns the moves that happened. With `problems`,
+    one file that can't move doesn't stop the others."""
     log = log or SORT_LOG
-    data = _load_log(log)
-    if not _same_root(data, root):
-        data = {"root": root, "moves": [], "folders": []}
     done = []
-    try:
-        for src, dst in moves:
-            folder = os.path.dirname(dst)
-            if not os.path.isdir(folder):
-                os.makedirs(folder)
-            if folder not in data["folders"]:
-                data["folders"].append(folder)
-            if os.path.lexists(dst) or not os.path.lexists(src):
-                continue
-            # Logged before it happens, so a crash or power cut mid-sort can
-            # always be undone: a logged move that never happened has no
-            # file at `dst`, and undo skips it.
-            data["moves"].append([src, dst])
+    with _alone(log):
+        data = _book(_load_log(log), root)
+        _forget(data)
+        try:
+            for src, dst in moves:
+                try:
+                    if _move_one(data, log, src, dst, root, auto, batch):
+                        done.append((src, dst))
+                except OSError as exc:
+                    if problems is None:
+                        raise
+                    problems.append(f"{os.path.basename(src)}: {exc.strerror or exc}")
+        finally:
             _save_log(data, log)
-            try:
-                os.rename(src, dst)
-            except OSError:
-                data["moves"].pop()
-                raise
-            done.append((src, dst))
-    finally:
-        _save_log(data, log)
     return done
+
+
+def _move_one(data: dict, log: str, src: str, dst: str, root: str, auto: bool,
+              batch: str) -> bool:
+    if os.path.lexists(dst) or not os.path.lexists(src):
+        return False
+    folder = os.path.dirname(dst)
+    missing = []
+    while not os.path.isdir(folder):
+        missing.append(folder)
+        folder = os.path.dirname(folder)
+    folder = os.path.dirname(dst)
+    os.makedirs(folder, exist_ok=True)
+    data["made"].extend(f for f in reversed(missing) if f not in data["made"])
+    if folder not in data["folders"]:
+        data["folders"].append(folder)
+    # Logged before it happens, so a crash or power cut mid-sort can always be
+    # undone: a logged move that never happened has no file at `dst`, and
+    # putting back skips it.
+    data["moves"] = [m for m in data["moves"] if m[1] != dst] + [[src, dst]]
+    data["about"][dst] = {"when": time.time(), "auto": auto, "batch": batch}
+    _save_log(data, log)
+    try:
+        _move(src, dst)
+    except OSError:
+        data["moves"].pop()
+        del data["about"][dst]
+        raise
+    return True
+
+
+def _forget(data: dict) -> None:
+    """Drop what can't be put back any more, so the log can't grow for ever."""
+    now, about = time.time(), data["about"]
+    data["moves"] = [m for m in data["moves"] if os.path.lexists(m[1])
+                     or now - about.get(m[1], {}).get("when", 0) < FORGET][-MOST:]
+    left = {m[1] for m in data["moves"]}
+    data["about"] = {k: v for k, v in about.items() if k in left}
+    data["kept"] = {p: ino for p, ino in data["kept"].items() if _inode(p) == ino}
+
+
+def _inode(path: str) -> int:
+    try:
+        return os.lstat(path).st_ino
+    except OSError:
+        return 0
 
 
 def _save_log(data: dict, log: str) -> None:
@@ -439,40 +579,117 @@ def _save_log(data: dict, log: str) -> None:
     os.makedirs(os.path.dirname(log), exist_ok=True)
     tmp = f"{log}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
-        json.dump(data, fh, indent=1)
+        json.dump(data, fh)
     os.replace(tmp, log)
 
 
-def undo_sort(log: str | None = None) -> tuple[int, list[str]]:
-    """Put every sorted file back where it was. Returns how many moved back,
-    and the names of the ones that couldn't (moved or renamed since, or a
-    new file took the old name). Empty folders `sort` made are removed."""
+@dataclass
+class Move:
+    """One sorted file, for listing and putting back."""
+    src: str
+    dst: str
+    when: float = 0.0       # 0: sorted before Epura kept dates
+    auto: bool = False
+    batch: str = ""
+
+    @property
+    def here(self) -> bool:
+        return os.path.lexists(self.dst)
+
+
+def sorted_moves(root: str | None = None, log: str | None = None) -> list[Move]:
+    """Every sorted file epura remembers, newest first."""
+    data = _book(_load_log(log), root)
+    about = data.get("about", {})
+    moves = [Move(src, dst, float(about.get(dst, {}).get("when", 0) or 0),
+                  bool(about.get(dst, {}).get("auto")), str(about.get(dst, {}).get("batch", "")))
+             for src, dst in data.get("moves", [])]
+    return sorted(reversed(moves), key=lambda m: -m.when)
+
+
+def kept_loose(root: str, log: str | None = None) -> set[str]:
+    """Files you put back yourself. Automatic sorting leaves them alone."""
+    kept = _book(_load_log(log), root).get("kept", {})
+    return {p for p, ino in kept.items() if _inode(p) == ino}
+
+
+def put_back(chosen: set[str] | None = None, root: str | None = None, log: str | None = None,
+             remember: bool = False) -> tuple[int, list[str]]:
+    """Put sorted files (named by where they are now; all of them when None)
+    back where they were. Returns how many moved back and the names of the ones
+    that couldn't. A file whose old name is taken comes back as "name 2".
+    Folders sort made are removed once empty; nothing is ever deleted.
+
+    With `remember`, automatic sorting won't move these files again."""
     log = log or SORT_LOG
-    data = _load_log(log)
-    back, stuck = 0, []
-    for src, dst in reversed(data.get("moves", [])):
-        if not os.path.lexists(dst):
-            continue                          # gone since: deleted or moved by you
-        if os.path.lexists(src):
-            stuck.append(os.path.basename(dst))
-            continue
-        try:
-            os.rename(dst, src)
+    if not os.path.exists(log):
+        return 0, []
+    with _alone(log):
+        data = _book(_load_log(log), root)
+        if not data:
+            return 0, []
+        back, stuck, left = 0, [], []
+        for src, dst in reversed(data["moves"]):
+            if chosen is not None and dst not in chosen:
+                left.append([src, dst])
+                continue
+            if not os.path.lexists(dst):
+                data["about"].pop(dst, None)
+                continue                      # gone since: deleted or moved by you
+            try:
+                home = _free_name(src, set())
+                _move(dst, home)
+            except OSError:
+                stuck.append(os.path.basename(dst))
+                left.append([src, dst])
+                continue
             back += 1
-        except OSError:
-            stuck.append(os.path.basename(dst))
-    for folder in data.get("folders", []):
-        try:
-            leftovers = [n for n in os.listdir(folder) if n != ".DS_Store"]
-            if not leftovers:
-                for junk in os.listdir(folder):
-                    os.remove(os.path.join(folder, junk))
-                os.rmdir(folder)
-        except OSError:
-            pass
-    if not stuck:
-        try:
-            os.remove(log)
-        except OSError:
-            pass
+            data["about"].pop(dst, None)
+            if remember:
+                data["kept"][home] = _inode(home)
+        data["moves"] = left[::-1]
+        for folder in sorted(data["made"], key=len, reverse=True):
+            _remove_if_empty(folder)
+        used = {os.path.dirname(dst) for _, dst in data["moves"]}
+        data["made"] = [f for f in data["made"] if os.path.isdir(f)]
+        data["folders"] = [f for f in data["folders"] if os.path.isdir(f) or f in used]
+        if data["moves"] or data["kept"] or data.get("others"):
+            _save_log(data, log)
+        else:
+            with contextlib.suppress(OSError):
+                os.remove(log)
     return back, stuck
+
+
+def _remove_if_empty(folder: str) -> None:
+    try:
+        names = os.listdir(folder)
+        if os.path.islink(folder) or any(n not in (".DS_Store", ".localized") for n in names):
+            return
+        for junk in names:
+            os.remove(os.path.join(folder, junk))
+        os.rmdir(folder)
+    except OSError:
+        pass
+
+
+def undo_sort(log: str | None = None) -> tuple[int, list[str]]:
+    """Put every sorted file back where it was."""
+    return put_back(log=log)
+
+
+def suggest(files: list[DownloadFile], book: rules.Book, least: int = 5) -> tuple[str, int]:
+    """A site enough of your downloads came from to deserve its own folder, and
+    how many did. ("", 0) when there's none, or a rule already covers it."""
+    counts: dict[str, int] = {}
+    for f in files:
+        if any(r.by == "site" and r.fits(f) for r in book.rules):
+            continue
+        # The page you were on, when macOS noted it: the file itself often
+        # comes from a delivery network nobody has heard of.
+        if f.hosts and not re.fullmatch(r"[\d.:]+|localhost", f.hosts[-1]):
+            counts[f.hosts[-1]] = counts.get(f.hosts[-1], 0) + 1
+    turned_down = {rules.plain(s) for s in book.no_thanks}
+    best = max((h for h in counts if rules.plain(h) not in turned_down),
+               key=lambda h: (counts[h], h), default="")
+    return (best, counts[best]) if best and counts[best] >= least else ("", 0)

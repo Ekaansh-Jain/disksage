@@ -11,10 +11,13 @@ import threading
 import time
 from argparse import Namespace
 from contextlib import contextmanager
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
 from . import (
+    apps,
+    automatic,
     cli,
     commands,
     compress,
@@ -29,8 +32,10 @@ from . import (
     llm,
     models,
     need,
+    offload,
     packages,
     projects,
+    rules,
     safety,
     scan,
     space,
@@ -190,6 +195,9 @@ class Plan:
             "reminders",
             "sort",
             "unsort",
+            "sorting",
+            "rule",
+            "automatic",
             "history",
             "restore",
         }:
@@ -631,6 +639,8 @@ class Plan:
                     name = e.path
                 elif name in cli.REBUILDABLE or name in kinds.MADE:
                     name = f"{Path(e.path).parent.name} / {name}"
+                elif name.endswith(".app"):
+                    name = name[:-4]
                 elif known and e.command != "downloads":
                     name = e.label
                 self.add(
@@ -648,18 +658,9 @@ class Plan:
                 )
 
     def download_list(self):
-        if self.mode == "unsort":
-            log = downloads._load_log()
-            if log.get("moves"):
-                self.add(
-                    "Undo sorting",
-                    f"Restore {len(log['moves'])} recorded moves. Existing files stay.",
-                    action="Undo sort",
-                    fn=self.unsort,
-                    extra=log,
-                )
-            return
         root = self.root or downloads.DOWNLOADS
+        if self.mode in ("unsort", "sorting"):
+            return self.sorted_files(root if self.mode == "sorting" else None)
         files, folders = downloads.scan(root)
         files = [f for f in files if not ignore.is_ignored(f.path)]
         self.summary = f"{len(files)} files · {folders} folders left alone"
@@ -694,10 +695,196 @@ class Plan:
         if not downloads.apply_sort([(src, dst)], root):
             raise ValueError("File changed or destination occupied")
 
+    def sorted_files(self, root):
+        """Every file epura sorted, newest first, each with its way back."""
+        for move in downloads.sorted_moves(root):
+            self.add(
+                Path(move.dst).name,
+                "From " + tilde(os.path.dirname(move.src)),
+                scan.size_on_disk(os.lstat(move.dst)) if move.here else 0,
+                move.dst,
+                os.path.relpath(os.path.dirname(move.dst), root or os.path.dirname(move.src)),
+                "Put back",
+                partial(self.unsort, move, root),
+                extra=[move.src, move.when],
+                blocked="" if move.here else "You’ve moved or deleted it since",
+                when=move.when,
+                tag=move.batch,
+                step="auto" if move.auto else "hand",
+            )
+        if self.mode == "sorting" and not self.selected:
+            self.sorting_rules(root)
+
+    def sorting_rules(self, root):
+        """The rules, and what each folder has in it."""
+        book = rules.load()
+        files, _ = downloads.collect(root)
+        loose = [f for f in files if os.path.dirname(f.path) == root]
+        site, count = downloads.suggest(files, book)
+        spots = {}
+        for kind, name in downloads.SORT_FOLDERS.items():
+            spots.setdefault(name, dict(folder=name, kind=kind, rules=[]))
+        for rule in book.rules:
+            spots.setdefault(rule.folder, dict(folder=rule.folder, kind="", rules=[]))[
+                "rules"].append(asdict(rule))
+        for spot in spots.values():
+            path = rules.target(spot["folder"], root)
+            spot["path"] = path
+            spot["files"], spot["bytes"] = downloads._quick_count_one(path)
+            spot["off"] = bool(spot["kind"]) and spot["kind"] in book.off
+        self.summary = json.dumps(dict(
+            spots=list(spots.values()), site=site, count=count, root=root,
+            loose=len(loose), waiting=len(downloads.plan_sort(files, root, book=book)),
+            **asdict(automatic.view()),
+        ))
+
     @staticmethod
-    def unsort():
-        count, stuck = downloads.undo_sort()
-        return f"{count} restored · {len(stuck)} skipped"
+    def unsort(move, root):
+        back, stuck = downloads.put_back(
+            {move.dst}, root, remember=move.auto or automatic.load().sort
+        )
+        if stuck or not back:
+            raise ValueError("macOS wouldn’t move it back")
+
+    def rule_change(self):
+        """Add, try out or remove one sorting rule."""
+        ask, book = self.request, rules.load()
+        what = ask.get("op", "")
+        if what in ("try", "add"):
+            rule = rules.checked(ask.get("by", ""), ask.get("value", ""),
+                                 ask.get("folder", "") or "Folder")
+            if what == "try":
+                root = self.root or downloads.DOWNLOADS
+                fits = [f for f in downloads.collect(root)[0] if rule.fits(f)]
+                for f in sorted(fits, key=lambda f: -f.added):
+                    self.add(f.name, f.origin, f.on_disk, f.path, f.kind, when=f.added)
+                return
+            if ask.get("folder", "").startswith("/") and not os.path.isdir(rule.folder):
+                raise ValueError("That folder isn’t there any more.")
+            old = str(ask.get("id", ""))
+            same = [r for r in book.rules if r.id != old and (r.by, r.value) == (rule.by, rule.value)]
+            if same:
+                raise ValueError(f"A rule already sends these to {same[0].folder}.")
+            if old and any(r.id == old for r in book.rules):
+                rule.id = old
+                book.rules = [rule if r.id == old else r for r in book.rules]
+            else:
+                rule.id = self.token([rule.by, rule.value, rule.folder])[:12]
+                book.rules.append(rule)
+            name = rule.folder
+        elif what == "remove":
+            name = str(ask.get("id", ""))
+            book.rules = [r for r in book.rules if r.id != name]
+        elif what in ("off", "on"):
+            name = ask.get("value", "")
+            if name not in downloads.SORT_FOLDERS:
+                raise ValueError("Choose a kind of file.")
+            book.off = [k for k in book.off if k != name] + ([name] if what == "off" else [])
+        elif what == "no thanks":
+            name = str(ask.get("value", ""))
+            book.no_thanks = [*book.no_thanks, name][-200:]
+        else:
+            raise ValueError("Choose what to change.")
+        self.add(name, action="Save", fn=partial(rules.save, book), extra=[what, asdict(book)])
+
+    def care(self):
+        """What Epura may do on its own: show it, change it, or do it now."""
+        if self.mode == "automatic run":
+            self.summary = json.dumps([asdict(n) for n in automatic.run()])
+            return
+        values = self.request.get("set")
+        if values:
+            self.add("Automatic", action="Save", fn=lambda: automatic.change(**values) and None,
+                     extra=values)
+        elif not self.selected:
+            self.summary = json.dumps(asdict(automatic.view()))
+
+    def applications(self):
+        """Each app, then under it the app itself and what it keeps."""
+        measure = None if self.only else automatic.measure
+        failed = set()
+        for app in apps.survey(measure, self.only):
+            total = app.size + sum(p.size for p in app.pieces if not p.shared)
+            self.add(app.name, app.version, total, app.path, "App", blocked=app.blocked,
+                     part=app.size, when=app.used, tag=app.cask, original=app.id)
+            self.add(app.name, app.version, app.size, app.path, "The app", "Move to Trash",
+                     partial(self.remove_app, app, failed), blocked=app.blocked, parent=app.path)
+            self.app_pieces(app, app.path, failed)
+            for path in app.walled:
+                self.add(os.path.basename(path), size=0, path=path, group="Stays",
+                         blocked="macOS keeps this private to the app", parent=app.path)
+        found = None
+        for bid, gone in automatic.state()["gone"].items():
+            found = found or [apps.read(p) for p in apps.paths()]
+            left = apps.left_behind(bid, gone["name"], gone["names"], automatic.measure, found)
+            if left.pieces:
+                self.add(gone["name"], "", sum(p.size for p in left.pieces), left.pieces[0].path,
+                         "Left behind", when=gone["when"], original=bid)
+                self.app_pieces(left, left.pieces[0].path, failed)
+
+    def app_pieces(self, app, parent, failed):
+        for piece in app.pieces:
+            also = None
+            if piece.kind == apps.CACHE:
+                also = ("Delete permanently", partial(self.remove_piece, app, piece, failed, True))
+            self.add(tilde(piece.path), size=piece.size, path=piece.path, group=piece.kind,
+                     action="Move to Trash", fn=partial(self.remove_piece, app, piece, failed),
+                     blocked=apps.piece_blocked(piece), parent=parent, also=also,
+                     safe=piece.kind == apps.CACHE)
+
+    def remove_app(self, app, failed):
+        try:
+            landed = apps.remove(app)
+        except Exception:
+            failed.add(app.path)
+            raise
+        self.run.record("trashed", app.path, app.size or automatic.measure([landed])[0]
+                        if landed else 0, app.name, trash_path=landed or "")
+        automatic.forget_app(app.id)
+
+    def remove_piece(self, app, piece, failed, permanent=False):
+        if app.path in failed:
+            raise ValueError(f"Stayed, because {app.name} is still here")
+        if why := apps.piece_blocked(piece):
+            raise ValueError(why)
+        if app.path and any(p.startswith(app.path) for p in compress.running_apps()):
+            raise ValueError(f"{app.name} is open. Quit it first.")
+        size = automatic.measure([piece.path])[0]
+        label = f"{app.name or app.names[0]} · {piece.kind.lower()}"
+        if permanent:
+            safety.remove_regenerable(piece.path)
+            self.run.record("deleted", piece.path, size, label)
+        else:
+            self.run.record("trashed", piece.path, size, label,
+                            trash_path=safety.trash(piece.path) or "")
+
+    def cloud(self):
+        for f in sorted(offload.find(only=self.only), key=lambda f: -f.size):
+            self.add(os.path.basename(f.path), tilde(os.path.dirname(f.path)), f.size, f.path,
+                     "Also in iCloud", "Remove Download", partial(self.offload, f), when=f.opened)
+
+    def offload(self, f):
+        offload.evict(f.path)
+        self.run.record("offloaded", f.path, f.size, "Kept in iCloud")
+
+    def held(self):
+        """The quick answers to "why isn't more free?": nothing is measured
+        that takes longer than a moment."""
+        capacity, trash = space.capacity(), space.trash_info()
+        shots, docker = space.local_snapshots(), tools.docker_report()
+        if trash.size:
+            self.add("Trash", f"{trash.items or 0} items", trash.size, group="trash")
+        if shots and shots.time_machine:
+            self.add("Time Machine", str(len(shots.time_machine)), group="snapshots")
+        if shots and shots.system_update:
+            self.add("macOS update", str(len(shots.system_update)), group="update")
+        if capacity.purgeable:
+            self.add("Purgeable", "", capacity.purgeable, group="purgeable")
+        if any(safety.in_synced_folder(os.path.join(scan.HOME, d))
+               for d in ("Desktop", "Documents")):
+            self.add("iCloud Drive", "", group="icloud")
+        if docker and docker.reclaimable:
+            self.add("Docker", "", docker.reclaimable, group="docker")
 
     def growth(self):
         since = commands._since_days(self.request.get("value"))
@@ -920,7 +1107,12 @@ HANDLERS = {
     **dict.fromkeys(("docker", "xcode", "tools"), Plan.developer),
     **dict.fromkeys(("dedupe", "models", "packages"), Plan.duplicates),
     **dict.fromkeys(("compress", "expand"), Plan.compression),
-    **dict.fromkeys(("downloads", "sort", "unsort"), Plan.download_list),
+    **dict.fromkeys(("downloads", "sort", "unsort", "sorting"), Plan.download_list),
+    **dict.fromkeys(("automatic", "automatic run"), Plan.care),
+    "rule": Plan.rule_change,
+    "apps": Plan.applications,
+    "icloud": Plan.cloud,
+    "held": Plan.held,
     **dict.fromkeys(("ignore", "doctor", "setup", "watch", "reminders", "trash"), Plan.settings),
     "history": Plan.timeline,
     "cleanup": Plan.cleanup,

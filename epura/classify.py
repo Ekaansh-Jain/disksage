@@ -278,7 +278,8 @@ def classify(items: list[Item], use_ai: bool = True) -> list[Item]:
     return items
 
 
-def build_file_items(files: list[FileInfo], big_min: int) -> list[Item]:
+def build_file_items(files: list[FileInfo], big_min: int,
+                     hashes: dict | None = None) -> list[Item]:
     """Turn the raw file list into duplicate items + big loose-file items.
 
     Duplicates take precedence: an original copy is never listed (so it can't be
@@ -289,7 +290,7 @@ def build_file_items(files: list[FileInfo], big_min: int) -> list[Item]:
     items: list[Item] = []
     on_disk = {f.path: f.on_disk for f in files}
 
-    groups = dedup.find_duplicates([(f.path, f.size) for f in files])
+    groups = dedup.find_duplicates([(f.path, f.size) for f in files], hashes)
     dup_paths: set[str] = set()
     for group in groups:
         keep = group[0]

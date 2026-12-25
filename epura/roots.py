@@ -1,7 +1,7 @@
 """Where you keep your projects, when it isn't one of the usual places.
 
-epura looks for projects in ~/Desktop, ~/Documents, ~/Projects, ~/code, ~/dev
-and other common names (scan.PROJECT_ROOTS). `epura roots --add ~/clients`
+epura finds projects anywhere in your home folder, and looks for big files in
+~/Desktop, ~/Documents, ~/Projects, ~/code and other common names (scan.PROJECT_ROOTS). `epura roots --add ~/clients`
 adds a folder of your own, one per line in ~/.config/epura/roots.
 """
 

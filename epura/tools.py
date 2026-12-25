@@ -87,10 +87,21 @@ def _has_simctl() -> bool:
         return False
 
 
+@lru_cache
+def _has_hf_prune() -> bool:
+    """Only newer versions of `hf` have `cache prune`."""
+    try:
+        return subprocess.run(["hf", "cache", "prune", "--help"], capture_output=True,
+                              timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def available() -> list[NativeCleanup]:
-    """The cleanups whose tool is installed (for xcrun: that simctl is)."""
+    """The cleanups whose tool is installed and has the command."""
     return [c for c in NATIVE_CLEANUPS if shutil.which(c.tool)
-            and (c.tool != "xcrun" or _has_simctl())]
+            and (c.tool != "xcrun" or _has_simctl())
+            and (c.tool != "hf" or _has_hf_prune())]
 
 
 @dataclass(frozen=True)

@@ -2,10 +2,12 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,6 +49,7 @@ def home(monkeypatch, tmp_path):
         monkeypatch.setattr(history, "HISTORY_FILE", str(tmp_path / "history"))
         monkeypatch.setattr(downloads, "SORT_LOG", str(tmp_path / "sort.json"))
         monkeypatch.setattr(ignore, "IGNORE_PATH", str(tmp_path / "ignore"))
+        monkeypatch.setattr(projects, "HOME", str(tmp_path))
         monkeypatch.setattr(models, "CLONES_FILE", str(tmp_path / "clones"))
         monkeypatch.setattr(safety, "tracked_file_count", lambda p: 0)
         monkeypatch.setattr(safety, "in_synced_folder", lambda p: False)
@@ -198,7 +201,8 @@ def test_project_archive_remote_check_and_restore(home, monkeypatch):
         1,
         projects.GitState(remote="sample", head="version"),
     )
-    monkeypatch.setattr(projects, "find_projects", lambda roots: [project.path])
+    monkeypatch.setattr(projects, "find_projects", lambda roots=None: [project.path])
+    monkeypatch.setattr(projects, "survey", lambda *a: projects.Survey([project.path]))
     monkeypatch.setattr(projects, "measure", lambda paths: [project])
     assert preview("projects")[0]["size"] == 4096
     assert preview("slim")[0]["path"].endswith("node_modules")
@@ -343,3 +347,310 @@ def test_the_shared_scan_names_the_project_that_pins_a_version(monkeypatch, tmp_
     items, _ = desktop.findings({"root": str(tmp_path)})
     assert items[0].pinned == str(tmp_path / "app")
     assert "asks for this version" in items[0].why
+
+
+def safe_cache(home, name, kb=8):
+    path = home / name
+    path.mkdir()
+    (path / "data").write_bytes(b"x" * kb * 1024)
+    return scan.Item(str(path), kb * 1024, tier="safe", source="knowledge", label=name)
+
+
+@pytest.fixture
+def caches(home, monkeypatch):
+    items = [safe_cache(home, name) for name in ("one", "two")]
+    asked = []
+
+    def findings(options, progress=None, only=None):
+        asked.append(only)
+        return [i for i in items if os.path.exists(i.path)], 2
+
+    monkeypatch.setattr(desktop, "findings", findings)
+    return items, asked
+
+
+def test_cleanup_rechecks_only_what_was_picked_and_keeps_going(caches):
+    items, asked = caches
+    rows = preview("cleanup")
+    assert [r["group"] for r in rows] == ["Caches", "Caches"] and all(r["safe"] for r in rows)
+    Path(items[1].path, "new").touch()  # changed after the review
+    result = workspace.dispatch(
+        dict(
+            mode="cleanup",
+            ids=[r["id"] for r in rows],
+            paths=[r["path"] for r in rows],
+            confirm="yes",
+        )
+    )
+    assert asked == [None, {i.path for i in items}]
+    assert result["done"] == [r["id"] for r in rows if r["path"] == items[0].path]
+    assert "1 changed since review" in result["problems"][0]
+    assert not os.path.exists(items[0].path) and os.path.exists(items[1].path)
+    assert history.entries()[-1].action == "trashed"
+
+
+def test_a_cache_that_only_grew_is_still_the_one_reviewed(caches):
+    items, _ = caches
+    row = preview("cleanup")[0]
+    items[0].size += 5000
+    assert row["id"] in [r["id"] for r in preview("cleanup")]
+
+
+def test_deleting_right_away_is_its_own_reviewed_action(caches, monkeypatch):
+    items, _ = caches
+    row = next(r for r in preview("cleanup") if r["path"] == items[0].path)
+    assert row["action"] == "Move to Trash" and row["direct"] not in ("", row["id"])
+    monkeypatch.setattr(safety, "trash", lambda p: pytest.fail("asked to skip the Trash"))
+    result = workspace.dispatch(dict(mode="cleanup", ids=[row["direct"]], confirm="yes"))
+    assert result["done"] == [row["direct"]] and not os.path.exists(items[0].path)
+    assert history.entries()[-1].action == "deleted"
+    items[1].tier = "review"  # not a verified cache: there is no such shortcut
+    assert preview("cleanup")[0]["direct"] == ""
+
+
+def test_checking_a_few_folders_again_leaves_the_rest_unread(home, monkeypatch):
+    big, inner, other = (home / n for n in ("big", "big/inner", "other"))
+    for folder in (big, inner, other):
+        folder.mkdir()
+        (folder / "f").write_bytes(os.urandom(300_000))
+    monkeypatch.setattr(scan, "collect_candidates", lambda *a, **k: [str(big), str(inner), str(other)])
+    read = []
+    size = scan.dir_size
+    monkeypatch.setattr(
+        scan, "dir_size", lambda p, **k: read.append(p) or size(p, **k)
+    )
+    items = scan.scan_dirs(min_size=10**9, only={str(big)})
+    assert read == [str(big), str(inner)]
+    # Smaller than the limit by now, and still listed: it's the one you picked.
+    assert [i.path for i in items] == [str(big)]
+
+
+def test_native_sizes_fall_back_to_python(home, monkeypatch, tmp_path):
+    progress = scan.ScanProgress()
+    monkeypatch.delenv("EPURA_SIZER", raising=False)
+    assert desktop.native_sizes(["/a"], set(), progress) is None
+    tool = tmp_path / "sizer"
+    monkeypatch.setenv("EPURA_SIZER", str(tool))
+
+    def answer(text, code=0):
+        tool.write_text(f"#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' {text}\nexit {code}\n")
+        tool.chmod(0o755)
+        return desktop.native_sizes(["/a", "/b"], {"/a"}, progress)
+
+    good = """'{"files": 7, "bytes": 30}' '{"sizes": [10, 20]}'"""
+    assert answer(good) == [10, 20] and progress.files == 7
+    assert answer(good, code=1) is None
+    assert answer("""'{"sizes": [10]}'""") is None  # one is missing
+    assert answer("nonsense") is None
+
+
+def test_hashes_are_reused_only_for_unchanged_files(home, monkeypatch):
+    from epura import dedup
+
+    files = []
+    for name in ("a", "b"):
+        (home / name).write_bytes(b"same" * 3000)
+        files.append((str(home / name), 12000))
+    reads = []
+    real = dedup._hash
+    monkeypatch.setattr(
+        dedup, "_hash", lambda p, limit=None: reads.append((p, limit)) or real(p, limit)
+    )
+    cache = {}
+    assert len(dedup.find_duplicates(files, cache)) == 1
+    full = [p for p, limit in reads if limit is None]
+    assert len(full) == 2
+    reads.clear()
+    assert len(dedup.find_duplicates(files, cache)) == 1
+    assert not [p for p, limit in reads if limit is None]
+    old = os.stat(files[1][0])
+    data = bytearray(b"same" * 3000)
+    data[-1] = 0  # same length, same first 4 KB
+    Path(files[1][0]).write_bytes(data)
+    os.utime(files[1][0], ns=(old.st_atime_ns, old.st_mtime_ns))
+    assert dedup.find_duplicates(files, cache) == []
+
+
+def test_projects_come_with_what_can_be_done_to_them(home, monkeypatch):
+    folder = home / "project"
+    (folder / "node_modules").mkdir(parents=True)
+    project = projects.Project(
+        str(folder), 9000, [(str(folder / "node_modules"), 4096)], 1,
+        projects.GitState(remote="sample", head="version"),
+    )
+    monkeypatch.setattr(projects, "find_projects", lambda roots=None: [project.path, str(home / "x")])
+    monkeypatch.setattr(projects, "survey", lambda *a: projects.Survey([project.path, str(home / "x")]))
+    measured = []
+    monkeypatch.setattr(
+        projects, "measure", lambda paths, on_done=None: measured.append(paths) or [project]
+    )
+    rows = preview("manage")
+    assert [r["group"] for r in rows] == ["Project", "Build files", "Archive"]
+    assert rows[1]["tag"] == "node"
+    assert rows[0]["part"] == 4096 and rows[1]["parent"] == project.path
+    result = workspace.dispatch(
+        dict(mode="manage", ids=[rows[1]["id"]], paths=[rows[1]["path"]], confirm="yes")
+    )
+    assert result["done"] == [rows[1]["id"]] and not (folder / "node_modules").exists()
+    assert preview("history")[0]["name"] == "project / node_modules"
+    assert measured[-1] == [project.path]
+
+
+def test_each_model_is_listed_once_and_can_go_alone(home, monkeypatch):
+    monkeypatch.setattr(cli, "MB", 1000)
+    home = home.resolve()
+
+    def put(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(os.urandom(90_000))
+        return path
+
+    def link(path, to):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(to)
+
+    dirs = {k: home / k for k in ("ollama", "hub", "lmstudio")}
+    monkeypatch.setattr(models, "model_dirs", lambda: {
+        "ollama": str(dirs["ollama"]), "huggingface": str(dirs["hub"]),
+        "lmstudio": str(dirs["lmstudio"]),
+    })
+    folder = dirs["lmstudio"] / "maker" / "Llama-8B"
+    put(folder / "a.gguf")
+    put(folder / "b.gguf")
+    kept = put(dirs["lmstudio"] / "maker" / "Other" / "c.gguf")
+    repo = dirs["hub"] / "models--org--tiny"
+    put(repo / "blobs" / ("a" * 64))
+    # Newer Hugging Face versions keep every model's files in hub/blobs. That
+    # folder must never be offered as if it were one model.
+    shared = put(dirs["hub"] / "blobs" / "bc" / ("b" * 64))
+    link(dirs["hub"] / "models--org--linked" / "blobs" / ("b" * 64), shared)
+    put(dirs["ollama"] / "blobs" / ("sha256-" + "c" * 64))
+
+    rows = {r["name"]: r for r in preview("library")}
+    assert set(rows) == {"Llama-8B", "Other", "tiny", "linked", "Not used by any model"}
+    assert rows["Llama-8B"]["path"] == str(folder) and rows["Llama-8B"]["detail"] == "2 files"
+    assert rows["tiny"]["path"] == str(repo) and rows["tiny"]["action"]
+    assert not rows["linked"]["action"] and "shares" in rows["linked"]["blocked"]
+    assert not rows["Not used by any model"]["action"]
+    assert "Completed 1" in apply("library", [rows["Llama-8B"]])
+    assert not folder.exists() and kept.exists() and shared.exists()
+
+
+def test_an_older_hf_without_prune_is_not_offered(monkeypatch, tmp_path):
+    hf = tmp_path / "hf"
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    for code, offered in ((2, False), (0, True)):
+        hf.write_text(f"#!/bin/sh\nexit {code}\n")
+        hf.chmod(0o755)
+        tools._has_hf_prune.cache_clear()
+        assert ("hf" in [c.tool for c in tools.available()]) is offered
+    tools._has_hf_prune.cache_clear()
+
+
+def test_window_snapshots_do_not_push_out_older_ones(home, monkeypatch):
+    saved = []
+    monkeypatch.setattr(grew, "save", saved.append)
+    monkeypatch.setattr(grew, "take", lambda: pytest.fail("the window already measured"))
+    old = grew.Snapshot(time.time() - 60, 100, 50, {str(home): 0})
+    monkeypatch.setattr(grew, "load_all", lambda: [old])
+    snapshot = {"places": {str(home): 500_000_000}, "children": {}}
+    assert preview("grew", snapshot=snapshot)[0]["group"] == "Grew"
+    assert not saved
+    old.when -= workspace.SNAPSHOT_EVERY
+    preview("grew", snapshot=snapshot)
+    assert len(saved) == 1 and saved[0].places == {str(home): 500_000_000}
+
+
+def test_history_says_an_item_was_put_back_once(caches):
+    items, _ = caches
+    row = next(r for r in preview("cleanup") if r["path"] == items[0].path)
+    apply("cleanup", [row])
+    listed = preview("history")
+    assert listed[0]["name"] == "one" and listed[0]["action"] == "Put back"
+    apply("history", listed)
+    steps = sorted(r["step"] for r in preview("history"))
+    assert steps == ["restored", "undone"]
+
+
+def test_the_pipe_carries_only_json(monkeypatch, capsys):
+    import io
+
+    def dispatch(request, emit):
+        print("a stray message")
+        emit({"progress": {"files": 1}})
+        return {"rows": []}
+
+    monkeypatch.setattr(workspace, "dispatch", dispatch)
+    monkeypatch.setattr(desktop.migrate, "folders", lambda: None)
+    monkeypatch.setattr(config, "load", lambda: None)
+    out = sys.stdout
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"mode": "x", "stream": true}'))
+    try:
+        desktop.main()
+    finally:
+        sys.stdout = out
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert lines == [{"progress": {"files": 1}}, {"rows": []}]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Swift")
+def test_native_scanner_agrees_with_python(tmp_path):
+    """Same bytes as dir_size: nested folders left out, hard links counted once."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("xcrun"):
+        pytest.skip("needs the Command Line Tools")
+    main = tmp_path / "main.swift"
+    main.write_text("try Measure.main()\n")
+    tool = tmp_path / "sizer"
+    subprocess.run(
+        ["xcrun", "swiftc", str(desktop.SOURCE / "Scanner.swift"), str(main), "-o", str(tool)],
+        check=True, capture_output=True,
+    )
+    with tempfile.TemporaryDirectory(dir=Path.home()) as d:
+        a, b = Path(d, "a"), Path(d, "b")
+        (a / "in/deep").mkdir(parents=True)
+        b.mkdir()
+        for n, path in enumerate((a / "1", a / "in/2", a / "in/deep/3", b / "4")):
+            path.write_bytes(os.urandom(5000 * (n + 1)))
+        os.link(a / "1", b / "link")
+        os.symlink(a, b / "loop")
+        (a / "é ü").write_bytes(b"x" * 9000)
+        paths = [str(a), str(a / "in"), str(b), str(a / "1"), str(b / "loop"), str(b / "gone")]
+        stop = set(paths[:3])
+        seen = set()
+        want = [scan.dir_size(p, stop=stop, seen=seen) for p in paths]
+        os.environ["EPURA_SIZER"] = str(tool)
+        try:
+            got = desktop.native_sizes(paths, stop, scan.ScanProgress())
+        finally:
+            del os.environ["EPURA_SIZER"]
+        assert got == want
+
+
+@pytest.mark.parametrize(("listed", "chosen", "want"), [
+    ("", "", "-"),
+    ('1) ABC "Some Other Certificate"', "", "-"),
+    ('1) ABC "Epura Local Signing" (CSSMERR_TP_NOT_TRUSTED)', "", "Epura Local Signing"),
+    ('1) ABC "Epura Local Signing"', "Developer ID", "Developer ID"),
+])
+def test_a_local_certificate_signs_the_app_when_there_is_one(monkeypatch, listed, chosen, want):
+    monkeypatch.setenv("EPURA_SIGN_IDENTITY", chosen)
+    monkeypatch.setattr(
+        desktop.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout=listed, returncode=0)
+    )
+    assert desktop.signer() == want
+
+
+def test_a_refused_certificate_still_leaves_a_signed_app(monkeypatch, tmp_path):
+    used = []
+
+    def run(command, **kwargs):
+        used.append(command[3])
+        if command[3] != "-":
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(desktop.subprocess, "run", run)
+    desktop.sign(tmp_path / "Epura.app", "Epura Local Signing")
+    assert used == ["Epura Local Signing", "-"]

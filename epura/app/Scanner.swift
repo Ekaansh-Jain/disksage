@@ -1,0 +1,442 @@
+import Darwin
+import Foundation
+
+/// What a part of the disk is for. The storage bar and the disk map share
+/// these, so a color means the same thing everywhere.
+enum Kind: Int, CaseIterable, Codable {
+  case apps, developer, appData, documents, media, downloads, hidden, system
+
+  var title: String {
+    switch self {
+    case .apps: return "Applications"
+    case .developer: return "Developer"
+    case .appData: return "App Data"
+    case .documents: return "Documents"
+    case .media: return "Photos & Media"
+    case .downloads: return "Downloads"
+    case .hidden: return "Private Data"
+    case .system: return "macOS"
+    }
+  }
+
+  var note: String {
+    switch self {
+    case .apps: return "Apps in both Applications folders"
+    case .developer: return "Tools, SDKs, models and package caches"
+    case .appData: return "Caches, settings and data your apps keep in Library"
+    case .documents: return "Desktop, Documents and other folders in your home"
+    case .media: return "Files in Pictures, Music and Movies"
+    case .downloads: return "Your Downloads folder"
+    case .hidden:
+      return
+        "Mail, Messages, your Photos and Music libraries, sandboxed apps, snapshots and the Trash. Epura doesn’t read these."
+    case .system: return "The system itself, updates and virtual memory"
+    }
+  }
+}
+
+/// One folder (or one big file) on the disk. Sizes include everything inside.
+final class Node {
+  let name: String
+  let isFile: Bool
+  unowned let parent: Node?
+  let root: Int  // which starting folder it came from, in a fixed order
+  let base: String?  // full path, for starting folders only
+  fileprivate(set) var total: Int64 = 0
+  fileprivate(set) var kids: [Node] = []
+  var kind: Kind?
+
+  init(_ name: String, parent: Node?, root: Int, base: String? = nil, isFile: Bool = false) {
+    self.name = name
+    self.parent = parent
+    self.root = root
+    self.base = base
+    self.isFile = isFile
+  }
+
+  var path: String? {
+    if let base { return base }
+    guard let above = parent?.path else { return nil }
+    return above + "/" + name
+  }
+}
+
+/// Reads folders in bulk (getattrlistbulk returns hundreds of names and sizes
+/// per call) on several threads. It only ever reads names and sizes, never
+/// follows links, never leaves the startup disk and never downloads iCloud files.
+final class Scanner {
+  /// Libraries that macOS guards with a question of its own ("Epura would like to
+  /// access your photos"). Nothing in them can be cleaned, so they're never
+  /// opened. Kept in step with is_guarded in scan.py.
+  static func guarded(_ name: String, in folder: String) -> Bool {
+    switch name {
+    case "Photo Booth Library": return true
+    // The Music and TV apps' own folders: macOS guards all of them.
+    case "Music", "iTunes": return folder.hasSuffix("/Music")
+    case "TV": return folder.hasSuffix("/Movies")
+    case "com.apple.Music", "com.apple.TV": return folder.hasSuffix("/Library/Caches")
+    case "Photos": return folder.hasSuffix("/Library")
+    case "AddressBook", "CallHistoryDB", "CallHistoryTransactions":
+      return folder.hasSuffix("/Library/Application Support")
+    default:
+      let name = name.lowercased()
+      guard name.hasSuffix("library") else { return false }
+      return [
+        ".photoslibrary", ".photolibrary", ".aplibrary", ".migratedphotolibrary",
+        ".musiclibrary", ".tvlibrary",
+      ].contains { name.hasSuffix($0) }
+    }
+  }
+
+  static let bigFile: Int64 = 5_000_000  // smaller files count toward their folder only
+
+  private struct Link: Hashable {
+    let device: Int32
+    let inode: UInt64
+  }
+
+  private let state = NSCondition()
+  private var queue: [(Node, String)] = []
+  private var active = 0
+  private var stopped = false
+  private var links: [Link: (Node, String)] = [:]
+  private(set) var files = 0
+  private(set) var bytes: Int64 = 0
+  private var stop: Set<String> = []
+  private var keepsFiles = true
+
+  func cancel() {
+    state.lock()
+    stopped = true
+    state.broadcast()
+    state.unlock()
+  }
+
+  var cancelled: Bool { locked { stopped } }
+
+  func locked<T>(_ body: () -> T) -> T {
+    state.lock()
+    defer { state.unlock() }
+    return body()
+  }
+
+  func run(_ roots: [Node], stop: Set<String> = [], keepsFiles: Bool = true) {
+    self.stop = stop
+    self.keepsFiles = keepsFiles
+    queue = roots.reversed().compactMap { node in
+      guard let path = node.base else { return nil }
+      let place = path as NSString
+      return Self.guarded(place.lastPathComponent, in: place.deletingLastPathComponent)
+        ? nil : (node, path)
+    }
+    let workers = max(2, min(8, ProcessInfo.processInfo.activeProcessorCount - 1))
+    let group = DispatchGroup()
+    for _ in 0..<workers {
+      group.enter()
+      let thread = Thread {
+        self.work()
+        group.leave()
+      }
+      thread.qualityOfService = .userInitiated
+      thread.start()
+    }
+    group.wait()
+  }
+
+  private func work() {
+    let size = 256 * 1024
+    let buffer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
+    defer { buffer.deallocate() }
+    // IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, this thread, off.
+    _ = setiopolicy_np(3, 1, 1)
+    while true {
+      state.lock()
+      while queue.isEmpty && active > 0 && !stopped { state.wait() }
+      if queue.isEmpty || stopped {
+        state.broadcast()
+        state.unlock()
+        return
+      }
+      let (node, path) = queue.removeLast()
+      active += 1
+      state.unlock()
+      let found = read(node, path, buffer, size)
+      state.lock()
+      node.kids.append(contentsOf: found.kids)
+      node.kids.append(contentsOf: found.big)
+      add(found.bytes, to: node)
+      for (link, name, allocated) in found.links { count(link, node, path + "/" + name, allocated) }
+      files += found.files
+      bytes += found.bytes
+      for kid in found.kids { queue.append((kid, path + "/" + kid.name)) }
+      active -= 1
+      if !found.kids.isEmpty || active == 0 { state.broadcast() }
+      state.unlock()
+    }
+  }
+
+  private func add(_ size: Int64, to node: Node) {
+    guard size != 0 else { return }
+    var next: Node? = node
+    while let current = next {
+      current.total += size
+      next = current.parent
+    }
+  }
+
+  /// A file with several names counts once, always for the same name whichever
+  /// thread meets it first. Otherwise two scans of the same disk would differ.
+  private func count(_ link: Link, _ node: Node, _ path: String, _ size: Int64) {
+    guard let (owner, name) = links[link] else {
+      links[link] = (node, path)
+      bytes += size
+      return add(size, to: node)
+    }
+    if (node.root, path) < (owner.root, name) {
+      links[link] = (node, path)
+      add(-size, to: owner)
+      add(size, to: node)
+    }
+  }
+
+  private struct Found {
+    var kids: [Node] = []
+    var big: [Node] = []
+    var links: [(Link, String, Int64)] = []
+    var files = 0
+    var bytes: Int64 = 0
+  }
+
+  private static let device: Int32 = {
+    var info = stat()
+    return stat(NSHomeDirectory(), &info) == 0 ? info.st_dev : 0
+  }()
+
+  private func read(
+    _ node: Node, _ path: String, _ buffer: UnsafeMutableRawPointer, _ size: Int
+  ) -> Found {
+    var found = Found()
+    let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard fd >= 0 else { return single(node, path) }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_dev == Self.device else { return found }
+
+    var wanted = attrlist()
+    wanted.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+    wanted.commonattr =
+      attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(bitPattern: ATTR_CMN_NAME)
+      | attrgroup_t(ATTR_CMN_DEVID) | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_FILEID)
+    wanted.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
+    while !stopped {
+      let entries = getattrlistbulk(fd, &wanted, buffer, size, 0)
+      if entries <= 0 { break }
+      var entry = buffer
+      for _ in 0..<entries {
+        let length = Int(entry.loadUnaligned(as: UInt32.self))
+        var at = entry + 4
+        let returned = at.loadUnaligned(as: attribute_set_t.self)
+        at += MemoryLayout<attribute_set_t>.size
+        let reference = at.loadUnaligned(as: attrreference_t.self)
+        let text = at + Int(reference.attr_dataoffset)
+        at += MemoryLayout<attrreference_t>.size
+        let device = at.loadUnaligned(as: Int32.self)
+        at += 4
+        let type = at.loadUnaligned(as: UInt32.self)
+        at += 4
+        let inode = at.loadUnaligned(as: UInt64.self)
+        at += 8
+        entry += length
+        func name() -> String { String(cString: text.assumingMemoryBound(to: CChar.self)) }
+        if type == VDIR.rawValue {
+          let name = name()
+          if !stop.isEmpty && stop.contains(path + "/" + name) { continue }
+          if Self.guarded(name, in: path) { continue }
+          found.kids.append(Node(name, parent: node, root: node.root))
+        } else if type != VLNK.rawValue,
+          returned.fileattr & attrgroup_t(ATTR_FILE_ALLOCSIZE) != 0
+        {
+          let names = at.loadUnaligned(as: UInt32.self)
+          let allocated = (at + 4).loadUnaligned(as: Int64.self)
+          found.files += 1
+          if names > 1 {
+            found.links.append((Link(device: device, inode: inode), name(), allocated))
+          } else {
+            found.bytes += allocated
+            if keepsFiles && allocated >= Self.bigFile {
+              let file = Node(name(), parent: node, root: node.root, isFile: true)
+              file.total = allocated
+              found.big.append(file)
+            }
+          }
+        }
+      }
+    }
+    return found
+  }
+
+  /// A starting point that is a file, not a folder.
+  private func single(_ node: Node, _ path: String) -> Found {
+    var found = Found()
+    var info = stat()
+    guard node.base != nil, lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+      return found
+    }
+    let allocated = Int64(info.st_blocks) * 512
+    found.files = 1
+    if info.st_nlink > 1 {
+      let link = Link(device: info.st_dev, inode: UInt64(info.st_ino))
+      found.links.append((link, "", allocated))
+    } else {
+      found.bytes = allocated
+    }
+    return found
+  }
+}
+
+/// The whole startup disk: what Epura may read, sorted into kinds, plus what
+/// it can only weigh from outside.
+final class DiskMap {
+  // Other apps' private data. macOS asks before letting anyone in, so stay out.
+  // Kept in step with PRIVATE_LIBRARY in space.py.
+  static let privateLibrary: Set<String> = [
+    "Containers", "Group Containers", "Mail", "Messages", "Safari", "Cookies", "Calendars",
+    "Accounts", "IdentityServices", "Suggestions", "Reminders", "Passes",
+    "PersonalizationPortrait", "HomeKit", "Sharing", "Metadata", "Biome", "Daemon Containers",
+  ]
+
+  let scanner = Scanner()
+  let top: Node
+  private let home = NSHomeDirectory()
+  private var roots: [Node] = []
+  private(set) var kinds: [Kind: Node] = [:]
+
+  init() {
+    top = Node("Macintosh HD", parent: nil, root: 0)
+    for kind in Kind.allCases {
+      let node = Node(kind.title, parent: top, root: 0)
+      node.kind = kind
+      kinds[kind] = node
+      top.kids.append(node)
+    }
+    let manager = FileManager.default
+    func list(_ folder: String) -> [String] {
+      ((try? manager.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+    }
+    for name in list(home) where name != "Library" && name != ".Trash" {
+      let kind: Kind
+      switch name {
+      case "Applications": kind = .apps
+      case "Downloads": kind = .downloads
+      case "Movies", "Music", "Pictures": kind = .media
+      default: kind = name.hasPrefix(".") ? .developer : .documents
+      }
+      start(home + "/" + name, name, kind)
+    }
+    for name in list(home + "/Library") where !Self.privateLibrary.contains(name) {
+      let developer = ["Developer", "Android", "pnpm", "Python"].contains(name)
+      start(home + "/Library/" + name, name, developer ? .developer : .appData)
+    }
+    start("/Applications", "Applications", .apps)
+    start("/opt/homebrew", "Homebrew", .developer)
+    start("/usr/local", "/usr/local", .developer)
+    start("/Library", "Shared Library", .appData)
+  }
+
+  private func start(_ path: String, _ name: String, _ kind: Kind) {
+    guard let parent = kinds[kind] else { return }
+    let node = Node(name, parent: parent, root: roots.count, base: path)
+    parent.kids.append(node)
+    roots.append(node)
+  }
+
+  func scan() {
+    scanner.run(roots)
+    weighTheRest()
+  }
+
+  private func weighTheRest() {
+    let used = Disk.now().used
+    scanner.locked {
+      let system = ["/", "/System/Volumes/Preboot", "/System/Volumes/VM", "/System/Volumes/Update"]
+        .reduce(Int64(0)) { $0 + Disk.used(by: $1) }
+      let measured = top.total
+      let rest = max(0, used - measured)
+      kinds[.system]?.total = min(system, rest)
+      kinds[.hidden]?.total = max(0, rest - system)
+      top.total = measured + rest
+    }
+  }
+
+  /// The same places, one level deep, that `epura grew` compares.
+  func snapshot() -> [String: Any] {
+    var places: [String: Int64] = [:]
+    var children: [String: [String: Int64]] = [:]
+    scanner.locked {
+      for root in roots where root.base != "/Library" {
+        guard let path = root.base else { continue }
+        places[path] = root.total
+        let kids = root.kids.filter { $0.total >= 10_000_000 }
+        if !kids.isEmpty {
+          children[path] = Dictionary(kids.map { ($0.name, $0.total) }, uniquingKeysWith: +)
+        }
+      }
+    }
+    return ["places": places, "children": children]
+  }
+}
+
+struct Disk: Codable, Equatable {
+  var total: Int64
+  var free: Int64
+  var used: Int64 { max(0, total - free) }
+
+  static func now() -> Disk {
+    var info = statfs()
+    guard statfs(NSHomeDirectory(), &info) == 0 else { return Disk(total: 1, free: 0) }
+    let block = Int64(info.f_bsize)
+    return Disk(total: Int64(info.f_blocks) * block, free: Int64(info.f_bavail) * block)
+  }
+
+  /// Bytes one volume uses. Volumes share the disk's free space, so statfs can't say.
+  static func used(by volume: String) -> Int64 {
+    var wanted = attrlist()
+    wanted.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+    wanted.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_SPACEUSED)
+    var answer = [UInt8](repeating: 0, count: 16)
+    guard getattrlist(volume, &wanted, &answer, answer.count, 0) == 0 else { return 0 }
+    return answer.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: Int64.self) }
+  }
+}
+
+/// `Epura --measure`: the engine asks for the sizes of exact folders on stdin.
+enum Measure {
+  struct Job: Decodable {
+    let paths: [String]
+    let stop: [String]
+  }
+
+  static func main() throws {
+    let job = try JSONDecoder().decode(
+      Job.self, from: FileHandle.standardInput.readDataToEndOfFile())
+    let roots = job.paths.enumerated().map { Node($1, parent: nil, root: $0, base: $1) }
+    let scanner = Scanner()
+    let output = FileHandle.standardOutput
+    func send(_ value: [String: Any]) {
+      guard var line = try? JSONSerialization.data(withJSONObject: value) else { return }
+      line.append(10)
+      try? output.write(contentsOf: line)
+    }
+    let done = DispatchSemaphore(value: 0)
+    Thread.detachNewThread {
+      scanner.run(roots, stop: Set(job.stop), keepsFiles: false)
+      done.signal()
+    }
+    while done.wait(timeout: .now() + 0.15) == .timedOut {
+      let (files, bytes) = scanner.locked { (scanner.files, scanner.bytes) }
+      send(["files": files, "bytes": bytes])
+    }
+    send(["files": scanner.files, "bytes": scanner.bytes])
+    send(["sizes": roots.map(\.total)])
+  }
+}

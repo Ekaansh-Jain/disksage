@@ -19,6 +19,8 @@ import os
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
+from . import kinds
+
 HOME = os.path.expanduser("~")
 
 
@@ -381,7 +383,8 @@ def look_up(path: str) -> Hit | None:
             return Hit(r.tier, r.label, r.why)
         if r.name_glob and fnmatch(base, r.name_glob):
             return Hit(r.tier, r.label, r.why)
-    return None
+    made = kinds.describe(path)
+    return Hit("review", *made) if made else None
 
 
 # Large loose files aren't caches — they're YOUR data. We classify them by

@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import shutil
+import threading
+import time
 from argparse import Namespace
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -21,6 +25,7 @@ from . import (
     grew,
     history,
     ignore,
+    kinds,
     llm,
     models,
     need,
@@ -34,14 +39,17 @@ from . import (
 )
 from .classify import human, tilde
 
+SNAPSHOT_EVERY = 6 * 3600
+
 
 def stamp(path):
     return desktop.identity(path) if path and os.path.lexists(path) else ""
 
 
 class Plan:
-    def __init__(self, request):
+    def __init__(self, request, emit=None):
         self.request = request
+        self.emit = emit
         self.mode = request["mode"]
         self.root = os.path.realpath(request["root"]) if request.get("root") else ""
         if self.root and not os.path.isdir(self.root):
@@ -54,8 +62,13 @@ class Plan:
         self.run = history.Run(self.mode)
         self.records = {}
         self.selected = set(request.get("ids", []))
+        # Before anything is removed only these are looked at again, not the
+        # whole disk. The window names them; what they are is worked out here.
+        self.only = set(request.get("paths", [])) or None if self.selected else None
         self.groups = []
         self.cloned = False
+        self.live = False  # send rows as they're found, not all at the end
+        self.titles = {}
 
     def add(
         self,
@@ -70,7 +83,11 @@ class Plan:
         extra="",
         blocked="",
         original="",
+        also=None,
+        **about,
     ):
+        """List one thing. `also` is a second (action, fn) offered for it, as a
+        separate reviewed operation; `about` only informs the window."""
         if blocked:
             action = ""
         # Do not trust a path or command supplied by the window. Match the complete
@@ -78,8 +95,8 @@ class Plan:
         key = [self.mode, title, path, group, action, original, extra]
         if action:
             key.extend([stamp(path), stamp(original)])
-        token = hashlib.sha256(json.dumps(key).encode()).hexdigest()
-        self.rows[token] = dict(
+        token = self.token(key)
+        row = self.rows[token] = dict(
             id=token,
             name=title,
             detail=detail,
@@ -89,16 +106,55 @@ class Plan:
             action=action,
             blocked=blocked,
             original=original,
+            **dict(direct="", safe=False, step="", when=0.0, part=0, tag="", parent="") | about,
         )
         if action and fn:
             self.actions[token] = fn
             self.checks[token] = (path, original, key[-2:])
+            if also:
+                key[4] = also[0]
+                row["direct"] = second = self.token(key)
+                self.actions[second] = also[1]
+                self.checks[second] = self.checks[token]
+                self.titles[second] = title
+        self.titles[token] = title
+        if self.emit and self.live:
+            self.emit({"row": row})
         return token
+
+    @staticmethod
+    def token(key):
+        return hashlib.sha256(json.dumps(key).encode()).hexdigest()
+
+    @contextmanager
+    def reporting(self, progress):
+        """Send running counts to the window while a scan works."""
+        if not self.emit:
+            yield
+            return
+        done = threading.Event()
+
+        def tell():
+            while not done.wait(0.15):
+                self.emit({"progress": {"files": progress.files, "bytes": progress.bytes}})
+
+        thread = threading.Thread(target=tell, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            done.set()
+            thread.join()
+
+    def step(self, note, done, of):
+        if self.emit:
+            self.emit({"progress": {"note": note, "done": done, "of": of}})
 
     def apply(self):
         if self.request.get("confirm") != "yes" or not self.selected:
             raise ValueError("Review and confirm a selection first.")
-        if not self.selected <= self.actions.keys():
+        gone = self.selected - self.actions.keys()
+        if gone == self.selected:
             raise ValueError("The selection changed since review. Refresh and review it again.")
         if self.mode == "downloads":
             chosen = [f for token, f in self.groups if token in self.selected]
@@ -106,7 +162,9 @@ class Plan:
                 raise ValueError("You selected every copy. Keep one copy of each file.")
         before = cli._free_bytes()
         messages = []
-        done = 0
+        finished = []
+        if gone:
+            messages.append(f"{len(gone)} changed since review and stayed in place.")
         try:
             for token, fn in self.actions.items():
                 if token not in self.selected:
@@ -118,13 +176,14 @@ class Plan:
                     note = fn()
                     if note:
                         messages.append(str(note))
-                    done += 1
+                    finished.append(token)
                 except Exception as exc:
-                    messages.append(f"{self.rows[token]['name']} — {exc}")
+                    messages.append(f"{self.titles[token]} — {exc}")
+                self.step(self.titles[token], len(finished), len(self.selected))
         finally:
             cli._invalidate_scan()
         delta = cli._free_bytes() - before
-        result = f"Completed {done} of {len(self.selected)}."
+        result = f"Completed {len(finished)} of {len(self.selected)}."
         if delta > 0 and self.mode not in {
             "setup",
             "ignore",
@@ -135,7 +194,12 @@ class Plan:
             "restore",
         }:
             result += f" Free space increased by {human(delta)}."
-        return {"result": "\n".join([result, *messages])}
+        return {
+            "result": "\n".join([result, *messages]),
+            "done": finished,
+            "problems": messages,
+            "freed": max(0, delta),
+        }
 
     def remove(self, item, permanent=False, project=None):
         path = item.path
@@ -165,12 +229,15 @@ class Plan:
                 branch=project.git.branch if project else "",
             )
 
-    def file(self, item, group, detail="", *, permanent=False, project=None, nested=None):
+    def file(
+        self, item, group, detail="", *, permanent=False, project=None, nested=None, blocked="",
+        **about
+    ):
         path = item.path
         name = item.label or Path(path).name
         if item.kind != "dir" or item.source == "unknown":
             name = os.path.basename(path)
-        elif group == "Projects":
+        elif group in ("Projects", "Project build files", "Build files"):
             name = f"{Path(path).parent.name} / {Path(path).name}"
         action = "Archive" if project else "Delete permanently" if permanent else "Move to Trash"
         return self.add(
@@ -181,10 +248,97 @@ class Plan:
             group,
             action,
             partial(self.remove, item, permanent, project),
-            blocked=desktop.blocked(item, nested or set()),
+            blocked=blocked or desktop.blocked(item, nested or set()),
             original=item.original,
-            extra=[item.size, item.tier, [project.git.head, project.git.remote] if project else ""],
+            # Not the size: caches grow by the minute. The identity and what
+            # epura knows about the item must still match.
+            extra=[item.tier, [project.git.head, project.git.remote] if project else ""],
+            **about,
         )
+
+    def cleanup(self):
+        """The window's one list of what can go, each thing under one heading."""
+        progress = scan.ScanProgress()
+        with self.reporting(progress):
+            items, count = desktop.findings(self.request, progress, self.only)
+        stores = cli._model_stores()
+        nested = {str(p) for i in items for p in Path(i.path).parents}
+        self.summary = f"{count:,} files scanned"
+        for item in sorted(items, key=lambda i: -i.size):
+            also = None
+            if cli._deletes_directly(item):
+                also = ("Delete permanently", partial(self.remove, item, True))
+            self.file(
+                item,
+                desktop.section(item, stores),
+                nested=nested,
+                also=also,
+                safe=cli._default_checked(item),
+                step=need.step_of(item, stores, cli.REBUILDABLE, cli._is_stale) or "",
+                when=item.touched,
+            )
+
+    def manage(self):
+        """Projects with what can be done to each, measured once."""
+        roots = [self.root] if self.root else None
+        looked = projects.survey(roots, self.request.get("places", ()))
+        kept = set(projects.kept_envs())
+        paths, envs = looked.projects, looked.envs
+        for place in looked.closed:
+            self.add(os.path.basename(place), path=place, group="Closed")
+        if self.only is not None:
+            envs = [e for e in envs if e in self.only]
+            paths = [p for p in paths if any(o == p or o.startswith(p + "/") for o in self.only)]
+        count = itertools.count(1)
+        outside = {}
+        found = projects.measure(
+            paths, on_done=lambda p: self.step(p.name, next(count), len(paths))
+        )
+        for project in found:
+            self.add(
+                project.name,
+                commands._git_cell(project),
+                project.size,
+                project.path,
+                "Project",
+                blocked=project.look_only,
+                part=project.rebuildable_bytes,
+                when=project.touched,
+            )
+            if data := projects.app_data(project.path):
+                if data not in outside:
+                    outside[data] = scan.dir_size(data)
+                self.add(tilde(data), size=outside[data], path=data, group="App data",
+                         parent=project.path, extra=project.path)
+            for item in commands._project_items(project):
+                kind = (
+                    "node"
+                    if os.path.basename(item.path) == "node_modules"
+                    else "python"
+                    if kinds.is_env(item.path)
+                    else "build"
+                )
+                self.file(
+                    item, "Build files", parent=project.path, when=project.touched, tag=kind
+                )
+            if project.archivable:
+                self.file(
+                    scan.Item(project.path, project.size, label=project.name),
+                    "Archive",
+                    "Verify the remote, then move to the Trash",
+                    project=project,
+                    parent=project.path,
+                )
+
+        for env in envs:
+            about = projects.Project(
+                env, rebuildable=[(env, scan.dir_size(env))], touched=projects.env_last_used(env)
+            )
+            for item in commands._project_items(about):
+                self.file(
+                    item, "Build files", parent=about.path, when=about.touched, tag="python",
+                    blocked="" if env in kept else projects.look_only(env),
+                )
 
     def overview(self):
         items, count = desktop.findings(self.request)
@@ -268,6 +422,60 @@ class Plan:
             models.record_clone(self.records, keep.path, copy.path)
             self.cloned = True
 
+    def library(self):
+        """Each AI model once, however many files it has. One that has a folder to
+        itself can go to the Trash; the rest need the app that keeps them."""
+        dirs = {k: os.path.realpath(v) for k, v in models.model_dirs().items()}
+        found = {}
+        for f in models.all_model_files(cli.MB):
+            for name in f.names[:1] or ("Not used by any model",):
+                found.setdefault((f.store, name), []).append(f)
+        for (store, name), files in found.items():
+            if sum(f.on_disk for f in files) < 50 * cli.MB:
+                continue  # a tokenizer somebody looked at, not a model
+            home, path, why = dirs[store], "", ""
+            if store == "ollama":
+                why = f"Ollama shares files between models. Remove it with: ollama rm {name}"
+            else:
+                inside = os.path.relpath(files[0].path, home).split(os.sep)
+                own = inside[:1] if store == "huggingface" else inside[:-1]
+                # Hugging Face can keep every model's files in one shared
+                # folder, hub/blobs. Only a folder named for this model is its own.
+                named = store == "lmstudio" or own[0].endswith("--" + name.replace("/", "--"))
+                if own and own[0] != os.pardir and named:
+                    path = os.path.join(home, *own)
+                if not path or any(
+                    len(f.names) > 1 or not f.path.startswith(path + os.sep) for f in files
+                ):
+                    path, why = "", (
+                        "Its files are in a folder it shares with other models, "
+                        "so it can’t be removed on its own."
+                    )
+            size = sum(f.on_disk for f in files)
+            title = name.split("/")[-1]
+            detail = files[0].file_name if len(files) == 1 else f"{len(files)} files"
+            if why:
+                self.add(
+                    title, detail, size, files[0].path, models.STORE_NAMES[store], blocked=why
+                )
+            else:
+                item = scan.Item(path, size, label=title, why=detail or name)
+                self.file(item, models.STORE_NAMES[store])
+        for k in models.keepers(owners=projects.find_projects()):
+            self.add(
+                k.name,
+                f"{k.files} model file{'' if k.files == 1 else 's'}",
+                k.size,
+                k.path,
+                "Other apps" if k.is_app else "Your folders",
+                blocked=(
+                    f"{k.name} keeps these for itself and may need them, so remove them from there."
+                    if k.is_app
+                    else "Epura can’t tell whether you could download these again. Open the "
+                    "folder to decide."
+                ),
+            )
+
     def duplicates(self):
         if self.mode == "packages":
             envs = packages.environments([self.root] if self.root else None)
@@ -328,6 +536,9 @@ class Plan:
         if self.root and (reason := compress.refuse(self.root)):
             raise ValueError(reason)
         places = commands._compress_places(Namespace(paths=[self.root] if self.root else []))
+        if self.only is not None:
+            places = [p for p in places if p.path in self.only]
+        self.live = True
         running = compress.running_apps()
         self.summary = (
             "Storing files plain again uses more space."
@@ -338,8 +549,9 @@ class Plan:
             self.summary = (
                 "No eligible folders found. Choose a tool or application folder to measure."
             )
-        for pl in places:
-            if not undo:
+        for n, pl in enumerate(places):
+            self.step(pl.label, n, len(places))
+            if not undo and self.only is None:
                 compress.measure(pl, compress.app_skips(pl, running))
             detail = "Unpack files in place" if undo else f"{human(pl.bytes)} measured"
             if pl.skipped:
@@ -352,7 +564,8 @@ class Plan:
                 "Folder",
                 "Expand" if undo else "Compress",
                 partial(self.compress_one, pl, undo),
-                blocked="" if undo or pl.saving else "No estimated saving",
+                blocked="" if undo or pl.saving or self.only is not None else "Nothing to save here",
+                part=pl.bytes,
             )
 
     def project_list(self):
@@ -406,16 +619,32 @@ class Plan:
     def timeline(self):
         for run in history.runs():
             undoable = run.can_undo()
+            back = run.restored()
+            taken = {e.path for e in run.items if e.action != "restored"}
             for n, e in enumerate(run.items):
+                if e.action == "restored" and e.path in taken:
+                    continue  # said on the item itself, as "undone"
+                name = Path(e.path).name
+                # "npm cache" says more than "_cacache"; a file's own name says it all.
+                known = e.label and ("/Library/" in e.path or not Path(e.path).suffix)
+                if e.action == "ran":
+                    name = e.path
+                elif name in cli.REBUILDABLE or name in kinds.MADE:
+                    name = f"{Path(e.path).parent.name} / {name}"
+                elif known and e.command != "downloads":
+                    name = e.label
                 self.add(
-                    Path(e.path).name or e.path,
-                    f"{e.action.capitalize()} · {run.command}",
+                    name,
+                    "" if e.action == "ran" else tilde(e.path),
                     abs(e.bytes),
                     e.path,
                     commands._when(e.time),
                     "Put back" if e in undoable else "",
                     partial(self.restore, e),
                     extra=[e.run, n, stamp(e.trash_path)],
+                    when=e.time,
+                    tag=e.run,
+                    step="undone" if e.path in back and e.action != "restored" else e.action,
                 )
 
     def download_list(self):
@@ -453,7 +682,10 @@ class Plan:
         else:
             for f in files:
                 item = scan.Item(f.path, f.on_disk, kind="file", label=f.kind, original=f.original)
-                self.groups.append((self.file(item, f.kind, cli._download_note(f)), f))
+                token = self.file(
+                    item, f.kind, cli._download_note(f), when=f.last_seen, tag=f.group, safe=f.ticked
+                )
+                self.groups.append((token, f))
 
     @staticmethod
     def sort(src, dst, root):
@@ -470,8 +702,13 @@ class Plan:
     def growth(self):
         since = commands._since_days(self.request.get("value"))
         snapshots = grew.load_all()
-        now = grew.take()
-        grew.save(now)
+        now = self.measured() or grew.take()
+        # The window measures at every launch. Saving each time would push the
+        # older snapshots out, and with them anything to compare with.
+        if not self.request.get("snapshot") or not snapshots or (
+            now.when - snapshots[-1].when > SNAPSHOT_EVERY
+        ):
+            grew.save(now)
         self.series = [[s.when, s.free] for s in [*snapshots, now][-90:]]
         base = grew.baseline(snapshots, now.when, since)
         if base is None:
@@ -489,7 +726,26 @@ class Plan:
                 abs(c.delta),
                 c.path,
                 "Grew" if c.delta > 0 else "Shrank",
+                when=base.when,
             )
+
+    def measured(self):
+        """The sizes the window's disk map just measured, so the same folders
+        aren't read twice. Only ever compared and shown."""
+        data = self.request.get("snapshot")
+        if not data:
+            return None
+        usage = shutil.disk_usage(grew.HOME)
+        return grew.Snapshot(
+            time.time(),
+            usage.free,
+            usage.used,
+            {str(k): int(v) for k, v in data["places"].items()},
+            {
+                str(k): {str(n): int(v) for n, v in kids.items() if v >= grew.CHILD_MIN}
+                for k, kids in data["children"].items()
+            },
+        )
 
     def why(self):
         r = space.report()
@@ -667,13 +923,16 @@ HANDLERS = {
     **dict.fromkeys(("downloads", "sort", "unsort"), Plan.download_list),
     **dict.fromkeys(("ignore", "doctor", "setup", "watch", "reminders", "trash"), Plan.settings),
     "history": Plan.timeline,
+    "cleanup": Plan.cleanup,
+    "manage": Plan.manage,
+    "library": Plan.library,
     "grew": Plan.growth,
     "why": Plan.why,
 }
 
 
-def dispatch(request):
-    plan = Plan(request)
+def dispatch(request, emit=None):
+    plan = Plan(request, emit)
     handler = HANDLERS[plan.mode]
     handler(plan)
     if request.get("ids"):

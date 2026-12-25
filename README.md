@@ -48,25 +48,29 @@ epura was called disksage until version 0.6. `pip install disksage` still works 
 
 If you installed the CLI, `epura app` opens the standalone app in Applications. When no standalone app is installed, it can build a Python-linked copy in `~/Applications` using Apple's Command Line Tools. Only that development copy needs the original Python environment. Run `epura app` again after updating it.
 
-The gauge shows usage on the volume containing your home folder. The colored bar breaks down scan results, including protected items. Click a category to filter, expand a row for the explanation and Finder actions, or use the toolbar to choose a folder, refresh (⌘R), search or export JSON.
+macOS asks once before Epura may read Desktop, Documents and Downloads. An app you build yourself asks again after every update, because its signature changes. To stop that, create a code signing certificate named “Epura Local Signing” in Keychain Access (Certificate Assistant → Create a Certificate → Self-Signed Root, Code Signing). `epura app` uses it when it’s there.
+
+Every screen starts with one number and a bar that shows what it's made of. Below it are the things you can do, then the items in groups. Green means safe to remove, amber means look first and grey means Epura leaves it alone. Click an item to see where it is, why it's listed and what else you can do with it. The last results appear at once when you open the app, and a fresh scan runs behind them.
 
 | In the app | What you can do |
 | --- | --- |
-| Overview | Review files, caches, duplicates and old dependencies. Adjust thresholds and AI labeling in Scan Options. |
-| Space Explorer | Inspect volumes, snapshots, large folders and purgeable space. Changes records a snapshot and charts available space over time. |
-| Free Space Plan | Enter a target like `30 GB` and review the lowest-cost suggestions. |
-| Downloads | Find copies, old installers and incomplete downloads, organize files by kind or undo sorting. |
-| Projects | Inspect Git status, remove rebuildable folders, archive idle projects after remote verification or restore them. |
-| Deduplication | Inspect local models and share identical model or package files with APFS clones. |
-| Compression | Estimate savings, compress in place or expand a selected folder. |
-| Docker, Xcode and Tool Caches | Review individual resources and cleanup commands for installed tools. |
-| History | Inspect changes from either interface, restore available items or separately review emptying Trash. |
-| Reminders | Set a weekly or monthly report, turn it off or measure changes now. |
-| Settings | Edit exclusions, configure local or cloud providers and check local servers. |
+| Overview (⌘1) | See the disk by kind, how much each way of making room would free, free space over time and which folders grew. |
+| Disk Map (⌘2) | Explore folders as rings. Click to go in, click the center to go back, right-click to show in Finder. |
+| **Make Room** | |
+| Clean Up (⌘3) | Go through what is safe to remove, what to check first and what isn't touched. **Choose Amount…** picks the least painful items for a target. **Ask AI about unknown folders** appears when there are some, and sets up AI labels. |
+| Downloads (⌘4) | Remove extra copies, used installers and files you haven't opened in 3 months. **Sort files into folders** shows its plan first and can be undone. |
+| Compress (⌘5) | Store tools and apps smaller, and share identical package files. |
+| **Developer** | |
+| AI Models (⌘6) | See each Ollama, LM Studio and Hugging Face model, and the models that other apps and your projects keep. You can remove LM Studio models one at a time, and keep one copy of a model that several apps store. Remove an Ollama model with `ollama rm`. |
+| Venvs & Packages (⌘7) | Remove Python environments, `node_modules` and build output from projects you're done with. |
+| Projects (⌘8) | Check each project's size and Git status, or archive idle ones whose Git remote has everything. |
+| Docker & Tools (⌘9) | Remove Docker images and old Xcode files, or let Homebrew, uv and conda clean up after themselves. |
+| History (⌘0) | See each day's changes from the app or the terminal, put items back, or empty the Trash. |
+| Settings (⌘,) | Set a reminder, list limits, exclusions and AI labels. |
 
-**Review before changing files.** Check the items you want, choose **Review**, inspect each action and type `yes` to confirm. The app checks your choices against a fresh plan. Close the review to leave files alone. Overview defaults to Trash, with a separate option for permanently deleting verified caches. Emptying Trash affects everything in Finder’s Trash. Tool commands, including Docker volume removal, can also permanently remove data.
+**Nothing changes without a confirmation.** Tick items and click the button at the bottom. A sheet lists them and marks any that can't be undone in red. Files go to the Trash by default. Verified caches can be deleted right away if you turn that on. Each item is checked again just before it moves: one that changed in the meantime is skipped and reported, and the rest go ahead. Emptying the Trash affects everything in Finder's Trash. Cleanup commands for tools such as Docker can also remove data for good.
 
-The app keeps synced folders locked for removal. Scans use built-in rules unless you enable AI labeling in Scan Options. When enabled, the configured provider receives unknown paths and sizes. File contents stay on your Mac. The app uses the same settings, scan exclusions and history as the terminal. Exported reports contain local paths.
+The app never removes anything from synced folders, including build files that the terminal command can delete there. Scans use built-in rules unless you turn on AI labels in Clean Up or Settings. When enabled, the provider you configured receives unknown paths and sizes. File contents stay on your Mac. The app uses the same exclusions and history as the terminal. Exported lists contain local paths.
 
 ## Use
 
@@ -166,7 +170,11 @@ The order is: what's already in the Trash, caches, extra copies of files, rebuil
   thesis-code                193.7 MB    25.4 MB  39 days ago    1 uncommitted · 3 unpushed
 ```
 
-epura looks in `~/Desktop`, `~/Documents`, `~/Projects`, `~/Developer`, `~/code`, `~/dev`, `~/src`, `~/workspace` and other common names. `epura roots` lists the ones you have, and `epura roots --add DIR` adds your own. A project whose files are partly in iCloud says so, and epura never downloads them to look.
+epura looks in every folder of your home folder, whatever it's called, except `~/Library`, `~/Applications` and hidden folders. SDKs and package managers kept there (Flutter, Homebrew, conda, the Android SDK) aren't listed as projects. If macOS keeps epura out of a folder, the app says so. `epura projects --everywhere`, or the switches in the app's settings, also look in hidden folders (Git repositories only), apps' own folders and external drives. What's found there is only shown: epura never removes anything from those places. A project whose files are partly in iCloud says so, and epura never downloads them to look.
+
+A folder counts as a project if it's in version control or has its language's own files: Node, Python, Rust, Go, Java, Kotlin, Swift and Xcode, Flutter, .NET, Unity, Unreal, Godot, PHP, Ruby, Elixir, Haskell, C and C++, Arduino, Terraform and more. Notebooks, LaTeX, a virtualenv, a file such as `app.py` or a few source files side by side count too, when there's no other project inside. [`epura/kinds.py`](epura/kinds.py) has the whole list, and adding a kind is one line.
+
+Folders with everyday names (`bin`, `vendor`, `Library`) are build output only when the file they rebuild from is right beside them. When nothing beside a virtualenv lists its packages, epura says so and never ticks it for you, because only the virtualenv knows what was installed.
 
 - `--slim` removes only what rebuilds itself (`node_modules`, virtualenvs whatever their name, `target`, build output). Your code and data stay. Projects untouched for a month start ticked.
 - `--archive` moves a whole project to the Trash, but only when git has all of it: a remote, nothing uncommitted, no commits missing from the remote on any branch, no stash, no linked worktrees, and nothing ignored that isn't rebuildable (`.env`, `data/`, `models/` block it). It's offered only after 90 days without changes, and epura asks the remote itself that it has the current commit before anything moves.
@@ -269,7 +277,7 @@ What you can do
   2. Run `epura` to clear caches and old project folders in the places above.
 ```
 
-It takes about half a minute, and only reads. It never opens other apps' private data (Mail, Messages, `~/Library/Containers`), so that part is shown as one unmeasured total. Docker's reclaimable space and old Xcode simulators are listed when you have them.
+It takes about half a minute, and only reads. It never opens other apps' private data (Mail, Messages, `~/Library/Containers`) or your Photos and Music libraries, so that part is shown as one unmeasured total. Docker's reclaimable space and old Xcode simulators are listed when you have them.
 
 ## A monthly reminder
 

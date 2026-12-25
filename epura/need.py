@@ -24,6 +24,8 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from . import kinds
+
 STEPS = (
     ("trash", "already in the Trash", "gone for good: the Trash can't be undone"),
     ("cache", "caches that rebuild themselves", "nothing lost"),
@@ -43,8 +45,8 @@ IN_USE_SECONDS = 24 * 3600
 COST = {key: cost for key, _, cost in STEPS}
 TITLE = {key: title for key, title, _ in STEPS}
 
-_TOOLING_LABELS = ("Old Node version", "Old Python version", "Old Rust toolchain",
-                   "Xcode device support", "Android system images", "Simulator caches")
+TOOLING_LABELS = ("Old Node version", "Old Python version", "Old Rust toolchain",
+                  "Xcode device support", "Android system images", "Simulator caches")
 
 
 @dataclass
@@ -108,12 +110,14 @@ def step_of(it, model_stores: set[str], rebuildable: set[str], stale) -> str | N
     if it.tier != "review" or it.source != "knowledge" or it.kind != "dir":
         return None
     name = os.path.basename(it.path)
+    if kinds.irreplaceable(it.path):
+        return None           # nothing lists what was in this virtualenv
     if name in rebuildable:
         touched = getattr(it, "touched", 0.0)
         if touched and time.time() - touched < IN_USE_SECONDS:
             return None
         return "stale" if stale(it) else "recent"
-    if it.label.startswith(_TOOLING_LABELS):
+    if it.label.startswith(TOOLING_LABELS):
         return "tooling"
     real = os.path.realpath(it.path)
     if any(real == s or real.startswith(s + os.sep) for s in model_stores):

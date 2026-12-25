@@ -18,18 +18,25 @@ history, so `epura projects --restore NAME` brings it back.
 
 from __future__ import annotations
 
+import contextlib
+import glob
+import json
 import os
+import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import icloud, ignore, tools
+from . import icloud, ignore, kinds, tools
+from . import roots as extra_roots
 from .scan import (
     CRUFT_DIR_NAMES,
-    PROJECT_MARKERS,
+    HOME,
+    PROJECT_ROOTS,
     dir_size,
     is_dataless,
+    is_guarded,
     is_package,
     is_project_output,
     once_each,
@@ -37,7 +44,8 @@ from .scan import (
     project_roots,
 )
 
-MAX_DEPTH = 4               # how deep below a project root a project can sit
+VOLUMES = "/Volumes"
+MAX_DEPTH = 8               # how deep below a project root a project can sit
 ARCHIVE_DAYS = 90           # untouched this long before archiving is offered
 SLIM_DAYS = 30              # stale enough to pre-tick slimming
 
@@ -105,6 +113,7 @@ class Project:
     rebuildable: list[tuple[str, int]] = field(default_factory=list)
     touched: float = 0.0
     git: GitState | None = None
+    look_only: str = ""       # why nothing here is offered for removal
 
     @property
     def name(self) -> str:
@@ -120,7 +129,7 @@ class Project:
 
     @property
     def archivable(self) -> bool:
-        return bool(self.git and self.git.safe and self.idle_days >= ARCHIVE_DAYS)
+        return bool(not self.look_only and self.git and self.git.safe and self.idle_days >= ARCHIVE_DAYS)
 
     def why_not_archivable(self) -> str:
         if not self.git:
@@ -134,56 +143,255 @@ class Project:
 
 # ---- finding projects ----
 
-def _is_project(path: str, names: set[str]) -> bool:
-    return ".git" in names or any(m in names for m in PROJECT_MARKERS if "/" not in m)
+# Folders in your home that hold apps' data or installed apps, not projects.
+_NOT_PLACES = {"Library", "Applications", "node_modules"}
+# Where tools keep virtualenvs away from the projects that use them.
+_ENV_PLACES = ("", ".virtualenvs", ".venvs", ".local/share/virtualenvs", ".conda/envs",
+               "Library/Caches/pypoetry/virtualenvs", ".pyenv/versions/*/envs",
+               "miniconda3/envs", "anaconda3/envs", "miniforge3/envs", "mambaforge/envs",
+               "micromamba/envs", "opt/anaconda3/envs", "opt/miniconda3/envs")
+# More folders than this side by side is a dataset or an archive, not projects.
+_TOO_MANY = 2000
 
 
-def find_projects(roots: list[str] | None = None) -> list[str]:
-    """Project folders under your project roots. A project inside another
-    (a monorepo's packages) belongs to the outer one."""
+@dataclass
+class Survey:
+    projects: list[str] = field(default_factory=list)
+    envs: list[str] = field(default_factory=list)     # virtualenvs no project here owns
+    closed: list[str] = field(default_factory=list)   # places macOS wouldn't let us look in
+
+
+def _is_place(path: str) -> bool:
+    """A folder things are kept in (Desktop, ~/code), so never one project, even
+    with a package.json somebody left in it by accident."""
+    return path == HOME or os.path.dirname(path) == HOME and (
+        path in PROJECT_ROOTS or os.path.basename(path) in
+        {"Downloads", "Pictures", "Movies", "Music", "Public"}) or path in extra_roots.extra()
+
+
+def _holds_repos(entries) -> bool:
+    """True when at least two of the folders here are repositories of their own."""
+    count = 0
+    for e in entries:
+        with contextlib.suppress(OSError):
+            if e.is_dir(follow_symlinks=False) and e.name not in CRUFT_DIR_NAMES:
+                count += os.path.lexists(os.path.join(e.path, ".git"))
+    return count > 1
+
+
+def kept_envs() -> list[str]:
+    """Virtualenvs in the places conda, Poetry, Pipenv and others keep them."""
     found = []
-    for root in once_each(roots if roots is not None else project_roots(),
-                          follow_symlinks=True):
-        if not os.path.isdir(root):
-            continue
-        stack = [(root, 0)]
+    for place in _ENV_PLACES:
+        for env in glob.glob(os.path.join(HOME, place, "*")) + (
+                glob.glob(os.path.join(HOME, ".*")) if not place else []):
+            if (os.path.isdir(env) and not os.path.islink(env) and kinds.is_env(env)
+                    and not ignore.is_ignored(env)):
+                found.append(env)
+    return found
+
+
+# Places skipped unless you ask, because tools and apps fill them with parts of
+# their own that look like projects.
+PLACES = ("hidden", "apps", "drives")
+_LOOK_ONLY_WHY = "In a folder that apps and tools manage, so it’s only shown"
+
+
+def _optional_roots(places) -> list[str]:
+    out = []
+    with contextlib.suppress(OSError):
+        if "hidden" in places:
+            out += sorted(e.path for e in os.scandir(HOME) if e.name.startswith(".")
+                          # Clean Up already goes through ~/.cache.
+                          and e.name not in (".Trash", ".cache")
+                          and e.is_dir(follow_symlinks=False))
+    if "apps" in places:
+        out += [os.path.join(HOME, "Library", "Application Support"),
+                os.path.join(HOME, "Applications")]
+    with contextlib.suppress(OSError):
+        if "drives" in places:
+            # The startup disk is in here too, as a link to /.
+            out += sorted(e.path for e in os.scandir(VOLUMES)
+                          if e.is_dir(follow_symlinks=False) and not e.name.startswith("."))
+    return out
+
+
+def look_only(path: str) -> str:
+    """Why something here is shown but never offered for removal, or ""."""
+    if not path.startswith(HOME + os.sep):
+        return "Outside your home folder, so it’s only shown"
+    top = os.path.relpath(path, HOME).split(os.sep)[0]
+    return _LOOK_ONLY_WHY if top.startswith(".") or top in _NOT_PLACES else ""
+
+
+def survey(roots: list[str] | None = None, places=()) -> Survey:
+    """Every project under `roots` (your whole home folder when not given), and
+    the virtualenvs that belong to none of them. `places` adds some of PLACES.
+    In hidden and app folders only Git repositories count: everything else that
+    looks like a project there is a part of some tool.
+
+    A project inside another (a monorepo's packages) belongs to the outer one.
+    A folder with only hints (notebooks, a virtualenv) is a project when there
+    are no other projects in it. If it has a virtualenv of its own it may hold
+    one: a repo cloned next to the notebooks that use it."""
+    out = Survey()
+    found: list[str] = []
+    loose: dict[str, bool] = {}
+    envs: list[str] = [] if roots is not None else kept_envs()
+    # The home folder first: a place you added inside it is already covered then.
+    stack = [(r, 0) for r in reversed(roots if roots is not None
+                                      else [HOME, *extra_roots.extra()])]
+    seen: set[tuple[int, int]] = set()
+    optional = _optional_roots(places) if roots is None else []
+    # A hidden folder can be a repository itself (~/.oh-my-zsh); a drive or your
+    # home folder is a place things are kept in.
+    tops = {r for r, _ in stack} | {r for r in optional if os.path.dirname(r) != HOME}
+    stack = [(r, 0) for r in reversed(optional)] + stack
+    with icloud.no_downloads():
         while stack:
             folder, depth = stack.pop()
             try:
+                st = os.stat(folder)
+                if (st.st_dev, st.st_ino) in seen:
+                    continue
+                seen.add((st.st_dev, st.st_ino))
                 with os.scandir(folder) as it:
                     entries = list(it)
+            except PermissionError:
+                if os.path.dirname(folder) == HOME:
+                    out.closed.append(folder)
+                continue
             except OSError:
                 continue
             names = {e.name for e in entries}
-            if folder != root and _is_project(folder, names):
-                found.append(folder)
-                continue
-            if depth >= MAX_DEPTH:
-                continue
+            place = folder in tops or _is_place(folder)
+            if not place:
+                if kinds.is_toolkit(folder, names):
+                    continue
+                strict = look_only(folder) == _LOOK_ONLY_WHY and roots is None
+                if ".git" in names or (not strict and kinds.is_project(names)
+                                       and not _holds_repos(entries)):
+                    found.append(folder)
+                    continue
+            below, own_env = [], False
             for e in entries:
                 try:
-                    if (e.is_dir(follow_symlinks=False) and not e.name.startswith(".")
-                            and e.name not in CRUFT_DIR_NAMES and not is_package(e.name)
-                            and not ignore.is_ignored(e.path)):
-                        stack.append((e.path, depth + 1))
+                    if not e.is_dir(follow_symlinks=False) or ignore.is_ignored(e.path):
+                        continue
                 except OSError:
                     continue
-    return once_each(sorted(found), follow_symlinks=True)
+                if folder == HOME and (e.name in _NOT_PLACES or e.name.startswith(".")):
+                    continue
+                if kinds.is_env(e.path):
+                    envs.append(e.path)
+                    own_env = True
+                elif not (e.name.startswith(".") or e.name in CRUFT_DIR_NAMES
+                          or is_package(e.name) or is_guarded(e.path)
+                          or e.name.endswith((".backupdb", ".backup"))  # Time Machine
+                          or e.path.endswith("/go/pkg")):  # Go's downloads
+                    below.append((e.path, depth + 1))
+            # "Some page_files" is what a browser saves beside a web page.
+            if not place and not strict and not folder.endswith("_files") and (
+                    own_env or kinds.is_hint(names)):
+                loose[folder] = own_env
+            if depth < MAX_DEPTH and len(below) <= _TOO_MANY:
+                stack.extend(below)
+    chosen = set(found)
+    for folder, own_env in sorted(loose.items(), key=lambda x: -x[0].count(os.sep)):
+        inside = {p for p in chosen if p.startswith(folder + os.sep)}
+        if len(inside) <= int(own_env):
+            chosen = (chosen - inside) | {folder}
+    out.projects = sorted(chosen)
+    out.envs = [e for e in once_each(sorted(envs), follow_symlinks=True)
+                if not any(e.startswith(p + os.sep) for p in chosen)]
+    return out
+
+
+def find_projects(roots: list[str] | None = None, places=()) -> list[str]:
+    return survey(roots, places).projects
+
+
+def elsewhere() -> list[str]:
+    """Projects that aren't in one of the usual places (scan.project_roots)."""
+    usual = tuple(os.path.realpath(r) + os.sep for r in project_roots())
+    return [p for p in find_projects() if not os.path.realpath(p).startswith(usual)]
+
+
+def env_last_used(env: str) -> float:
+    """When packages were last added to a virtualenv: 0.0 if unknown."""
+    times = [0.0]
+    for path in (env, *glob.glob(os.path.join(env, "lib", "python*", "site-packages"))):
+        with contextlib.suppress(OSError):
+            times.append(os.stat(path).st_mtime)
+    return max(times)
+
+
+# ---- what a project's app keeps outside it ----
+
+def _app_names(project: str) -> list[str]:
+    """What the app built here calls itself, for apps that keep their data in
+    ~/Library/Application Support under that name (Electron, Tauri)."""
+    names = []
+
+    def read(*parts):
+        path = os.path.join(project, *parts)
+        try:
+            if is_dataless(os.lstat(path)):
+                return ""
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read(200_000)
+        except OSError:
+            return ""
+
+    def table(text):
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    package = table(read("package.json"))
+    needs = {**(package.get("dependencies") or {}), **(package.get("devDependencies") or {})}
+    if "electron" in needs:
+        built = package.get("build") if isinstance(package.get("build"), dict) else {}
+        for config in ("electron-builder.yml", "electron-builder.yaml", "electron-builder.json"):
+            hit = re.search(r"""^\s*["']?productName["']?\s*:\s*["']?([^"'\n,#]+)""",
+                            read(config), re.M)
+            names.append(hit.group(1).strip() if hit else "")
+        names += [built.get("productName"), package.get("productName"), package.get("name")]
+    tauri = table(read("src-tauri", "tauri.conf.json"))
+    names += [tauri.get("identifier"),
+              ((tauri.get("tauri") or {}).get("bundle") or {}).get("identifier")]
+    return [n for n in names if isinstance(n, str) and n and os.sep not in n and n[0] != "."]
+
+
+def app_data(project: str) -> str:
+    """The folder where the app built in `project` keeps its data, or ""."""
+    support = os.path.join(HOME, "Library", "Application Support")
+    try:
+        real = {n.lower(): n for n in os.listdir(support)}
+    except OSError:
+        return ""
+    for name in _app_names(project):
+        if name.lower() in real:
+            return os.path.join(support, real[name.lower()])
+    return ""
 
 
 def _rebuildable_in(project: str) -> list[str]:
     """Folders inside a project that rebuild themselves, without looking
     inside them. Virtualenvs count whatever they're named (env311/)."""
     out = []
-    for dirpath, dirnames, _ in os.walk(project):
+    for dirpath, dirnames, filenames in os.walk(project):
+        made = kinds.made_here({*dirnames, *filenames})
         keep = []
         for d in dirnames:
             full = os.path.join(dirpath, d)
             if d == ".git" or is_package(d) or os.path.islink(full):
                 continue
-            if (d in REBUILDABLE and (d not in NEEDS_EVIDENCE
-                                      or is_project_output(full))) \
-                    or os.path.exists(os.path.join(full, "pyvenv.cfg")):
+            if d in made or (d in REBUILDABLE and (d not in NEEDS_EVIDENCE
+                                                   or is_project_output(full))) \
+                    or kinds.is_env(full):
                 out.append(full)
                 continue
             keep.append(d)
@@ -211,6 +419,11 @@ def _git(repo: str, *args: str, timeout: float = 10) -> tuple[int, str]:
 def _disposable(rel: str) -> bool:
     parts = rel.rstrip("/").split("/")
     return any(p in DISPOSABLE or p.endswith(DISPOSABLE_SUFFIXES) for p in parts)
+
+
+def _comes_back(repo: str, rel: str) -> bool:
+    path = os.path.join(repo, rel.rstrip("/"))
+    return bool(kinds.describe(path)) and not kinds.irreplaceable(path)
 
 
 def _offloaded(folder: str) -> bool:
@@ -262,7 +475,7 @@ def git_state(repo: str) -> GitState | None:
             ignored.append(line[3:].strip('"'))
         elif line.strip():
             st.uncommitted += 1
-    st.not_in_git = sorted({p for p in ignored if not _disposable(p)
+    st.not_in_git = sorted({p for p in ignored if not _disposable(p) and not _comes_back(repo, p)
                             and not os.path.exists(os.path.join(repo, p, "pyvenv.cfg"))})
     # A failed command also prints nothing, which must not read as "all pushed".
     code, unpushed = _git(repo, "rev-list", "--branches", "--not", "--remotes", timeout=60)
@@ -305,7 +518,8 @@ def measure(paths: list[str], with_git: bool = True, on_done=None) -> list[Proje
         seen: set = set()
         p.size = dir_size(path, seen=seen)
         from .safety import tracked_file_count
-        for folder in _rebuildable_in(path):
+        p.look_only = look_only(path)
+        for folder in () if p.look_only else _rebuildable_in(path):
             if not tracked_file_count(folder):
                 p.rebuildable.append((folder, dir_size(folder, seen=set())))
         p.touched = project_last_touched(os.path.join(path, "x"))

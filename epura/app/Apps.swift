@@ -1,0 +1,214 @@
+import SwiftUI
+
+struct AppsScreen: View {
+  @EnvironmentObject var app: AppModel
+  @ObservedObject var list: ListModel
+  @State private var ticked: Set<String> = []
+  @State private var confirming: [Finding] = []
+  @Environment(\.room) private var room
+
+  private static let caches = "Caches and logs"
+  private static let saves = "Saves and settings"
+
+  private func pieces(_ row: Finding, _ group: String? = nil) -> [Finding] {
+    list.rows.filter { $0.parent == row.path && (group == nil || $0.group == group) }
+  }
+
+  private func total(_ rows: [Finding]) -> Int64 { rows.reduce(0) { $0 + $1.size } }
+
+  var body: some View {
+    let shown = list.rows.filter { list.query.isEmpty || $0.name.localizedCaseInsensitiveContains(list.query) }
+    let apps = shown.filter { $0.group == "App" }.sorted { $0.size > $1.size }
+    let behind = shown.filter { $0.group == "Left behind" }
+    let peak = Double(apps.first?.size ?? 1)
+    Filled(
+      list: list, scanning: "Measuring your apps",
+      empty: Nothing(symbol: "square.grid.2x2", title: "No apps found"),
+      isEmpty: apps.isEmpty && behind.isEmpty
+    ) {
+      WithPane(shows: current != nil) {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 16) {
+            if !behind.isEmpty {
+              VStack(alignment: .leading, spacing: 6) {
+                Title("Left by apps you removed", color: .look)
+                ForEach(behind) { row($0, peak: Double(behind.map(\.size).max() ?? 1)) }
+              }
+            }
+            HStack(spacing: 16) {
+              key("The app", Kind.apps.color)
+              key("What it keeps", .safe)
+              key("Caches", Kind.documents.color)
+            }
+            LazyVStack(spacing: 2) { ForEach(apps) { row($0, peak: peak) } }
+              .padding(.horizontal, -10)
+          }.padding(.horizontal, Room.edge).padding(.top, 14).padding(.bottom, 96)
+        }
+      } side: {
+        if let row = current { pane(row) }
+      }
+    }
+    .overlay(alignment: .bottom) { ActionBar(list: list, items: [], verb: "") { _ in } }
+    .toolbar { Checking(list: list) }
+    .onChange(of: list.focus) { _ in tick() }
+    .onChange(of: list.rows.count) { _ in tick() }
+    .asks($confirming) { items in
+      let bytes = total(items)
+      let whole = items.contains { $0.group == "The app" }
+      let title = current?.name ?? "this app"
+      Confirm(
+        items: items,
+        title: whole ? "Remove \(title)?" : "Clear \(size(bytes)) from \(title)?",
+        button: whole ? "Remove" : "Move to Trash",
+        note: items.contains { $0.group == Self.saves }
+          ? "It all goes to the Trash. Once you empty it, your saves are gone."
+          : "It goes to the Trash. You can put it back from History.",
+        allowsDirect: !whole && items.allSatisfy { !$0.direct.isEmpty },
+        name: { $0.group == "The app" ? $0.name : ($0.path as NSString).lastPathComponent },
+        icon: { _ in current?.path ?? "" }
+      ) { items, direct in
+        list.focus = nil
+        list.apply(items, direct: direct)
+      }
+    }
+  }
+
+  private var current: Finding? {
+    list.focused.flatMap { ["App", "Left behind"].contains($0.group) ? $0 : nil }
+  }
+
+  /// The app and what it makes again. Saves are yours to tick.
+  private func tick() {
+    guard let current else { return ticked = [] }
+    ticked = Set(
+      pieces(current).filter { $0.canSelect && ($0.group == "The app" || $0.safe) }.map(\.id))
+  }
+
+  private func key(_ name: String, _ color: Color) -> some View {
+    HStack(spacing: 7) {
+      Swatch(color: color)
+      Text(name)
+    }.font(.callout)
+  }
+
+  private func used(_ row: Finding) -> String {
+    row.date.map { ago($0).prefix(1).uppercased() + ago($0).dropFirst() } ?? ""
+  }
+
+  private func note(_ row: Finding) -> String {
+    guard row.group == "App" else { return "Removed " + used(row).lowercased() }
+    // Two copies of one app look the same without their folders.
+    let twin = list.rows.filter { $0.group == "App" && $0.name == row.name }.count > 1
+    let folder = twin ? "in " + short((row.path as NSString).deletingLastPathComponent) : ""
+    return [used(row), folder].filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+
+  private static func face(_ row: Finding) -> String {
+    row.group == "App" ? row.path : "/System/Library/CoreServices/Installer.app"
+  }
+
+  private func row(_ row: Finding, peak: Double) -> some View {
+    let old = (row.date ?? Date()) < Date().addingTimeInterval(-120 * 86400)
+    let lead: CGFloat = room.width > 1000 && current == nil ? 240 : 150
+    let style = RowStyle(
+      title: { $0.name }, note: note, warns: { old && $0.group == "App" }, lead: lead,
+      icon: Self.face)
+    return Row(row: row, list: list, style: style, ticks: false) { bar(row, peak) }
+  }
+
+  private func bar(_ row: Finding, _ peak: Double) -> some View {
+    let caches = total(pieces(row, Self.caches).filter(\.canSelect))
+    let parts: [(Int64, Color)] = [
+      (row.part, Kind.apps.color), (row.size - row.part - caches, Color.safe),
+      (caches, Kind.documents.color),
+    ].filter { $0.0 > 0 }
+    let all = Double(max(row.size, 1))
+    return GeometryReader { geo in
+      let whole = geo.size.width * Double(row.size) / max(peak, 1)
+      HStack(spacing: 2) {
+        ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+          Rectangle().fill(part.1).frame(width: max(3, whole * Double(part.0) / all - 2))
+        }
+      }.clipShape(RoundedRectangle(cornerRadius: 3)).frame(maxHeight: .infinity)
+    }.frame(maxWidth: .infinity).frame(height: 9)
+  }
+
+  private func pane(_ row: Finding) -> some View {
+    let all = pieces(row)
+    let able = all.filter { ticked.contains($0.id) }
+    let caches = all.filter { $0.group == Self.caches && $0.canSelect }
+    return Pane(close: { list.focus = nil }) {
+      VStack(spacing: 4) {
+        FileIcon(path: Self.face(row), side: 72).padding(.bottom, 4)
+        Text(row.name).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+        if row.date != nil {
+          Text((row.group == "App" ? "Last used " : "Removed ") + used(row).lowercased())
+            .foregroundStyle(.secondary)
+        }
+        if !row.detail.isEmpty {
+          Text("Version \(row.detail)").font(.callout).foregroundStyle(.secondary)
+        }
+      }.frame(maxWidth: .infinity)
+      if !row.blocked.isEmpty {
+        Text(row.blocked).foregroundStyle(Color.look).fixedSize(horizontal: false, vertical: true)
+      }
+      VStack(spacing: 0) {
+        part("The app", "In Applications", all)
+        part(Self.caches, "Made again when it needs them", all)
+        part(Self.saves, "You can’t download these again", all)
+        part("Stays", "macOS keeps this private to the app", all)
+      }
+      VStack(spacing: 8) {
+        let whole = able.contains { $0.group == "The app" }
+        WideButton(
+          (whole || row.group != "App" ? "Remove " : "Clear ") + size(total(able)), prominent: true
+        ) { confirming = able }.disabled(able.isEmpty || list.applying)
+          .opacity(able.isEmpty ? 0.4 : 1)
+        if !caches.isEmpty && row.group == "App" {
+          WideButton("Clear Only Its Caches") { confirming = caches }.disabled(list.applying)
+        }
+        if row.group == "App" { WideButton("Show in Finder") { reveal(row.path) } }
+      }
+      if !row.tag.isEmpty {
+        Text("Installed with Homebrew. To tell it too, run brew uninstall --cask \(row.tag)")
+          .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+      }
+    }
+  }
+
+  /// One tick for each sort of thing the app keeps.
+  @ViewBuilder private func part(_ group: String, _ note: String, _ all: [Finding]) -> some View {
+    let rows = all.filter { $0.group == group }
+    if !rows.isEmpty {
+      let able = rows.filter(\.canSelect).map(\.id)
+      let on = !able.isEmpty && able.allSatisfy(ticked.contains)
+      let why = able.isEmpty ? rows[0].blocked : note
+      HStack(spacing: 10) {
+        Toggle(
+          group,
+          isOn: Binding(
+            get: { on }, set: { if $0 { ticked.formUnion(able) } else { ticked.subtract(able) } })
+        ).labelsHidden().toggleStyle(.checkbox).disabled(able.isEmpty)
+        VStack(alignment: .leading, spacing: 1) {
+          Text(group == "Stays" ? "Private data" : group).fontWeight(.medium)
+          Text(why).font(.callout).fixedSize(horizontal: false, vertical: true)
+            .foregroundStyle(
+              group == Self.saves && !able.isEmpty
+                ? AnyShapeStyle(Color.look) : AnyShapeStyle(.secondary))
+        }
+        Spacer(minLength: 4)
+        if total(rows) > 0 {
+          Text(size(total(rows))).fontWeight(.semibold).monospacedDigit().fixedSize()
+        }
+      }
+      .padding(.vertical, 9)
+      .contextMenu {
+        ForEach(rows) { row in
+          Button("Show \((row.path as NSString).lastPathComponent)") { reveal(row.path) }
+        }
+      }
+      .help(rows.map { short($0.path) }.joined(separator: "\n"))
+      Divider()
+    }
+  }
+}

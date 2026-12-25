@@ -7,24 +7,28 @@ struct Workspace: View {
     NavigationSplitView {
       List(selection: $app.place) {
         Section {
-          entry(.overview)
-          entry(.map)
+          Entry(place: .overview, list: nil)
+          Entry(place: .map, list: nil)
         }
         Section("Make Room") {
-          entry(.cleanup)
-          entry(.downloads)
-          entry(.compress)
+          Entry(place: .cleanup, list: app.cleanup)
+          Entry(place: .downloads, list: app.downloads)
+          Entry(place: .apps, list: nil)
+          Entry(place: .compress, list: app.compress)
         }
         Section("Developer") {
-          entry(.models)
-          entry(.environments)
-          entry(.projects)
-          entry(.tools)
+          Entry(place: .models, list: app.models)
+          Entry(place: .environments, list: app.projects)
+          Entry(place: .projects, list: nil)
+          Entry(place: .tools, list: app.tools)
         }
-        Section { entry(.history) }
+        Section {
+          Entry(place: .history, list: nil)
+          SettingsEntry()
+        }
       }
-      .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 32)
-      .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 250)
+      .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 30)
+      .navigationSplitViewColumnWidth(min: 210, ideal: 226, max: 280)
     } detail: {
       Detail()
     }
@@ -32,6 +36,13 @@ struct Workspace: View {
       minWidth: 940, idealWidth: 1080, maxWidth: .infinity,
       minHeight: 600, idealHeight: 760, maxHeight: .infinity
     )
+    .confirmationDialog("Empty the Trash?", isPresented: $app.emptying) {
+      Button("Empty Trash", role: .destructive) { app.trash.apply(app.trash.rows) }
+    } message: {
+      Text(
+        "This erases everything in the Trash, including things Epura didn’t put there. You can’t undo it."
+      )
+    }
     .onAppear {
       app.start()
       // With keyboard navigation on, the window would open with a ring around
@@ -57,15 +68,52 @@ struct Workspace: View {
     }
     window.setFrameAutosaveName(name)
   }
+}
 
-  private func entry(_ place: Place) -> some View {
-    // On the blue of a selected row a blue icon would disappear.
-    let style = app.place == place ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.accentColor)
-    return Label {
-      Text(place.title)
-    } icon: {
-      Image(systemName: place.icon).foregroundStyle(style)
+/// A place in the sidebar, with what it can free.
+private struct Entry: View {
+  let place: Place
+  let list: ListModel?
+  var body: some View {
+    Group {
+      if let list { Counted(place: place, list: list) } else { label }
     }.tag(place)
+  }
+
+  private var label: some View { Label(place.title, systemImage: place.icon) }
+
+  private struct Counted: View {
+    let place: Place
+    @ObservedObject var list: ListModel
+    var body: some View {
+      let bytes = Way.bytes(place, list)
+      HStack(spacing: 6) {
+        Label(place.title, systemImage: place.icon).lineLimit(1)
+        Spacer(minLength: 2)
+        if bytes > 0 {
+          Text(size(bytes)).font(.callout).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+        }
+      }
+    }
+  }
+}
+
+/// Settings is a window of its own on a Mac, but people look for it here.
+private struct SettingsEntry: View {
+  var body: some View {
+    if #available(macOS 14, *) {
+      SettingsLink { label }.buttonStyle(.plain)
+    } else {
+      Button {
+        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+      } label: {
+        label
+      }.buttonStyle(.plain)
+    }
+  }
+  private var label: some View {
+    Label("Settings", systemImage: "slider.horizontal.3")
+      .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
   }
 }
 
@@ -89,16 +137,19 @@ struct Detail: View {
   @ViewBuilder private func screen(_ place: Place) -> some View {
     switch place {
     case .overview:
-      OverviewScreen(map: app.map, cleanup: app.cleanup, history: app.history)
+      OverviewScreen(
+        map: app.map, cleanup: app.cleanup, history: app.history, compress: app.compress,
+        downloads: app.downloads, models: app.models, projects: app.projects)
     case .map: MapScreen(model: app.map)
     case .cleanup: CleanUpScreen(list: app.cleanup)
-    case .downloads: DownloadsScreen(list: app.downloads)
+    case .downloads: DownloadsScreen(list: app.downloads, sorting: app.sorting)
+    case .apps: AppsScreen(list: app.apps)
     case .projects: ProjectsScreen(list: app.projects)
     case .models: ModelsScreen(list: app.models)
     case .environments: EnvironmentsScreen(list: app.projects)
     case .tools: ToolsScreen(list: app.tools)
-    case .compress: CompressScreen(list: app.compress)
-    case .history: HistoryScreen(list: app.history)
+    case .compress: CompressScreen(list: app.compress, history: app.history)
+    case .history: HistoryScreen(list: app.history, trash: app.trash)
     }
   }
 
@@ -142,8 +193,11 @@ struct Search: ViewModifier {
 
 struct EpuraApp: App {
   @StateObject private var app = AppModel()
+  @NSApplicationDelegateAdaptor(Delegate.self) private var delegate
   var body: some Scene {
-    Window("Epura", id: "main") { Workspace().environmentObject(app) }
+    Window("Epura", id: "main") {
+      Workspace().environmentObject(app).onAppear { delegate.attach(app) }
+    }
       .defaultSize(width: 1080, height: 760)
       // Otherwise the window takes its limits from the screen it shows, and can
       // shrink or stop resizing when that changes.
@@ -153,11 +207,13 @@ struct EpuraApp: App {
           Button("Scan Again") { app.refresh() }.keyboardShortcut("r")
           Button("Clean Up Another Folder…") { chooseFolder() }.keyboardShortcut("o")
           Button("Export List…") { app.export() }.keyboardShortcut("e")
+          Divider()
+          Button("Empty Trash…") { app.emptying = true }.disabled(app.trash.rows.isEmpty)
         }
         CommandGroup(before: .sidebar) {
-          ForEach(Array(Place.allCases.enumerated()), id: \.element) { index, place in
+          ForEach(Place.allCases) { place in
             Button(place.title) { app.place = place }
-              .keyboardShortcut(KeyEquivalent(Character("\((index + 1) % 10)")))
+              .keyboardShortcut(KeyEquivalent(place.key))
           }
           Divider()
         }
@@ -190,6 +246,7 @@ struct EpuraApp: App {
       _ = try JSONDecoder().decode(Report.self, from: data)
       return FileHandle.standardOutput.write(data)
     }
+    if arguments.dropFirst().first == "--automatic" { return try Notices.run() }
     EpuraApp.main()
   }
 }

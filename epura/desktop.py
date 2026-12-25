@@ -47,6 +47,7 @@ def app_info():
         "CFBundleExecutable": "Epura",
         "CFBundlePackageType": "APPL",
         "LSMinimumSystemVersion": "13.0",
+        "Automatic": True,  # this app understands --automatic (see automatic.program)
     }
 
 

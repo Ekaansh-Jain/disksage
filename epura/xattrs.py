@@ -7,6 +7,7 @@ ctypes. Every function returns None (or False) off macOS or on any error.
 from __future__ import annotations
 
 import os
+import struct
 import sys
 
 _XATTR_NOFOLLOW = 0x0001
@@ -58,19 +59,17 @@ _FSOPT_NOFOLLOW = 0x1
 _FSOPT_ATTR_CMN_EXTENDED = 0x20
 _ATTR_CMNEXT_PRIVATESIZE = 0x8     # bytes only this file uses (not shared by clones)
 _ATTR_CMNEXT_CLONEID = 0x100       # the same for a file and its clones
+_ATTR_CMN_ADDEDTIME = 0x10000000   # when the file arrived in its folder
 _getattrlist = None
 
 
-def clone_info(path: str) -> tuple[int, int] | None:
-    """(private bytes, clone id) for a file on APFS: the bytes deleting it
-    would free, and an id that clones of one another share. None off macOS
-    or when the file system can't say."""
+def _attrs(path: str, common: int, extended: int, options: int) -> bytes | None:
+    """getattrlist(2)'s answer for one path, or None."""
     global _getattrlist
     if sys.platform != "darwin":
         return None
     try:
         import ctypes
-        import struct
         if _getattrlist is None:
             import ctypes.util
 
@@ -82,12 +81,31 @@ def clone_info(path: str) -> tuple[int, int] | None:
             libc = ctypes.CDLL(ctypes.util.find_library("c"), use_errno=True)
             _getattrlist = (libc.getattrlist, _AttrList)
         call, attr_list = _getattrlist
-        request = attr_list(5, 0, 0, 0, 0, 0, _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_CLONEID)
+        request = attr_list(5, 0, common, 0, 0, 0, extended)
         buf = ctypes.create_string_buffer(32)
-        if call(os.fsencode(path), ctypes.byref(request), buf, 32,
-                _FSOPT_NOFOLLOW | _FSOPT_ATTR_CMN_EXTENDED) != 0:
-            return None
-        length, private, clone_id = struct.unpack_from("<IqQ", buf.raw)
-        return (private, clone_id) if length >= 20 else None
+        ok = call(os.fsencode(path), ctypes.byref(request), buf, 32, _FSOPT_NOFOLLOW | options)
+        return buf.raw if ok == 0 else None
     except (OSError, AttributeError, ValueError):
         return None
+
+
+def added_time(path: str) -> float | None:
+    """When a file arrived in the folder it's in (Finder's "Date Added"). A file
+    made years ago and dropped in today arrived today."""
+    raw = _attrs(path, _ATTR_CMN_ADDEDTIME, 0, 0)
+    if raw is None:
+        return None
+    length, seconds, nanos = struct.unpack_from("<Iqq", raw)
+    return seconds + nanos / 1e9 if length >= 20 and seconds > 0 else None
+
+
+def clone_info(path: str) -> tuple[int, int] | None:
+    """(private bytes, clone id) for a file on APFS: the bytes deleting it
+    would free, and an id that clones of one another share. None off macOS
+    or when the file system can't say."""
+    raw = _attrs(path, 0, _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_CLONEID,
+                 _FSOPT_ATTR_CMN_EXTENDED)
+    if raw is None:
+        return None
+    length, private, clone_id = struct.unpack_from("<IqQ", raw)
+    return (private, clone_id) if length >= 20 else None

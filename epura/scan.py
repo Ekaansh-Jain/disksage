@@ -29,7 +29,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
-from . import ignore, roots
+from . import ignore, kinds, roots
 
 HOME = os.path.expanduser("~")
 
@@ -93,11 +93,7 @@ CRUFT_DIR_NAMES = {
 
 # Files that change when you work on a project. Their newest mtime is a good
 # stand-in for "when did I last work on this".
-PROJECT_MARKERS = (
-    "package.json", "pyproject.toml", "requirements.txt", "setup.py", "Cargo.toml",
-    "go.mod", "pom.xml", "build.gradle", "Gemfile", "composer.json",
-    ".git/index", ".git/HEAD",
-)
+PROJECT_MARKERS = (*(m for m in kinds.MARKERS if m != ".git"), ".git/index", ".git/HEAD")
 
 # Known heavy singletons worth surfacing directly.
 SINGLETONS = [
@@ -170,6 +166,30 @@ PACKAGE_SUFFIXES = (
     ".pages", ".numbers", ".key", ".rtfd", ".scriv",
     ".sparsebundle", ".pvm", ".vmwarevm", ".utm",
 )
+
+
+# Libraries that macOS guards with a question of its own ("Epura would like to
+# access your photos"). Nothing in them can be cleaned, so they're never opened,
+# not even to measure them. Kept in step with Scanner.guarded in Scanner.swift.
+GUARDED_SUFFIXES = (
+    ".photoslibrary", ".photolibrary", ".aplibrary", ".migratedphotolibrary",
+    ".musiclibrary", ".tvlibrary",
+)
+GUARDED_NAMES = {"Photo Booth Library"}
+GUARDED_FOLDERS = (
+    # The Music and TV apps' own folders: macOS guards all of them, not just the library.
+    "/Music/Music", "/Music/iTunes", "/Movies/TV",
+    "/Library/Caches/com.apple.Music", "/Library/Caches/com.apple.TV", "/Library/Photos",
+    *("/Library/Application Support/" + name
+      for name in ("AddressBook", "CallHistoryDB", "CallHistoryTransactions")),
+)
+
+
+def is_guarded(path: str) -> bool:
+    path = path.rstrip(os.sep)
+    name = os.path.basename(path)
+    return (name.lower().endswith(GUARDED_SUFFIXES) or name in GUARDED_NAMES
+            or path.endswith(GUARDED_FOLDERS))
 
 
 def is_package(name_or_path: str) -> bool:
@@ -306,6 +326,8 @@ def dir_size(path: str, stop: set[str] | None = None,
     `progress` gets running counts, and stops the walk early if cancelled."""
     stop = stop or set()
     seen = set() if seen is None else seen
+    if is_guarded(path):
+        return 0
     try:
         st = os.lstat(path)
     except OSError:
@@ -331,8 +353,8 @@ def dir_size(path: str, stop: set[str] | None = None,
                         if entry.is_symlink():
                             continue
                         if entry.is_dir(follow_symlinks=False):
-                            if entry.path in stop:
-                                continue  # belongs to a deeper candidate
+                            if entry.path in stop or is_guarded(entry.path):
+                                continue  # belongs to a deeper candidate, or off limits
                             stack.append(entry.path)
                         else:
                             size = _count_once(entry.stat(follow_symlinks=False), seen)
@@ -375,36 +397,7 @@ def once_each(paths, follow_symlinks: bool) -> list[str]:
     return out
 
 
-# What must sit beside a folder for it to be a project's rebuildable output,
-# rather than a folder that only shares the name (~/Documents/Sales/target).
-# Virtualenvs prove themselves instead: every one has a pyvenv.cfg inside.
-_OUTPUT_EVIDENCE = {
-    "node_modules": ("package.json",),
-    ".next": ("package.json",),
-    ".nuxt": ("package.json",),
-    "target": ("Cargo.toml", "pom.xml", "build.sbt", "project.clj"),
-    ".gradle": ("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
-    ".svelte-kit": ("package.json",),
-    ".angular": ("package.json",),
-    ".parcel-cache": ("package.json",),
-    ".dart_tool": ("pubspec.yaml",),
-    ".tox": ("tox.ini", "pyproject.toml", "setup.cfg"),
-    ".nox": ("noxfile.py",),
-    ".build": ("Package.swift",),
-    "Pods": ("Podfile",),
-}
-_ANY_PROJECT = (*PROJECT_MARKERS, "CMakeLists.txt", "Makefile", "setup.cfg", "tsconfig.json")
-
-
-def is_project_output(cruft_dir: str) -> bool:
-    """True when a node_modules, venv, build, target, … folder really belongs to
-    a project that can rebuild it."""
-    real = os.path.realpath(cruft_dir).rstrip(os.sep)
-    name, project = os.path.basename(real), os.path.dirname(real)
-    if name in (".venv", "venv"):
-        return os.path.isfile(os.path.join(real, "pyvenv.cfg"))
-    evidence = _OUTPUT_EVIDENCE.get(name, _ANY_PROJECT)
-    return any(os.path.exists(os.path.join(project, m)) for m in evidence)
+is_project_output = kinds.is_output
 
 
 def project_last_touched(cruft_dir: str) -> float:
@@ -479,13 +472,18 @@ def _walk_project_root(root: str, file_min: int | None, seen: set[tuple[int, int
         if dirpath.count(os.sep) - base_depth >= MAX_WALK_DEPTH:
             dirnames[:] = []
             continue
+        if dirpath != root and kinds.is_env(dirpath):
+            found.cruft.append(dirpath)  # a virtualenv, whatever it's called
+            dirnames[:] = []
+            continue
+        made = kinds.made_here({*dirnames, *filenames})
         descend = []
         for name in dirnames:
             if is_package(name) or name == ".git":
                 continue  # an app's data, or git's internals: never ours to judge
             if ignore.is_ignored(os.path.join(dirpath, name)):
                 continue  # you asked never to see it
-            if name in CRUFT_DIR_NAMES:
+            if name in CRUFT_DIR_NAMES or name in made:
                 found.cruft.append(os.path.join(dirpath, name))
                 continue  # listed (and sized) as a folder of its own
             descend.append(name)
@@ -774,8 +772,13 @@ def collect_candidates(root: str | None = None, cruft: list[str] | None = None) 
 
 def scan_dirs(min_size: int = 20 * 1024 * 1024, root: str | None = None,
               cruft: list[str] | None = None,
-              progress: ScanProgress | None = None) -> list[Item]:
+              progress: ScanProgress | None = None,
+              only: set[str] | None = None, measure=None) -> list[Item]:
     """Return directory candidates >= min_size, largest first.
+
+    `only` sizes just those folders (and candidates inside them), to check a
+    few again without a whole scan. `measure(paths, stop, progress)` may size
+    them faster than Python can, or return None to leave it to dir_size.
 
     Sizes are NON-OVERLAPPING: when one candidate lives inside another, the
     parent's size excludes the child, so the same bytes are never counted
@@ -785,11 +788,18 @@ def scan_dirs(min_size: int = 20 * 1024 * 1024, root: str | None = None,
     stop = set(candidates)  # no folder descends into another candidate
     seen: set[tuple[int, int]] = set()
 
-    sizes = _map(lambda p: dir_size(p, stop=stop, seen=seen, progress=progress),
-                 candidates, progress)
+    if only is not None:
+        candidates = [p for p in candidates
+                      if p in only or any(p.startswith(o + os.sep) for o in only)]
+    sizes = measure(candidates, stop, progress) if measure and candidates else None
+    if sizes is None:
+        sizes = _map(lambda p: dir_size(p, stop=stop, seen=seen, progress=progress),
+                     candidates, progress)
 
+    # A cache you reviewed may have shrunk since; it's still the one you picked.
     items = [Item(path=p, size=s, kind="dir")
-             for p, s in zip(candidates, sizes, strict=True) if s >= min_size]
+             for p, s in zip(candidates, sizes, strict=True)
+             if s >= min_size or (only and p in only)]
     items.sort(key=lambda i: i.size, reverse=True)
     return items
 

@@ -20,10 +20,9 @@ import stat
 from collections import defaultdict
 from dataclasses import dataclass
 
-from . import dedup, ignore, xattrs
+from . import dedup, ignore, kinds, projects, xattrs
 from .scan import is_dataless, project_roots, size_on_disk, walk_projects
 
-ENV_NAMES = {"node_modules", ".venv", "venv"}
 MIN_FILE = 64 * 1024     # smaller files save little and cost a read each
 
 
@@ -37,11 +36,11 @@ class PackageFile:
 
 
 def environments(roots: list[str] | None = None) -> list[str]:
-    """Every node_modules and virtualenv in your project folders."""
-    cruft = walk_projects(roots if roots is not None else project_roots()).cruft
-    return sorted(p for p in cruft if os.path.basename(p) in ENV_NAMES
-                  and (os.path.basename(p) == "node_modules"
-                       or os.path.exists(os.path.join(p, "pyvenv.cfg"))))
+    """Every node_modules and virtualenv in your projects, wherever they are."""
+    cruft = walk_projects(roots if roots is not None
+                          else [*project_roots(), *projects.elsewhere()]).cruft
+    return sorted(p for p in cruft
+                  if os.path.basename(p) == "node_modules" or kinds.is_env(p))
 
 
 def package_files(envs: list[str], min_size: int = MIN_FILE) -> list[PackageFile]:

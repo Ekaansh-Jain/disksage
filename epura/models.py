@@ -198,6 +198,93 @@ def all_model_files(min_size: int = 50 * 1024 * 1024) -> list[ModelFile]:
     return sorted(unique.values(), key=lambda f: -f.size)
 
 
+# ---- models that apps and projects keep for themselves ----
+
+_MODEL_ENDINGS = (".gguf", ".ggml", ".safetensors", ".onnx", ".pt", ".pth", ".ckpt", ".keras",
+                  ".tflite", ".litertlm", ".llamafile")
+# Endings that other files have too: these need a name that says "model".
+_MAYBE_ENDINGS = (".bin", ".h5", ".hdf5", ".task", ".npz")
+_MODEL_WORDS = re.compile(r"ggml|model|weight|whisper|llama|checkpoint", re.I)
+
+
+@dataclass
+class Keeper:
+    """An app or project with AI models of its own."""
+    name: str
+    path: str                 # the folder that holds all of its models
+    size: int = 0
+    files: int = 0
+    is_app: bool = True
+
+
+def is_model_name(name: str) -> bool:
+    name = name.lower()
+    return name.endswith(_MODEL_ENDINGS) or (
+        name.endswith(_MAYBE_ENDINGS) and bool(_MODEL_WORDS.search(name)))
+
+
+def _models_under(top: str, min_size: int, skip: set[str]) -> list[tuple[str, int]]:
+    from . import ignore, kinds
+    from .scan import is_dataless, is_guarded, is_package
+    found = []
+    for folder, dirnames, filenames in os.walk(top):
+        if folder in skip or ignore.is_ignored(folder) or (
+                folder != top and kinds.is_env(folder)):
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git", ".Trash")
+                       and not is_package(d) and not is_guarded(os.path.join(folder, d))]
+        for name in filenames:
+            if not is_model_name(name):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if stat.S_ISREG(st.st_mode) and st.st_size >= min_size and not is_dataless(st):
+                found.append((path, size_on_disk(st)))
+    return found
+
+
+def keepers(min_size: int = 50_000_000, owners: list[str] | None = None) -> list[Keeper]:
+    """AI models outside Ollama, LM Studio and Hugging Face, by who keeps them:
+    an app (~/Library/Application Support/X, ~/.x) or a folder of yours. `owners`
+    are your project folders, so a model is listed under its project."""
+    from . import icloud
+    support = os.path.join(HOME, "Library", "Application Support")
+    stores = {os.path.realpath(d) for d in model_dirs().values()}
+    owners = sorted(owners or [], key=len, reverse=True)
+    groups: dict[tuple[str, str, bool], list[tuple[str, int]]] = {}
+    # A folder every tool shares: what's in it is the owner, not the folder.
+    shared = {support, os.path.join(HOME, ".cache"), os.path.join(HOME, "Library", "Caches"),
+              os.path.join(HOME, ".local", "share")}
+    with icloud.no_downloads():
+        try:
+            tops = [e.path for e in os.scandir(HOME) if e.is_dir(follow_symlinks=False)
+                    and e.name not in ("Library", "Applications", ".Trash")]
+        except OSError:
+            tops = []
+        for top in [*tops, support, os.path.join(HOME, "Library", "Caches")]:
+            for path, size in _models_under(top, min_size, stores):
+                base = next((s for s in shared if path.startswith(s + os.sep)), "")
+                hidden = os.path.basename(top).startswith(".")
+                if base or hidden:
+                    base = base or HOME
+                    first = os.path.relpath(path, base).split(os.sep)[0]
+                    key = (first.lstrip("."), os.path.join(base, first), True)
+                else:
+                    owner = next((o for o in owners if path.startswith(o + os.sep)),
+                                 os.path.dirname(path))
+                    key = (os.path.basename(owner), owner, False)
+                groups.setdefault(key, []).append((path, size))
+    out = []
+    for (name, _, is_app), files in groups.items():
+        where = os.path.commonpath([os.path.dirname(p) for p, _ in files])
+        out.append(Keeper(name, where, sum(s for _, s in files), len(files), is_app))
+    return sorted(out, key=lambda k: -k.size)
+
+
 def sha256_file(path: str, chunk: int = 8 * 1024 * 1024, on_bytes=None) -> str:
     """SHA-256 of a file. `on_bytes(n)` is called as it reads, for progress bars."""
     digest = hashlib.sha256()

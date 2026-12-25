@@ -56,4 +56,4 @@ select = ["E4", "E7", "E9", "F", "B", "I"]
 testpaths = ["tests"]
 
 [tool.setuptools.package-data]
-epura = ["*.swift", "*.icns"]
+epura = ["app/*.swift", "*.icns"]

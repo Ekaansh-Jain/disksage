@@ -162,7 +162,7 @@ def simulator_runtimes(output: str | None = None) -> list[Runtime] | None:
     """Xcode's simulator runtimes, from `xcrun simctl runtime list -j`
     (Xcode 15 and later). None when Xcode isn't installed."""
     if output is None:
-        if not shutil.which("xcrun"):
+        if not tools.developer_tool("xcrun"):
             return None
         try:
             result = subprocess.run(["xcrun", "simctl", "runtime", "list", "-j"],

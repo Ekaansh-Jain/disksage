@@ -24,7 +24,7 @@ import subprocess
 import sys
 from fnmatch import fnmatch
 
-from . import icloud, xattrs
+from . import icloud, tools, xattrs
 from .scan import is_package
 
 # Resolved, because every check below compares resolved paths (and so do the
@@ -157,6 +157,8 @@ def git_risk(path: str) -> str | None:
     repo = os.path.dirname(git_dir) if os.path.basename(path) == ".git" else path
     if not os.path.isdir(git_dir):
         return None
+    if not tools.developer_tool("git"):
+        return "could not verify git state"
     # Never let git block on a credential/terminal prompt, and don't take locks.
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     unsure = "could not verify git state — check manually before deleting"
@@ -210,6 +212,8 @@ def tracked_file_count(path: str, timeout: float = 8.0) -> int:
     parent, name = os.path.split(real)
     if not _in_a_repo(parent):
         return 0
+    if not tools.developer_tool("git"):
+        return CANT_TELL
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
     try:
         with icloud.no_downloads():

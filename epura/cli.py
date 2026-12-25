@@ -52,10 +52,12 @@ from . import (
     history,
     icloud,
     ignore,
+    kinds,
     knowledge,
     llm,
     migrate,
     models,
+    projects,
     space,
     tools,
     watch,
@@ -494,7 +496,8 @@ def _flag_project_folders(items) -> None:
     The git checks are one `git ls-files` process per folder. They wait on
     git, not on Python, so they run side by side."""
     folders = [it for it in items
-               if it.kind == "dir" and os.path.basename(it.path) in CRUFT_DIR_NAMES]
+               if it.kind == "dir" and (os.path.basename(it.path) in CRUFT_DIR_NAMES
+                                       or kinds.describe(it.path))]
     if len(folders) > 1:
         with ThreadPoolExecutor(max_workers=8) as pool:
             counts = list(pool.map(lambda it: tracked_file_count(it.path), folders))
@@ -519,8 +522,10 @@ def _flag_project_folders(items) -> None:
             it.why = "no project files beside it, so it may not be build output"
             it.source = "name-only"   # never pre-ticked (see _default_checked)
             continue
+        if kinds.irreplaceable(it.path):
+            it.why = kinds.NO_LIST
         it.touched = project_last_touched(it.path)
-        if it.touched and name in REBUILDABLE:
+        if it.touched and it.source == "knowledge":
             it.why = f"{it.why}; project last touched {_ago(it.touched)}"
 
 
@@ -545,7 +550,8 @@ def _default_checked(it) -> bool:
         return it.source != "ai"
     # Rebuildable project folders, in projects nobody has touched for a month.
     return (it.tier == "review" and it.source == "knowledge" and it.kind == "dir"
-            and os.path.basename(it.path) in REBUILDABLE and _is_stale(it))
+            and os.path.basename(it.path) in REBUILDABLE and _is_stale(it)
+            and not kinds.irreplaceable(it.path))
 
 
 def _deletes_directly(it) -> bool:
@@ -561,7 +567,8 @@ def _rebuildable_project_folder(it) -> bool:
     and that belongs to a real project (not one that only shares the name), with
     nothing in it that git tracks."""
     return (it.kind == "dir" and it.tier == "review" and it.source == "knowledge"
-            and os.path.basename(it.path) in REBUILDABLE and not getattr(it, "tracked", 0))
+            and os.path.basename(it.path) in REBUILDABLE and not getattr(it, "tracked", 0)
+            and not kinds.irreplaceable(it.path))
 
 
 def _deletes_in_synced_folder(it) -> bool:
@@ -655,29 +662,46 @@ def _print_provider_banner(con) -> None:
         _say(con, f"[dim]{msg}[/dim]", msg)
 
 
+def _scan_local(args, progress):
+    """Shared offline walk for the terminal and desktop. Call _flag_pinned
+    once the folders are labelled: it says which project needs a version."""
+    roots = [args.root] if args.root else project_roots()
+    file_min = None if args.no_files else args.dup_size * MB
+    with icloud.no_downloads():
+        walk = walk_projects(roots, file_min=file_min, progress=progress)
+        if not args.root:
+            # Projects kept anywhere else: their build files, but none of the
+            # files around them (Downloads has a command of its own).
+            more = walk_projects(projects.elsewhere())
+            walk.cruft = list(dict.fromkeys([*walk.cruft, *more.cruft]))
+            walk.pins = list(dict.fromkeys([*walk.pins, *more.pins]))
+        dirs = scan_dirs(min_size=args.min_size * MB, root=args.root,
+                         cruft=walk.cruft, progress=progress,
+                         only=getattr(args, "only", None),
+                         measure=getattr(args, "measure", None))
+        pinned = pinned_versions(walk.pins)
+    for it in dirs:
+        it.pinned = pinned.get(it.path, "")
+    return walk, dirs
+
+
 def _scan(args, con) -> ScanResult:
     """Scan, classify and remember the result for `clean`."""
     _print_provider_banner(con)
     progress = ScanProgress()
-    roots = [args.root] if args.root else project_roots()
-    file_min = None if args.no_files else args.dup_size * MB
-
     with ThreadPoolExecutor(max_workers=2) as side:
         # Docker and the model stores are asked in parallel with the file scan.
         # (A --root scan is about one folder, so skip them there.)
         docker_job = None if args.root else side.submit(tools.docker_report)
         dupes_job = None if args.root else side.submit(_estimate_model_duplicates)
-        with _live_progress(con, progress, "Scanning"), icloud.no_downloads():
-            walk = walk_projects(roots, file_min=file_min, progress=progress)
-            dir_items = scan_dirs(min_size=args.min_size * MB, root=args.root,
-                                  cruft=walk.cruft, progress=progress)
-            pinned = pinned_versions(walk.pins)
+        with _live_progress(con, progress, "Scanning"):
+            walk, dir_items = _scan_local(args, progress)
         docker = docker_job.result() if docker_job else None
         dupes = dupes_job.result() if dupes_job else None
 
     unknown = annotate_known(dir_items)
     _flag_project_folders(dir_items)
-    _flag_pinned(dir_items, pinned)
+    _flag_pinned(dir_items)
     provider = None if args.no_ai else llm.resolve()
     if unknown and provider:
         with _status(con, f"Identifying {_n(len(unknown), 'unrecognized folder')} "
@@ -695,7 +719,7 @@ def _scan(args, con) -> ScanResult:
                  f"{_v(outcome.total, 'stays', 'stay')} for you to check.")
 
     file_items = (build_file_items(walk.files, big_min=args.big_size * MB)
-                  if file_min is not None else [])
+                  if not args.no_files else [])
     items = dir_items + file_items
     still_unknown = [i for i in items if i.source == "unknown"]
     result = ScanResult(
@@ -937,7 +961,7 @@ def _item_notes(it) -> list[str]:
         return [f"{name} asks for this version", f"needed by {name}"]
     if getattr(it, "tracked", 0):
         return ["git couldn't check it" if it.tracked == CANT_TELL else "tracked by git"]
-    if it.touched and os.path.basename(it.path) in REBUILDABLE:
+    if it.touched and (os.path.basename(it.path) in REBUILDABLE or kinds.describe(it.path)):
         return [f"last touched {_ago(it.touched)}", _ago(it.touched)]
     return []
 
@@ -1431,6 +1455,7 @@ def _apps(files) -> str:
 def cmd_models(args) -> int:
     con = None if args.json else _console()
     files, plan, _ = _duplicate_plan(args.min_size * MB, con)
+    others = models.keepers(args.min_size * MB, projects.find_projects())
     if args.json:
         print(json.dumps({
             "models": [{"app": f.store, "path": f.path, "bytes": f.size,
@@ -1440,9 +1465,16 @@ def cmd_models(args) -> int:
             "duplicates": [{"sha256": keep.sha256, "bytes": keep.size, "keep": keep.path,
                             "copies": [c.path for c in copies], "reclaimable_bytes": reclaim}
                            for keep, copies, _, reclaim in plan],
+            "elsewhere": [{"name": k.name, "path": k.path, "bytes_on_disk": k.size,
+                           "files": k.files, "app": k.is_app} for k in others],
         }, indent=2))
         return 0
 
+    if others:
+        _echo("Kept by other apps, and in your own folders:")
+        for k in others:
+            _echo(f"  {human(k.size):>9}  {k.name}  · {_n(k.files, 'file')} in {_short_path(k.path)}")
+        _echo("")
     if not files:
         _echo("No local models found (looked in Ollama, LM Studio and the Hugging Face cache).")
         return 0
@@ -2249,6 +2281,7 @@ def main(argv=None) -> int:
         epilog=(
             "examples:\n"
             "  epura              scan, see what can be freed, then choose what to clean\n"
+            "  epura app          open the native Mac window\n"
             "  epura scan         read-only report (--details for every item)\n"
             "  epura clean        choose what to clean from a checklist\n"
             "  epura clean --dry-run   show what clean would do, change nothing\n"
@@ -2271,7 +2304,7 @@ def main(argv=None) -> int:
             "  epura help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"epura {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,app,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2349,6 +2382,7 @@ def main(argv=None) -> int:
     from . import commands
     commands.register(sub)
 
+    sub.add_parser("app", help="open Epura.app or build a local copy (macOS)")
     sub.add_parser("setup", help="choose an AI provider and save your key")
     sub.add_parser("doctor", help="show the active provider and detected local servers")
     hp = sub.add_parser("help", help="a short guide: what the words mean, what's safe, how "
@@ -2386,6 +2420,9 @@ def main(argv=None) -> int:
 
 
 def _run(p, args) -> int:
+    if args.cmd == "app":
+        from .desktop import launch
+        return launch()
     if args.cmd == "help":
         return cmd_help(p, args.topic)
     if args.cmd == "setup":

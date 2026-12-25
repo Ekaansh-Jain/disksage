@@ -23,6 +23,7 @@ from . import (
     grew,
     history,
     icloud,
+    kinds,
     knowledge,
     need,
     projects,
@@ -76,6 +77,8 @@ def _project_items(p: projects.Project) -> list[Item]:
             tier, label, why = hit.tier, hit.label, hit.why
         else:
             tier, label, why = "review", "Python virtualenv", "recreate with a fresh venv + install"
+        if kinds.irreplaceable(path):
+            why = kinds.NO_LIST
         out.append(Item(path=path, size=size, kind="dir", tier=tier, label=label, why=why,
                         source="knowledge", touched=p.touched))
     return out
@@ -95,13 +98,13 @@ def cmd_projects(args) -> int:
     # --json prints JSON and nothing else.
     quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
     with quiet, cli._status(con, "Finding your projects…"), icloud.no_downloads():
-        paths = projects.find_projects(look_in)
+        paths = projects.find_projects(look_in, projects.PLACES if args.everywhere else ())
     if not paths and args.json:
         print("[]")
         return 0
     if not paths:
         _echo("No projects found in " + (_short(args.root) if args.root else
-                                          "~/Desktop, ~/Documents, ~/Projects, ~/Developer, …")
+                                          "every folder in your home, except ~/Library and hidden ones")
               + ". Point at one with --root, or add a folder for good: epura roots --add DIR")
         return 0
     quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
@@ -174,7 +177,8 @@ def _slim(found: list[projects.Project], args, con) -> int:
     rows = [(f"{human(p.rebuildable_bytes):>9}  {_fit(p.name, 24):<24}  touched "
              f"{cli._ago(p.touched) if p.touched else '?'}  · "
              + ", ".join(sorted({os.path.basename(a) for a, _ in p.rebuildable}))[:40],
-             p, p.idle_days >= projects.SLIM_DAYS)
+             p, p.idle_days >= projects.SLIM_DAYS
+             and not any(kinds.irreplaceable(a) for a, _ in p.rebuildable))
             for p in found if p.rebuildable]
     if not rows:
         _echo("Nothing in your projects rebuilds itself.")
@@ -742,13 +746,14 @@ def cmd_roots(args) -> int:
               "of the usual places, use `epura ignore`.")
         return 1
     mine = {os.path.realpath(p) for p in roots.extra()}
-    _echo("epura looks for projects in:")
+    _echo("epura finds projects anywhere in your home folder, except ~/Library and hidden\n"
+          "folders. `clean` also looks for big files and duplicates in:")
     for p in scan.project_roots():
         _echo(f"  {_short(p)}" + ("  · added by you" if os.path.realpath(p) in mine else ""))
     for p in roots.extra():
         if not os.path.isdir(p):
             _echo(f"  {_short(p)}  · added by you, but it's not there now")
-    _echo("Keep projects somewhere else? epura roots --add DIR")
+    _echo("Want another folder checked for big files? epura roots --add DIR")
     return 0
 
 
@@ -761,6 +766,9 @@ def register(sub) -> None:
                     help="move whole projects git has to the Trash, to clone again later")
     pp.add_argument("--restore", metavar="NAME", help="bring an archived project back")
     pp.add_argument("--root", help="only projects under this folder")
+    pp.add_argument("--everywhere", action="store_true",
+                    help="also look in hidden folders, apps' own folders and external drives "
+                         "(shown only, never removed)")
     pp.add_argument("--all", action="store_true", help="list every project, not the top 25")
     pp.add_argument("--json", action="store_true", help="print the list as JSON")
     pp.add_argument("--dry-run", action="store_true", help="show what would happen")

@@ -54,3 +54,6 @@ select = ["E4", "E7", "E9", "F", "B", "I"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+epura = ["app/*.swift", "*.icns"]

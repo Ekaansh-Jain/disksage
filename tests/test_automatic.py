@@ -4,6 +4,7 @@ import json
 import os
 import plistlib
 import subprocess
+import sys
 import time
 from types import SimpleNamespace
 
@@ -31,7 +32,9 @@ def care(monkeypatch, tmp_path):
     monkeypatch.setattr(automatic, "STATE_DIR", base + "/state")
     monkeypatch.setattr(automatic, "AGENT", base + "/agents/a.plist")
     monkeypatch.setattr(automatic, "LOG", base + "/state/a.log")
-    monkeypatch.setattr(automatic.sys, "platform", "darwin")
+    if sys.platform != "darwin":        # the settings are a Mac's; the disk isn't
+        monkeypatch.setattr(downloads, "_move", os.rename)
+        monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(watch, "_launchctl", lambda *a: calls.append(a) or
                         subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(automatic, "_open_files", lambda paths: set())
@@ -346,3 +349,13 @@ def test_the_window_changes_settings_in_two_steps(care):
     shown = json.loads(workspace.dispatch({"mode": "automatic"})["summary"])
     assert shown["settings"]["wait"] == DAY and shown["problems"] == {}
     assert workspace.dispatch({"mode": "automatic run"})["summary"] == "[]"
+
+
+def test_auto_lists_what_it_did_last(capsys):
+    done = [{"when": 1_000_000 + i * 86400, "job": "sort", "title": f"Sorted {i} downloads",
+             "body": "3 to PDFs"} for i in range(7)]
+    automatic._write(automatic.STATE, {**automatic.state(), "done": done})
+    assert cli.main(["auto"]) == 0
+    out = capsys.readouterr().out
+    shown = [line.split("  ")[-1] for line in out.splitlines() if "3 to PDFs" in line]
+    assert shown == [f"Sorted {i} downloads: 3 to PDFs" for i in (6, 5, 4, 3, 2)]

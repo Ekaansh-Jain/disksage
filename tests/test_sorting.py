@@ -381,3 +381,25 @@ def test_a_file_dropped_in_today_arrived_today(tmp_path):
     os.utime(file, (1, 1))
     assert abs(xattrs.added_time(str(file)) - time.time()) < 60
     assert xattrs.added_time(str(tmp_path / "missing")) is None
+
+
+def test_undo_after_you_changed_the_sorted_files(tmp_path):
+    """Edited and replaced files go back; ones you moved or deleted are left alone."""
+    root, log = tmp_path / "Downloads", str(tmp_path / "log.json")
+    root.mkdir()
+    names = ("edited", "replaced", "moved", "deleted")
+    for n in names:
+        (root / f"{n}.pdf").write_text("old")
+    pdfs = root / "PDFs"
+    downloads.apply_sort([(str(root / f"{n}.pdf"), str(pdfs / f"{n}.pdf")) for n in names],
+                         str(root), log)
+    (pdfs / "edited.pdf").write_text("new words")
+    (tmp_path / "other").write_text("another file")
+    (tmp_path / "other").replace(pdfs / "replaced.pdf")
+    (pdfs / "moved.pdf").rename(tmp_path / "moved.pdf")
+    (pdfs / "deleted.pdf").unlink()
+
+    assert downloads.put_back(log=log) == (2, [])
+    assert {p.name: p.read_text() for p in root.iterdir()} == {
+        "edited.pdf": "new words", "replaced.pdf": "another file"}
+    assert (tmp_path / "moved.pdf").read_text() == "old"

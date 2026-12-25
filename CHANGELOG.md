@@ -7,7 +7,7 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 ### Added
 
 - Sort downloads by your own rules (site, name, kind or size), each previewed before you save it. Epura suggests a folder when many files came from one site.
-- Undo sorting for one file, one day, or everything since a day. Files you've moved, changed or replaced since are left alone and named.
+- Undo sorting for one file, one day, or everything since a day. Files go back even if you've edited them, never over another file, and ones you've moved or deleted are left alone.
 - `epura auto` and the app's Automatic settings: sort new downloads, keep some space free, empty what Epura put in the Trash, and notice what a removed app leaves behind. All of it is off until you turn it on.
 - Apps: what each app takes with its caches and settings, removal together with the parts you pick, and what removed apps left behind. Folders that several apps share are never offered.
 - Take large files off this Mac when iCloud has all of them and you haven't opened them for a month.

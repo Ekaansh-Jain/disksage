@@ -250,7 +250,7 @@ Exact copies (the contents match a file that stays), installers for apps you alr
 
 `epura downloads --sort` files the loose files into `PDFs/`, `Slides/`, `Images/`, `Installers/` and so on, inside Downloads. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `epura downloads` still finds them there. `--undo-sort` puts everything back.
 
-In the app, rules decide where files go: by the site they came from, words in the name, the kind of file or its size. A rule shows which files fit before you save it, and any folder can be switched off. Each file that moved has its own **Put Back**, and **Go Back to a Day** returns Downloads to how it was. A file you put back stays put. A file you've since moved, changed or replaced is left where it is, and Epura says so.
+In the app, rules decide where files go: by the site they came from, words in the name, the kind of file or its size. A rule shows which files fit before you save it, and any folder can be switched off. Each file that moved has its own **Put Back**, and **Go Back to a Day** returns Downloads to how it was. A file you put back stays put. Files you've edited since still go back, and never over another file. Ones you've moved or deleted yourself are left alone.
 
 ## Let it run by itself
 
@@ -264,7 +264,7 @@ epura auto --empty-after 30   # empty what epura put in the Trash after 30 days
 epura auto --leftovers on     # say what an app left behind when you remove it
 ```
 
-It never empties anything you put in the Trash yourself, never clears a cache whose app is open, and never touches a file that's still downloading. Everything it does is in `epura history`.
+It never empties anything you put in the Trash yourself, never clears a cache whose app is open, and never touches a file that's still downloading. `epura auto` lists the last things it did, and `epura history` has the caches it cleared.
 
 ## Where did my space go?
 

@@ -2129,14 +2129,19 @@ def cmd_auto(args) -> int:
     view = automatic.view()
     now = automatic.Settings(**view.settings)
     waits = {0: "right away", 3600: "after an hour", 86400: "after a day", 604800: "after a week"}
-    _echo("Sort new downloads:      "
+    _echo("Sort new downloads:             "
           + (waits.get(now.wait, f"after {now.wait // 3600} hours") if now.sort else "off"))
-    _echo("Keep free by clearing caches: " + (human(now.keep_free) if now.keep_free else "off"))
-    _echo("Empty what Epura trashed: "
+    _echo("Keep free by clearing caches:   " + (human(now.keep_free) if now.keep_free else "off"))
+    _echo("Empty what epura trashed:       "
           + (f"after {now.trash_days} days" if now.trash_days else "off"))
-    _echo("Notice removed apps:     " + ("on" if now.leftovers else "off"))
+    _echo("Notice removed apps:            " + ("on" if now.leftovers else "off"))
     for problem in view.problems.values():
         _echo(f"Problem: {problem}")
+    if view.done:
+        _echo("\nWhat it did last")
+        for d in sorted(view.done, key=lambda d: -d["when"])[:5]:
+            at = time.strftime("%d %b %H:%M", time.localtime(d["when"]))
+            _echo(f"  {at}  {d['title']}: {d['body']}")
     if not now.on:
         _echo("\nTurn something on: epura auto --sort hour, --keep-free 20GB, --empty-after 30, "
               "--leftovers on")

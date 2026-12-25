@@ -677,7 +677,7 @@ class Plan:
                     path=src,
                     group=Path(dst).parent.name,
                     action="Organize",
-                    fn=partial(self.sort, src, dst, root),
+                    fn=partial(self.sort, src, dst, root, self.run.id),
                     extra=dst,
                 )
         else:
@@ -689,10 +689,10 @@ class Plan:
                 self.groups.append((token, f))
 
     @staticmethod
-    def sort(src, dst, root):
+    def sort(src, dst, root, batch=""):
         if os.path.islink(os.path.dirname(dst)) or ignore.is_ignored(src):
             raise ValueError("Ignored file or linked destination")
-        if not downloads.apply_sort([(src, dst)], root):
+        if not downloads.apply_sort([(src, dst)], root, batch=batch):
             raise ValueError("File changed or destination occupied")
 
     def sorted_files(self, root):

@@ -50,23 +50,24 @@ If you installed the CLI, `epura app` opens the standalone app in Applications. 
 
 macOS asks once before Epura may read Desktop, Documents and Downloads. An app you build yourself asks again after every update, because its signature changes. To stop that, create a code signing certificate named “Epura Local Signing” in Keychain Access (Certificate Assistant → Create a Certificate → Self-Signed Root, Code Signing). `epura app` uses it when it’s there.
 
-Every screen starts with one number and a bar that shows what it's made of. Below it are the things you can do, then the items in groups. Green means safe to remove, amber means look first and grey means Epura leaves it alone. Click an item to see where it is, why it's listed and what else you can do with it. The last results appear at once when you open the app, and a fresh scan runs behind them.
+Overview shows what fills the disk and what you can do about it, and each screen in the sidebar is one way to make room. Green means safe to remove, amber means look first and grey means Epura leaves it alone. Click an item to see where it is, why it's listed and what else you can do with it. The last results appear at once when you open the app, and a fresh scan runs behind them.
 
 | In the app | What you can do |
 | --- | --- |
 | Overview (⌘1) | See the disk by kind, how much each way of making room would free, free space over time and which folders grew. |
 | Disk Map (⌘2) | Explore folders as rings. Click to go in, click the center to go back, right-click to show in Finder. |
 | **Make Room** | |
-| Clean Up (⌘3) | Go through what is safe to remove, what to check first and what isn't touched. **Choose Amount…** picks the least painful items for a target. **Ask AI about unknown folders** appears when there are some, and sets up AI labels. |
-| Downloads (⌘4) | Remove extra copies, used installers and files you haven't opened in 3 months. **Sort files into folders** shows its plan first and can be undone. |
-| Compress (⌘5) | Store tools and apps smaller, and share identical package files. |
+| Clean Up (⌘3) | Go through what is safe to remove, what to check first and what isn't touched. Drag **Make room for** to pick the least painful items for a target. Take large files you haven't opened for a month off this Mac when iCloud has them. **Ask AI what these are** explains unknown folders. |
+| Downloads (⌘4) | Remove extra copies, used installers and files you haven't opened in 3 months. **Sorting** files your downloads into folders by your own rules, on request or automatically, and puts back a file, a day or everything since a day. |
+| Apps (⌘5) | See what each app takes with its caches and settings, and remove an app together with the parts you tick. Also lists what apps you've already removed left behind. |
+| Compress (⌘6) | Store tools and apps smaller, and share identical package files. |
 | **Developer** | |
-| AI Models (⌘6) | See each Ollama, LM Studio and Hugging Face model, and the models that other apps and your projects keep. You can remove LM Studio models one at a time, and keep one copy of a model that several apps store. Remove an Ollama model with `ollama rm`. |
-| Venvs & Packages (⌘7) | Remove Python environments, `node_modules` and build output from projects you're done with. |
-| Projects (⌘8) | Check each project's size and Git status, or archive idle ones whose Git remote has everything. |
-| Docker & Tools (⌘9) | Remove Docker images and old Xcode files, or let Homebrew, uv and conda clean up after themselves. |
-| History (⌘0) | See each day's changes from the app or the terminal, put items back, or empty the Trash. |
-| Settings (⌘,) | Set a reminder, list limits, exclusions and AI labels. |
+| AI Models (⌘7) | See each Ollama, LM Studio and Hugging Face model, and the models that other apps and your projects keep. You can remove LM Studio models one at a time, and keep one copy of a model that several apps store. Remove an Ollama model with `ollama rm`. |
+| Venvs & Packages (⌘8) | Remove Python environments, `node_modules` and build output from projects you're done with. |
+| Projects (⌘9) | Check each project's size and Git status, or archive idle ones whose Git remote has everything. |
+| Docker & Tools (⌘0) | Remove Docker images and old Xcode files, or let Homebrew, uv and conda clean up after themselves. |
+| History (⌘Y) | See what each clean-up saved, from the app or the terminal, put items back, or empty the Trash. |
+| Settings (⌘,) | Choose what Epura does by itself, set a reminder, list limits, exclusions and AI labels. |
 
 **Nothing changes without a confirmation.** Tick items and click the button at the bottom. A sheet lists them and marks any that can't be undone in red. Files go to the Trash by default. Verified caches can be deleted right away if you turn that on. Each item is checked again just before it moves: one that changed in the meantime is skipped and reported, and the rest go ahead. Emptying the Trash affects everything in Finder's Trash. Cleanup commands for tools such as Docker can also remove data for good.
 
@@ -248,6 +249,22 @@ Each file is copied compressed beside itself, checked byte for byte against the 
 Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished (Safari's included) start ticked. When identical files are found, the one with the tidier name stays (`notes.pdf`, not `notes (1).pdf` or `notes copy.pdf`). Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
 
 `epura downloads --sort` files the loose files into `PDFs/`, `Slides/`, `Images/`, `Installers/` and so on, inside Downloads. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `epura downloads` still finds them there. `--undo-sort` puts everything back.
+
+In the app, rules decide where files go: by the site they came from, words in the name, the kind of file or its size. A rule shows which files fit before you save it, and any folder can be switched off. Each file that moved has its own **Put Back**, and **Go Back to a Day** returns Downloads to how it was. A file you put back stays put. A file you've since moved, changed or replaced is left where it is, and Epura says so.
+
+## Let it run by itself
+
+Everything here is off until you turn it on, in the app's settings or with `epura auto`. It uses a macOS LaunchAgent, which checks once an hour and when a new download arrives, and the app doesn't have to be open.
+
+```bash
+epura auto                    # what's on, and what it did
+epura auto --sort hour        # sort each download after it has waited an hour (now, hour, day, week, off)
+epura auto --keep-free 20GB   # delete caches that rebuild themselves when less than this is free
+epura auto --empty-after 30   # empty what epura put in the Trash after 30 days
+epura auto --leftovers on     # say what an app left behind when you remove it
+```
+
+It never empties anything you put in the Trash yourself, never clears a cache whose app is open, and never touches a file that's still downloading. Everything it does is in `epura history`.
 
 ## Where did my space go?
 

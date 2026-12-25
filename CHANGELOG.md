@@ -2,6 +2,21 @@
 
 Notable changes to epura. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Sort downloads by your own rules (site, name, kind or size), each previewed before you save it. Epura suggests a folder when many files came from one site.
+- Undo sorting for one file, one day, or everything since a day. Files you've moved, changed or replaced since are left alone and named.
+- `epura auto` and the app's Automatic settings: sort new downloads, keep some space free, empty what Epura put in the Trash, and notice what a removed app leaves behind. All of it is off until you turn it on.
+- Apps: what each app takes with its caches and settings, removal together with the parts you pick, and what removed apps left behind. Folders that several apps share are never offered.
+- Take large files off this Mac when iCloud has all of them and you haven't opened them for a month.
+
+### Changed
+
+- The Mac app is redesigned: a new Overview, disk map, Clean Up with a slider for the space you need, thumbnails in Downloads, before and after bars in Compress, and a chart of what each week saved in History.
+- History is ⌘Y, and the shortcuts from Compress to Docker & Tools move up by one for the new Apps screen.
+
 ## [0.6.0] - 2026-12-25
 
 disksage is now **epura**: same tool, new name. Entries below this one use the old name.

@@ -42,6 +42,7 @@ final class Node {
   unowned let parent: Node?
   let root: Int  // which starting folder it came from, in a fixed order
   let base: String?  // full path, for starting folders only
+  let identity: Int  // the same place in two scans has the same one
   fileprivate(set) var total: Int64 = 0
   fileprivate(set) var kids: [Node] = []
   var kind: Kind?
@@ -52,6 +53,11 @@ final class Node {
     self.root = root
     self.base = base
     self.isFile = isFile
+    var hasher = Hasher()
+    hasher.combine(parent?.identity)
+    hasher.combine(name)
+    hasher.combine(base)
+    identity = hasher.finalize()
   }
 
   var path: String? {
@@ -120,7 +126,10 @@ final class Scanner {
     return body()
   }
 
-  func run(_ roots: [Node], stop: Set<String> = [], keepsFiles: Bool = true) {
+  func run(
+    _ roots: [Node], stop: Set<String> = [], keepsFiles: Bool = true,
+    quality: QualityOfService = .userInitiated
+  ) {
     self.stop = stop
     self.keepsFiles = keepsFiles
     queue = roots.reversed().compactMap { node in
@@ -137,7 +146,7 @@ final class Scanner {
         self.work()
         group.leave()
       }
-      thread.qualityOfService = .userInitiated
+      thread.qualityOfService = quality
       thread.start()
     }
     group.wait()
@@ -343,6 +352,12 @@ final class DiskMap {
     start("/Library", "Shared Library", .appData)
   }
 
+  /// Around folders that were read before.
+  private init(_ top: Node) {
+    self.top = top
+    for node in top.kids { if let kind = node.kind { kinds[kind] = node } }
+  }
+
   private func start(_ path: String, _ name: String, _ kind: Kind) {
     guard let parent = kinds[kind] else { return }
     let node = Node(name, parent: parent, root: roots.count, base: path)
@@ -350,8 +365,9 @@ final class DiskMap {
     roots.append(node)
   }
 
-  func scan() {
-    scanner.run(roots)
+  /// `quietly` leaves the processor and the disk to whatever you're doing.
+  func scan(quietly: Bool = false) {
+    scanner.run(roots, quality: quietly ? .utility : .userInitiated)
     weighTheRest()
   }
 
@@ -368,6 +384,8 @@ final class DiskMap {
     }
   }
 
+  var sizes: [Kind: Int64] { kinds.mapValues(\.total) }
+
   /// The same places, one level deep, that `epura grew` compares.
   func snapshot() -> [String: Any] {
     var places: [String: Int64] = [:]
@@ -383,6 +401,121 @@ final class DiskMap {
       }
     }
     return ["places": places, "children": children]
+  }
+}
+
+/// A finished map on disk, so the next launch opens with it. Every folder comes
+/// right before what's inside it: flags, name, size, how many items follow.
+extension DiskMap {
+  private static let mark = Array("EpuraMap1".utf8)
+  static let smallest: Int64 = 100_000  // smaller things stay part of their folder's size
+
+  func saved() -> Data {
+    var out = Self.mark
+    func put(_ value: UInt64) {
+      var value = value
+      while value >= 0x80 {
+        out.append(UInt8(value & 0x7f) | 0x80)
+        value >>= 7
+      }
+      out.append(UInt8(value))
+    }
+    func put(_ text: String) {
+      put(UInt64(text.utf8.count))
+      out.append(contentsOf: text.utf8)
+    }
+    scanner.locked {
+      var next = [top]
+      while let node = next.popLast() {
+        let kids = node.kids.filter { $0.total >= Self.smallest || $0.kind != nil }
+        out.append(
+          (node.isFile ? 1 : 0) | (node.base != nil ? 2 : 0) | (node.kind != nil ? 4 : 0))
+        put(node.name)
+        if let base = node.base { put(base) }
+        if let kind = node.kind { put(UInt64(kind.rawValue)) }
+        put(UInt64(max(0, node.total)))
+        put(UInt64(kids.count))
+        next.append(contentsOf: kids.reversed())
+      }
+    }
+    return Data(out)
+  }
+
+  /// Nothing, rather than half a map, when the file isn't exactly right.
+  convenience init?(saved data: Data) {
+    let bytes = [UInt8](data)
+    guard bytes.starts(with: Self.mark) else { return nil }
+    var at = Self.mark.count
+    func number() -> UInt64? {
+      var value: UInt64 = 0
+      var shift: UInt64 = 0
+      while at < bytes.count, shift < 63 {
+        let byte = bytes[at]
+        at += 1
+        value |= UInt64(byte & 0x7f) << shift
+        if byte < 0x80 { return value }
+        shift += 7
+      }
+      return nil
+    }
+    func text() -> String? {
+      guard let count = number(), count <= UInt64(bytes.count - at) else { return nil }
+      defer { at += Int(count) }
+      return String(decoding: bytes[at..<at + Int(count)], as: UTF8.self)
+    }
+    func node(in parent: Node?) -> (Node, UInt64)? {
+      guard at < bytes.count else { return nil }
+      let flags = bytes[at]
+      at += 1
+      guard flags < 8, let name = text() else { return nil }
+      var base: String?
+      var kind: Kind?
+      if flags & 2 != 0 {
+        guard let path = text() else { return nil }
+        base = path
+      }
+      if flags & 4 != 0 {
+        guard let raw = number(), let known = Kind(rawValue: Int(raw)) else { return nil }
+        kind = known
+      }
+      guard let total = number(), let kids = number() else { return nil }
+      let node = Node(name, parent: parent, root: 0, base: base, isFile: flags & 1 != 0)
+      node.kind = kind
+      node.total = Int64(total)
+      return (node, kids)
+    }
+    guard let (top, count) = node(in: nil) else { return nil }
+    var open = [(top, count)]
+    while let (parent, left) = open.last {
+      guard left > 0 else {
+        open.removeLast()
+        continue
+      }
+      open[open.count - 1].1 -= 1
+      guard let (kid, inside) = node(in: parent) else { return nil }
+      parent.kids.append(kid)
+      open.append((kid, inside))
+    }
+    guard at == bytes.count, Set(top.kids.compactMap(\.kind)).count == Kind.allCases.count else {
+      return nil
+    }
+    self.init(top)
+  }
+
+  /// The same place in this map, or the closest folder around it that's still there.
+  func same(as node: Node) -> Node {
+    var trail: [Int] = []
+    var next: Node? = node
+    while let current = next, current.parent != nil {
+      trail.append(current.identity)
+      next = current.parent
+    }
+    var found = top
+    for identity in trail.reversed() {
+      guard let kid = found.kids.first(where: { $0.identity == identity }) else { break }
+      found = kid
+    }
+    return found
   }
 }
 

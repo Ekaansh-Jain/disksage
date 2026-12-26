@@ -152,7 +152,7 @@ struct Arc: Equatable {
 }
 
 struct ArcID: Hashable {
-  let node: ObjectIdentifier
+  let node: Int
   var rest = false
 }
 
@@ -194,7 +194,7 @@ enum Rings {
           kind: kind(of: kid), shade: Double(depth - 1) * 0.13 + (index % 2 == 0 ? 0 : 0.07))
         out.append(
           Slice(
-            id: ArcID(node: ObjectIdentifier(kid)), node: kid, name: kid.name, size: kid.total,
+            id: ArcID(node: kid.identity), node: kid, name: kid.name, size: kid.total,
             depth: depth, arc: arc))
         if !kid.isFile { place(kid, at, at + turn, depth + 1) }
         at += turn
@@ -205,7 +205,7 @@ enum Rings {
       if turn > 0.004, depth == 1 || !kids.isEmpty {
         out.append(
           Slice(
-            id: ArcID(node: ObjectIdentifier(node), rest: true), node: nil,
+            id: ArcID(node: node.identity, rest: true), node: nil,
             name: "Smaller items in \(node.name)", size: left, depth: depth,
             arc: Arc(
               start: at, end: at + turn, inner: Double(depth), outer: Double(depth) + 0.35,
@@ -356,7 +356,7 @@ struct Sunburst: View {
         guard !model.scanning else { return }
         switch phase {
         case .active(let point):
-          let hit = slice(at: point, geo.size)?.node.map(ObjectIdentifier.init)
+          let hit = slice(at: point, geo.size)?.node?.identity
           if hit != model.hover { model.hover = hit }
         case .ended: model.hover = nil
         }

@@ -15,7 +15,7 @@ struct MapScreen: View {
         HStack(spacing: 0) {
           VStack(spacing: 14) {
             Sunburst(model: model, version: model.version, slices: slices, focus: focus)
-            if model.scanning {
+            if model.scanning || model.asked {
               HStack(spacing: 10) {
                 SwiftUI.ProgressView(value: model.fraction).frame(width: 160)
                 Rolling(text: "\(model.files.formatted()) files", value: Double(model.files))
@@ -108,6 +108,3 @@ struct MapScreen: View {
   }
 }
 
-extension Node {
-  var identity: ObjectIdentifier { ObjectIdentifier(self) }
-}

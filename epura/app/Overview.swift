@@ -58,7 +58,7 @@ struct OverviewScreen: View {
         }
       }
       Spacer()
-      if map.scanning {
+      if map.scanning || map.asked {
         HStack(spacing: 10) {
           Rolling(text: "\(map.files.formatted()) files", value: Double(map.files))
             .font(.callout).foregroundStyle(.secondary)

@@ -98,6 +98,20 @@ enum Remembered {
     else { return }
     try? data.write(to: url, options: .atomic)
   }
+
+  static func map() -> (DiskMap, Date)? {
+    guard let url = folder?.appendingPathComponent("map.bin"),
+      let data = try? Data(contentsOf: url), let map = DiskMap(saved: data),
+      let date = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+        .contentModificationDate
+    else { return nil }
+    return (map, date)
+  }
+
+  static func save(_ map: DiskMap) {
+    guard let url = folder?.appendingPathComponent("map.bin") else { return }
+    try? map.saved().write(to: url, options: .atomic)
+  }
 }
 
 struct Heading: Identifiable {
@@ -456,69 +470,117 @@ enum Ladder {
   }
 }
 
+/// The map you see is always a finished one. A new scan happens behind it and
+/// takes its place when it's done; only the very first is drawn as it grows.
 @MainActor final class MapModel: ObservableObject {
   @Published private(set) var map: DiskMap?
-  @Published private(set) var scanning = false
+  @Published private(set) var scanning = false  // the first scan, with nothing to show yet
+  @Published private(set) var asked = false  // you pressed Scan Again
   @Published private(set) var files = 0
   @Published private(set) var bytes: Int64 = 0
   @Published private(set) var sizes: [Kind: Int64] = [:]
   @Published private(set) var version = 0
   @Published var focus: Node?
-  @Published var hover: ObjectIdentifier?
-  @Published private(set) var updated: Date?
+  @Published var hover: Int?
+  private var working = false
+  private var again = false  // something was removed while a scan was under way
+  private var last: DiskMap?  // its folders may still be on screen for a moment
   var onDone: ([String: Any]) -> Void = { _ in }
 
   init() {
-    if let (saved, date) = Remembered.load([Int: Int64].self, "kinds") {
+    if let (saved, _) = Remembered.load([Int: Int64].self, "kinds") {
       sizes = Dictionary(
         uniqueKeysWithValues: saved.compactMap { key, value in
           Kind(rawValue: key).map { ($0, value) }
         })
-      updated = date
     }
   }
 
   var fraction: Double { min(1, Double(bytes) / Double(max(1, Disk.now().used))) }
 
-  func scan() {
-    guard !scanning else { return }
-    let next = DiskMap()
-    let known = !sizes.isEmpty
-    scanning = true
-    files = 0
-    bytes = 0
-    focus = nil
-    hover = nil
-    map = next
+  /// Last time's map, at once. It's looked at again only when it's likely to be wrong.
+  func open() {
+    guard !working, map == nil else { return }
+    working = true
     Task.detached(priority: .userInitiated) {
-      next.scan()
-      let snapshot = next.snapshot()
+      let saved = Remembered.map()
       await MainActor.run {
-        self.refresh(next, measured: true)
-        withAnimation(.settle) { self.scanning = false }
-        self.updated = Date()
-        Remembered.save(
-          Dictionary(uniqueKeysWithValues: self.sizes.map { ($0.key.rawValue, $0.value) }), "kinds")
-        self.onDone(snapshot)
-      }
-    }
-    Task {
-      while scanning {
-        try? await Task.sleep(nanoseconds: 220_000_000)
-        if scanning { refresh(next, measured: !known) }
+        self.working = false
+        guard let (map, date) = saved else { return self.scan() }
+        self.show(map)
+        let moved = abs(Disk.now().used - map.top.total)
+        if self.again || abs(date.timeIntervalSinceNow) > 6 * 3600 || moved > 2_000_000_000 {
+          self.scan(quietly: true)
+        }
       }
     }
   }
 
-  private func refresh(_ map: DiskMap, measured: Bool) {
-    let (files, bytes, sizes) = map.scanner.locked {
-      (map.scanner.files, map.scanner.bytes, map.kinds.mapValues(\.total))
+  /// Something was removed, so what's shown is no longer quite right.
+  func update() {
+    if working { again = true } else { scan(quietly: true) }
+  }
+
+  func scan(quietly: Bool = false) {
+    if !quietly && (map != nil || working) { asked = true }
+    guard !working else { return }
+    working = true
+    again = false
+    files = 0
+    bytes = 0
+    let next = DiskMap()
+    if map == nil {
+      scanning = true
+      map = next
     }
-    self.files = files
-    self.bytes = bytes
+    let known = !sizes.isEmpty
+    Task.detached(priority: quietly ? .utility : .userInitiated) {
+      next.scan(quietly: quietly)
+      let snapshot = next.snapshot()
+      await MainActor.run {
+        self.count(next)
+        withAnimation(.settle) {
+          self.scanning = false
+          self.asked = false
+        }
+        self.show(next)
+        self.working = false
+        self.onDone(snapshot)
+        if self.again { self.scan(quietly: true) }
+      }
+      Remembered.save(next)
+    }
+    Task {
+      while working {
+        try? await Task.sleep(nanoseconds: 220_000_000)
+        guard working, scanning || asked else { continue }
+        count(next)
+        guard scanning else { continue }
+        version += 1
+        // Last time's bar stays up until the new one is complete.
+        if !known { withAnimation(.settle) { sizes = next.scanner.locked { next.sizes } } }
+      }
+    }
+  }
+
+  private func count(_ map: DiskMap) {
+    (files, bytes) = map.scanner.locked { (map.scanner.files, map.scanner.bytes) }
+  }
+
+  /// Put a finished map on screen, open at the same folder as the one before it.
+  private func show(_ next: DiskMap) {
+    if next !== map {
+      if let focus {
+        let same = next.same(as: focus)
+        self.focus = same.parent == nil ? nil : same
+      }
+      last = map
+      map = next
+    }
     version += 1
-    // Last time's bar stays up until the new one is complete.
-    if measured { withAnimation(.settle) { self.sizes = sizes } }
+    withAnimation(.settle) { sizes = next.sizes }
+    Remembered.save(
+      Dictionary(uniqueKeysWithValues: sizes.map { ($0.key.rawValue, $0.value) }), "kinds")
   }
 
   func zoom(_ node: Node?) {
@@ -621,7 +683,7 @@ enum Ladder {
     downloads.appear()
     sorting.appear()
     trash.appear()
-    map.scan()
+    map.open()
   }
 
   func arrive(_ place: Place) {
@@ -632,7 +694,7 @@ enum Ladder {
     if let list = list(place) { return list.appear() }
     if stale {
       stale = false
-      map.scan()
+      map.update()
       cleanup.load()
     }
   }

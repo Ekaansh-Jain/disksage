@@ -162,10 +162,10 @@ struct AppsScreen: View {
         let whole = able.contains { $0.group == "The app" }
         WideButton(
           (whole || row.group != "App" ? "Remove " : "Clear ") + size(total(able)), prominent: true
-        ) { confirming = able }.disabled(able.isEmpty || list.applying)
+        ) { confirming = able }.disabled(able.isEmpty || list.isMoving(able))
           .opacity(able.isEmpty ? 0.4 : 1)
         if !caches.isEmpty && row.group == "App" {
-          WideButton("Clear Only Its Caches") { confirming = caches }.disabled(list.applying)
+          WideButton("Clear Only Its Caches") { confirming = caches }.disabled(list.isMoving(caches))
         }
         if row.group == "App" { WideButton("Show in Finder") { reveal(row.path) } }
       }

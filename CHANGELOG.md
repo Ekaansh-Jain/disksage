@@ -14,6 +14,11 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ### Changed
 
+- Sorting has a folder for every file: web pages, code, books and fonts get their own, and anything else goes to Other. Downloads that other programs have paused stay put.
+- Downloads in the Mac app opens on sorting. It shows what goes where before you click, and has Undo right after.
+- Sorting hundreds of files takes under a second instead of many.
+- Confirm more while something is still being deleted: it waits its turn, and what hasn't started can be cancelled. Quitting asks first.
+- Caches that a tool keeps read-only, such as virtualenv's, can be deleted. When something can't be, the app says why in plain words.
 - The Mac app is redesigned: a new Overview, disk map, Clean Up with a slider for the space you need, thumbnails in Downloads, before and after bars in Compress, and a chart of what each week saved in History.
 - History is ⌘Y, and the shortcuts from Compress to Docker & Tools move up by one for the new Apps screen.
 

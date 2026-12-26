@@ -178,7 +178,7 @@ def test_something_else_called_pdfs_is_not_sorted_into(place, tmp_path):
     place.add("PDFs")                               # a file with the folder's name
     os.mkdir(tmp_path / "elsewhere")
     os.symlink(tmp_path / "elsewhere", os.path.join(place.path, "Images"))
-    assert place.plan() == {}
+    assert place.plan() == {"PDFs": "Other/PDFs"}   # the file itself is just another file
 
 
 def test_a_move_never_lands_on_an_existing_file(place):
@@ -403,3 +403,83 @@ def test_undo_after_you_changed_the_sorted_files(tmp_path):
     assert {p.name: p.read_text() for p in root.iterdir()} == {
         "edited.pdf": "new words", "replaced.pdf": "another file"}
     assert (tmp_path / "moved.pdf").read_text() == "old"
+
+
+def test_no_file_is_left_lying_about(place):
+    """Web pages and LaTeX used to stay loose while the app said all was sorted."""
+    where = {"page.html": "Web Pages", "link.webloc": "Web Pages", "main 2.tex": "Code",
+             "data.JSON": "Code", "novel.epub": "Books", "Inter.ttf": "Fonts",
+             "no extension": "Other", "strange.qqq": "Other", "PDF.pdf": "PDFs"}
+    for name in where:
+        place.add(name)
+    assert place.plan() == {n: f"{folder}/{n}" for n, folder in where.items()}
+    assert len(place.sort()) == len(where) and place.plan() == {}
+    assert downloads.put_back() == (len(where), []) and place.tree() == sorted(where)
+
+
+def test_paused_downloads_of_other_programs_stay(place):
+    for name in ("a.zip.aria2", "a.zip", "b.mkv.!ut", "c.iso.!qB", "d.tmp", "e.bin.xltd"):
+        place.add(name)
+    assert place.plan() == {}
+
+
+def test_the_window_says_what_goes_where_and_what_waits(place):
+    place.add("a.pdf")
+    place.add("b.pdf")
+    place.add("page.html")
+    place.add("movie.mkv.crdownload")
+    place.add("just now.pdf", when=time.time())
+    place.add("c.png")
+    os.mkdir(place.path + "/My project")
+    rules.save(rules.Book(off=["Image"]))
+    info = json.loads(workspace.dispatch({"mode": "sorting"})["summary"])
+    going = {s["folder"]: (s["next"], s["names"]) for s in info["spots"] if s["next"]}
+    assert going == {"PDFs": (2, ["a.pdf", "b.pdf"]), "Web Pages": (1, ["page.html"])}
+    assert (info["loose"], info["waiting"], info["arriving"], info["folders"]) == (6, 3, 2, 1)
+    # The same files the button sorts.
+    assert len(workspace.dispatch({"mode": "sort"})["rows"]) == info["waiting"]
+
+
+def test_five_hundred_files_sort_in_a_moment(place):
+    for i in range(500):
+        place.add(f"file {i}.pdf")
+    rows = workspace.dispatch({"mode": "sort"})["rows"]
+    began = time.time()
+    done = workspace.dispatch({"mode": "sort", "ids": [r["id"] for r in rows],
+                               "paths": [r["path"] for r in rows], "confirm": "yes"})
+    assert len(done["done"]) == 500 and time.time() - began < 20
+
+
+def test_a_power_cut_halfway_can_be_undone(place, monkeypatch, tmp_path):
+    names = [f"{n}.pdf" for n in "abcde"]
+    for name in names:
+        place.add(name)
+    real, moved = downloads._move, []
+
+    def move(src, dst):
+        real(src, dst)
+        moved.append(dst)
+        if len(moved) == 2:                         # the log as the power goes out
+            (tmp_path / "then.json").write_bytes(open(downloads.SORT_LOG, "rb").read())
+            raise SystemExit
+    monkeypatch.setattr(downloads, "_move", move)
+    with pytest.raises(SystemExit):
+        place.sort()
+    monkeypatch.setattr(downloads, "_move", real)
+    os.replace(tmp_path / "then.json", downloads.SORT_LOG)
+    assert len(place.tree()) == 5 and downloads.put_back() == (2, [])
+    assert place.tree() == names
+
+
+def test_files_that_cannot_go_are_named_and_the_rest_go(place):
+    for name in ("a.pdf", "b.pdf", "c.pdf"):
+        place.add(name)
+    rows = workspace.dispatch({"mode": "sort"})["rows"]
+    place.add("a.pdf", b"changed since", when=LONG_AGO + 5)
+    place.add("PDFs/b.pdf", b"arrived meanwhile")
+    out = workspace.dispatch({"mode": "sort", "ids": [r["id"] for r in rows],
+                              "paths": [r["path"] for r in rows], "confirm": "yes"})
+    # b's name was taken in the meantime, so it isn't what was reviewed any more.
+    assert place.tree() == ["PDFs/b.pdf", "PDFs/c.pdf", "a.pdf", "b.pdf"]
+    assert len(out["done"]) == 1 and out["problems"]
+    assert open(place.path + "/PDFs/b.pdf", "rb").read() == b"arrived meanwhile"

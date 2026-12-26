@@ -8,8 +8,13 @@ struct Check: View {
   var body: some View {
     let on = ids.filter(list.chosen.contains).count
     let state: NSControl.StateValue = on == 0 ? .off : on == ids.count ? .on : .mixed
-    Box(state: state, label: label) { list.toggle(ids, state != .on) }
-      .frame(width: 16, height: 16)
+    if !ids.isEmpty && ids.allSatisfy(list.moving.contains) {
+      SwiftUI.ProgressView().controlSize(.small).scaleEffect(0.8).frame(width: 16, height: 16)
+        .accessibilityLabel(label + ", in progress")
+    } else {
+      Box(state: state, label: label) { list.toggle(ids, state != .on) }
+        .frame(width: 16, height: 16)
+    }
   }
 
   /// SwiftUI's own checkbox has no "some of these" state on macOS 13.
@@ -101,6 +106,7 @@ struct Row<Trailing: View>: View {
         ? Color.primary.opacity(0.13) : over ? Color.primary.opacity(0.05) : .clear,
       in: RoundedRectangle(cornerRadius: 9)
     )
+    .opacity(list.moving.contains(row.id) ? 0.5 : 1)
     .contentShape(Rectangle())
     .onHover { over = $0 }
     .onTapGesture {
@@ -480,12 +486,29 @@ struct ActionBar: View {
     let bytes = items.reduce(Int64(0)) { $0 + $1.size }
     ZStack {
       if list.applying {
+        let done = list.progress.done ?? 0
+        let of = max(1, list.progress.of ?? 1)
         FloatingBar {
-          SwiftUI.ProgressView(
-            value: Double(list.progress.done ?? 0), total: Double(max(1, list.progress.of ?? 1))
-          ).frame(width: 130)
-          Text(list.progress.note ?? "Checking each one again").lineLimit(1)
-            .frame(maxWidth: 240, alignment: .leading).padding(.trailing, 10)
+          SwiftUI.ProgressView(value: Double(min(done, of)), total: Double(of)).frame(width: 110)
+          Text("\(done.formatted()) of \(of.formatted())").monospacedDigit()
+            .help(list.progress.note ?? "")
+          if list.waiting > 0 {
+            Button("Cancel \(list.waiting.formatted()) Waiting") { list.stopWaiting() }
+              .buttonStyle(Raised())
+          }
+          // More can be ticked meanwhile; it goes right after.
+          if !items.isEmpty && !verb.isEmpty {
+            Button {
+              act(items)
+            } label: {
+              Text("Add \(items.count.formatted())" + (bytes > 0 ? ", " + size(bytes) : ""))
+                .fontWeight(.semibold).monospacedDigit().padding(.horizontal, 16)
+                .padding(.vertical, 8).foregroundStyle(.white)
+                .background(Color.accentColor, in: Capsule())
+            }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+          } else {
+            Color.clear.frame(width: 4, height: 1)
+          }
         }
       } else if list.outcome != nil {
         Done(list: list)
@@ -528,6 +551,7 @@ struct FloatingBar<Content: View>: View {
 /// How it went, with the next sensible step.
 struct Done: View {
   @ObservedObject var list: ListModel
+  var undo: (() -> Void)?
   @EnvironmentObject var app: AppModel
   @State private var shows = false
   var body: some View {
@@ -540,14 +564,15 @@ struct Done: View {
         if bad {
           Button(shows ? "Hide" : "Why") { shows.toggle() }.buttonStyle(Raised())
             .popover(isPresented: $shows, arrowEdge: .top) { reasons }
-          if !list.selected.isEmpty {
-            Button("Try Again") { list.apply(list.selected) }.buttonStyle(Raised())
+          if !list.stuck.isEmpty {
+            Button("Try Again") { list.apply(list.stuck) }.buttonStyle(Raised())
           }
         }
+        if let undo { Button("Undo", action: undo).buttonStyle(Raised()) }
         if list.trashed > 0 {
           Button("Empty Trash") { app.emptying = true }.buttonStyle(Raised())
         }
-        if list.outcome?.done.isEmpty == false && !["history", "sorting", "downloads"].contains(list.name) {
+        if list.outcome?.done.isEmpty == false && !["history", "sorting", "sort", "downloads"].contains(list.name) {
           Button("Show in History") {
             list.outcome = nil
             app.go(.history)
@@ -558,18 +583,18 @@ struct Done: View {
     }
   }
 
-  private var reasons: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 12) {
-        ForEach(list.stayed) { item in
-          VStack(alignment: .leading, spacing: 2) {
-            if !item.name.isEmpty { Text(item.name).fontWeight(.medium) }
-            Text(sentence(item.why)).font(.callout).foregroundStyle(.secondary)
-              .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-          }
+  /// As tall as its words, and only scrolls when there are many.
+  @ViewBuilder private var reasons: some View {
+    let words = VStack(alignment: .leading, spacing: 12) {
+      ForEach(list.stayed) { item in
+        VStack(alignment: .leading, spacing: 2) {
+          if !item.name.isEmpty { Text(item.name).fontWeight(.medium) }
+          Text(sentence(item.why)).font(.callout).foregroundStyle(.secondary)
+            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
-      }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-    }.frame(width: 330, height: min(300, CGFloat(list.stayed.count) * 52 + 24))
+      }
+    }.padding(16).frame(width: 340, alignment: .leading)
+    if list.stayed.count > 4 { ScrollView { words }.frame(height: 300) } else { words }
   }
 }
 

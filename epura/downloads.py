@@ -46,6 +46,10 @@ DOWNLOADS = os.path.join(HOME, "Downloads")
 
 # Downloads still in progress, or abandoned: Chrome, Firefox and others.
 PARTIAL_SUFFIXES = (".crdownload", ".part", ".partial", ".opdownload")
+# Other programs' names for the same. Only sorting looks at these: they may be
+# paused, so they're never offered for removal.
+PAUSED_SUFFIXES = (".aria2", ".!ut", ".!qb", ".bc!", ".fdmdownload", ".xltd", ".dtapart",
+                   ".ytdl", ".download", ".tmp")
 # Safari keeps an unfinished download in a folder named "file.zip.download".
 SAFARI_PARTIAL = ".download"
 PARTIAL_AFTER = 86400   # older than a day: not a download that's still running
@@ -61,8 +65,15 @@ _KINDS = {
     "Image": {".png", ".jpg", ".jpeg", ".heic", ".gif", ".webp", ".svg", ".tiff", ".bmp"},
     "Video": {".mp4", ".mov", ".mkv", ".avi", ".webm"},
     "Audio": {".mp3", ".wav", ".m4a", ".flac", ".aac"},
-    "Archive": {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz"},
+    "Archive": {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst"},
     "Installer": {".dmg", ".pkg", ".mpkg", ".exe", ".msi", ".iso"},
+    "Web page": {".html", ".htm", ".xhtml", ".mhtml", ".mht", ".webarchive", ".webloc", ".url"},
+    "Code": {".py", ".ipynb", ".js", ".mjs", ".ts", ".jsx", ".tsx", ".json", ".jsonl", ".xml",
+             ".yaml", ".yml", ".toml", ".css", ".scss", ".sql", ".sh", ".zsh", ".command", ".tex",
+             ".bib", ".sty", ".cls", ".c", ".h", ".cpp", ".hpp", ".cs", ".java", ".kt", ".go",
+             ".rs", ".swift", ".rb", ".php", ".r", ".lua", ".dart", ".vue", ".patch", ".diff"},
+    "Book": {".epub", ".mobi", ".azw3"},
+    "Font": {".ttf", ".otf", ".ttc", ".woff", ".woff2"},
 }
 
 # "report (1).pdf", "report (2).pdf": the browser's name for a second download.
@@ -354,6 +365,8 @@ SORT_FOLDERS = {
     "PDF": "PDFs", "Document": "Documents", "Slides": "Slides",
     "Spreadsheet": "Spreadsheets", "Image": "Images", "Video": "Videos",
     "Audio": "Audio", "Archive": "Archives", "Installer": "Installers",
+    "Web page": "Web Pages", "Code": "Code", "Book": "Books", "Font": "Fonts",
+    "File": "Other",             # everything else, so nothing is left lying about
 }
 SORT_LOG = os.path.join(STATE_DIR, "downloads-sort.json")
 RECENT = 600   # a file changed in the last 10 minutes may still be downloading
@@ -441,9 +454,9 @@ def _free_name(path: str, taken: set[str]) -> str:
 def still_arriving(f: DownloadFile, now: float, quiet: float = RECENT) -> bool:
     """A download that isn't finished: by its name, by the unfinished half a
     browser keeps beside it, or because it changed in the last few minutes."""
-    if f.group == PARTIAL or f.name.lower().endswith((*PARTIAL_SUFFIXES, SAFARI_PARTIAL)):
+    if f.group == PARTIAL or f.name.lower().endswith((*PARTIAL_SUFFIXES, *PAUSED_SUFFIXES)):
         return True
-    if any(os.path.lexists(f.path + s) for s in (*PARTIAL_SUFFIXES, SAFARI_PARTIAL)):
+    if any(os.path.lexists(f.path + s) for s in (*PARTIAL_SUFFIXES, *PAUSED_SUFFIXES)):
         return True
     try:
         return now - os.lstat(f.path).st_mtime < quiet
@@ -453,9 +466,9 @@ def still_arriving(f: DownloadFile, now: float, quiet: float = RECENT) -> bool:
 
 def plan_sort(files: list[DownloadFile], root: str, now: float | None = None,
               book: rules.Book | None = None, quiet: float = RECENT) -> list[tuple[str, str]]:
-    """(from, to) for each loose file directly in `root` that one of your rules
-    or its kind has a folder for. Unfinished downloads, files changed in the
-    last few minutes and files of no known kind stay where they are."""
+    """(from, to) for each loose file directly in `root`: where your rules say,
+    or else the folder for its kind. Unfinished downloads, files changed in the
+    last few minutes and kinds you've switched off stay where they are."""
     now = time.time() if now is None else now
     book = rules.load() if book is None else book
     moves, taken, folders = [], set(), {}
@@ -504,57 +517,66 @@ def _move(src: str, dst: str) -> None:
 
 
 def apply_sort(moves: list[tuple[str, str]], root: str, log: str | None = None, *,
-               auto: bool = False, batch: str = "",
-               problems: list[str] | None = None) -> list[tuple[str, str]]:
+               auto: bool = False, batch: str = "", problems: list[str] | None = None,
+               step=None) -> list[tuple[str, str]]:
     """Move the files, never over an existing one, and add each move to the
     log `put_back` reads. Returns the moves that happened. With `problems`,
-    one file that can't move doesn't stop the others."""
+    one file that can't move doesn't stop the others. `step` hears of each."""
     log = log or SORT_LOG
-    done = []
+    done: list[tuple[str, str]] = []
     with _alone(log):
         data = _book(_load_log(log), root)
         _forget(data)
+        before, about = list(data["moves"]), dict(data["about"])
+        going, when = [], time.time()
+        for src, dst in moves:
+            if os.path.lexists(dst) or not os.path.lexists(src):
+                continue
+            going.append((src, dst))
+            data["about"][dst] = {"when": when, "auto": auto, "batch": batch}
+        # Logged before anything moves, all at once: a crash or power cut
+        # mid-sort can always be undone, because a logged move that never
+        # happened has no file at `dst`, and putting back skips it.
+        new = {dst for _, dst in going}
+        data["moves"] = [m for m in before if m[1] not in new] + [list(m) for m in going]
         try:
-            for src, dst in moves:
+            _make_folders(data, {os.path.dirname(dst) for _, dst in going}, problems)
+            _save_log(data, log)
+            for src, dst in going:
                 try:
-                    if _move_one(data, log, src, dst, root, auto, batch):
-                        done.append((src, dst))
+                    _move(src, dst)
+                    done.append((src, dst))
                 except OSError as exc:
                     if problems is None:
                         raise
                     problems.append(f"{os.path.basename(src)}: {exc.strerror or exc}")
+                if step:
+                    step(os.path.basename(src))
         finally:
+            moved = {dst for _, dst in done}
+            data["moves"] = [m for m in before if m[1] not in moved] + [list(m) for m in done]
+            data["about"] = {k: v for k, v in data["about"].items() if k in moved} | {
+                k: v for k, v in about.items() if k not in moved}
             _save_log(data, log)
     return done
 
 
-def _move_one(data: dict, log: str, src: str, dst: str, root: str, auto: bool,
-              batch: str) -> bool:
-    if os.path.lexists(dst) or not os.path.lexists(src):
-        return False
-    folder = os.path.dirname(dst)
-    missing = []
-    while not os.path.isdir(folder):
-        missing.append(folder)
-        folder = os.path.dirname(folder)
-    folder = os.path.dirname(dst)
-    os.makedirs(folder, exist_ok=True)
-    data["made"].extend(f for f in reversed(missing) if f not in data["made"])
-    if folder not in data["folders"]:
-        data["folders"].append(folder)
-    # Logged before it happens, so a crash or power cut mid-sort can always be
-    # undone: a logged move that never happened has no file at `dst`, and
-    # putting back skips it.
-    data["moves"] = [m for m in data["moves"] if m[1] != dst] + [[src, dst]]
-    data["about"][dst] = {"when": time.time(), "auto": auto, "batch": batch}
-    _save_log(data, log)
-    try:
-        _move(src, dst)
-    except OSError:
-        data["moves"].pop()
-        del data["about"][dst]
-        raise
-    return True
+def _make_folders(data: dict, folders: set[str], problems: list[str] | None) -> None:
+    """Make what's missing, and remember which ones are ours to remove again."""
+    for folder in sorted(folders):
+        missing, up = [], folder
+        while not os.path.isdir(up) and up != os.path.dirname(up):
+            missing.append(up)
+            up = os.path.dirname(up)
+        try:
+            os.makedirs(folder, exist_ok=True)
+        except OSError:
+            if problems is None:
+                raise
+            continue                       # each file that was going there says why
+        data["made"].extend(f for f in reversed(missing) if f not in data["made"])
+        if folder not in data["folders"]:
+            data["folders"].append(folder)
 
 
 def _forget(data: dict) -> None:
@@ -579,7 +601,7 @@ def _save_log(data: dict, log: str) -> None:
     os.makedirs(os.path.dirname(log), exist_ok=True)
     tmp = f"{log}.{os.getpid()}.tmp"
     with open(tmp, "w") as fh:
-        json.dump(data, fh)
+        fh.write(json.dumps(data))       # not dump(): that one is ten times slower
     os.replace(tmp, log)
 
 
@@ -614,7 +636,7 @@ def kept_loose(root: str, log: str | None = None) -> set[str]:
 
 
 def put_back(chosen: set[str] | None = None, root: str | None = None, log: str | None = None,
-             remember: bool = False) -> tuple[int, list[str]]:
+             remember: bool = False, step=None) -> tuple[int, list[str]]:
     """Put sorted files (named by where they are now; all of them when None)
     back where they were. Returns how many moved back and the names of the ones
     that couldn't. A file whose old name is taken comes back as "name 2".
@@ -644,6 +666,8 @@ def put_back(chosen: set[str] | None = None, root: str | None = None, log: str |
                 left.append([src, dst])
                 continue
             back += 1
+            if step:
+                step(os.path.basename(dst))
             data["about"].pop(dst, None)
             if remember:
                 data["kept"][home] = _inode(home)

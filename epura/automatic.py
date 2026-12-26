@@ -24,7 +24,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 
-from . import downloads, history, ignore, leftovers, rules, watch
+from . import downloads, history, ignore, leftovers, rules, safety, watch
 from .classify import human
 from .config import CONFIG_DIR
 from .models import STATE_DIR
@@ -357,10 +357,7 @@ def empty_old(settings: Settings, now: float | None = None) -> list[Notice]:
             if history.file_id(e.trash_path) != e.trash_id:
                 continue
             try:
-                if os.path.isdir(e.trash_path) and not os.path.islink(e.trash_path):
-                    shutil.rmtree(e.trash_path)
-                else:
-                    os.remove(e.trash_path)
+                safety.delete(e.trash_path)
             except OSError as exc:
                 failed = exc.strerror or str(exc)
                 continue

@@ -176,7 +176,7 @@ struct CompressScreen: View {
               amount: { _ in "" }), ticks: false, press: {}
           ) {
             Button("Make Normal Again") { expanding = row }.buttonStyle(Raised())
-              .disabled(list.applying)
+              .disabled(list.isMoving([row]))
           }
         }
       }.card()

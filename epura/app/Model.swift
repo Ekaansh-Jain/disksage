@@ -166,14 +166,28 @@ enum Ladder {
   @Published private(set) var told = ""  // the outcome in words
   @Published private(set) var stayed: [Stayed] = []  // what couldn't be done, and why
   @Published private(set) var trashed: Int64 = 0  // what the last run left in the Trash
+  @Published private(set) var stuck: [Finding] = []  // the same, to try again
+  @Published private(set) var moving: Set<String> = []  // being done, or waiting for it
+  @Published private(set) var queue: [Batch] = []  // confirmed, not started
+  private var finished = 0  // items done since the queue was last empty
   @Published var chosen: Set<String> = []
   @Published var focus: String?
   @Published var query = ""
   @Published var root = ""
   var onChange: () -> Void = {}
+  var onApply: () -> Void = {}  // once, right after something was done
   private var touched = false
   private var fresh = false
   private var task: Task<Void, Never>?
+
+  /// What one confirmation covered.
+  struct Batch {
+    let items: [Finding]
+    let direct: Bool
+  }
+
+  var waiting: Int { queue.reduce(0) { $0 + $1.items.count } }
+  func isMoving(_ items: [Finding]) -> Bool { items.contains { moving.contains($0.id) } }
 
   /// Something that stayed where it was.
   struct Stayed: Identifiable {
@@ -205,13 +219,14 @@ enum Ladder {
   func toggle(_ ids: [String], _ on: Bool) {
     touched = true
     outcome = nil
+    let ids = ids.filter { !moving.contains($0) }
     if on { chosen.formUnion(ids) } else { chosen.subtract(ids) }
   }
 
   func choose(_ ids: Set<String>) {
     touched = true
     outcome = nil
-    chosen = ids
+    chosen = ids.subtracting(moving)
   }
 
   /// Look once per launch. After that only when asked, or after a change.
@@ -297,14 +312,21 @@ enum Ladder {
   private func hear(_ event: Engine.Event, _ streaming: Bool) {
     guard busy || applying else { return }
     switch event {
-    case .progress(let progress): self.progress = progress
+    case .progress(var next):
+      if applying {
+        // The engine counts one batch; the bar counts all of them.
+        guard let done = next.done else { return }
+        next.done = finished + done
+        next.of = progress.of
+      }
+      progress = next
     case .row(let row):
       guard streaming, busy, !rows.contains(where: { $0.id == row.id }) else { return }
       withAnimation(.settle) { rows.append(row) }
     }
   }
 
-  private static func words(_ items: [Finding], direct: Bool, freed: Int64, stayed: Int) -> String {
+  private static func words(_ items: [Finding], trash: Int64, freed: Int64, stayed: Int) -> String {
     let left = stayed > 0 ? ", \(plural(stayed, "item")) stayed" : ""
     guard !items.isEmpty else { return stayed > 0 ? "Nothing moved" + left : "Nothing changed" }
     let count = plural(items.count, "item")
@@ -317,9 +339,11 @@ enum Ladder {
     case "Remove Download": return "\(size(bytes)) now only in iCloud" + left
     case "Run cleanup": return freed > 0 ? "\(size(freed)) freed" : "Done"
     default:
-      let trashed = items.contains { !$0.permanent && !(direct && !$0.direct.isEmpty) }
-      return bytes == 0 && !trashed
-        ? "Done" + left : "\(size(bytes)) \(trashed ? "moved to the Trash" : "freed")" + left
+      if trash > 0 && trash < bytes {
+        return "\(size(trash)) moved to the Trash, \(size(bytes - trash)) freed" + left
+      }
+      return bytes == 0
+        ? "Done" + left : "\(size(bytes)) \(trash > 0 ? "moved to the Trash" : "freed")" + left
     }
   }
 
@@ -335,54 +359,100 @@ enum Ladder {
   }
 
   /// Remove, compress, put back… Only what's named here is looked at again, so
-  /// this starts right away instead of after another whole scan.
+  /// this starts right away instead of after another whole scan. Asked for while
+  /// something is still going, it waits its turn: one at a time keeps the undo
+  /// history right, and is no slower on one disk.
   func apply(_ items: [Finding], direct: Bool = false) {
-    guard !items.isEmpty, !applying else { return }
+    let items = items.filter { !moving.contains($0.id) }
+    guard !items.isEmpty else { return }
+    outcome = nil
+    moving.formUnion(items.map(\.id))
+    chosen.subtract(items.map(\.id))
+    queue.append(Batch(items: items, direct: direct))
+    guard !applying else {
+      progress.of = (progress.of ?? 0) + items.count
+      return
+    }
     task?.cancel()
     busy = false
     applying = true
     problem = ""
-    outcome = nil
     progress = Progress(done: 0, of: items.count)
-    Task {
-      var done: Set<String> = []
-      var problems: [String] = []
-      var freed: Int64 = 0
-      for (mode, group) in Dictionary(grouping: items, by: \.mode) {
-        let ids = group.map { direct && !$0.direct.isEmpty ? $0.direct : $0.id }
-        do {
-          var request = request(mode)
-          if mode == "expand" { request.values["root"] = group[0].path }
-          let result = try await Engine.apply(request, ids: ids, paths: group.map(\.path)) {
-            event in Task { @MainActor in self.hear(event, false) }
-          }
-          done.formUnion(result.done)
-          problems += result.problems
-          freed += result.freed
-        } catch { problems.append(error.localizedDescription) }
+    Task { await work() }
+  }
+
+  /// Forget what hasn't started yet, and tick it again.
+  func stopWaiting() {
+    let waiting = queue.flatMap(\.items).map(\.id)
+    queue = []
+    moving.subtract(waiting)
+    chosen.formUnion(waiting)
+    progress.of = (progress.of ?? 0) - waiting.count
+  }
+
+  private func work() async {
+    var gone: [Finding] = []
+    var left: [Finding] = []
+    var why: [Stayed] = []
+    var freed: Int64 = 0
+    var trash: Int64 = 0
+    while !queue.isEmpty {
+      let batch = queue.removeFirst()
+      let (done, problems, bytes) = await run(batch)
+      let out = batch.items.filter { done.contains($0.id) || done.contains($0.direct) }
+      let stuck = batch.items.filter { item in !out.contains { $0.id == item.id } }
+      gone += out
+      left += stuck
+      freed += bytes
+      why += problems.map { text in
+        guard let dash = text.range(of: " — ") else { return Stayed(name: "", why: text) }
+        return Stayed(name: String(text[..<dash.lowerBound]), why: String(text[dash.upperBound...]))
       }
-      let gone = items.filter { done.contains($0.id) || done.contains($0.direct) }
+      trash += out.filter {
+        ["Move to Trash", "Archive"].contains($0.action) && !(batch.direct && !$0.direct.isEmpty)
+      }.reduce(0) { $0 + $1.size }
+      finished += batch.items.count
+      progress.done = finished
       withAnimation(.settle) {
-        rows.removeAll { row in gone.contains { $0.id == row.id } }
-        chosen.subtract(gone.map(\.id))
-        applying = false
-        stayed = problems.map { text in
-          guard let dash = text.range(of: " — ") else { return Stayed(name: "", why: text) }
-          return Stayed(
-            name: String(text[..<dash.lowerBound]), why: String(text[dash.upperBound...]))
-        }
-        trashed = gone.filter {
-          ["Move to Trash", "Archive"].contains($0.action) && !(direct && !$0.direct.isEmpty)
-        }.reduce(0) { $0 + $1.size }
-        told = Self.words(
-          gone, direct: direct, freed: freed, stayed: items.count - gone.count)
-        outcome = Outcome(
-          result: "\(gone.count)", done: Array(done), problems: problems, freed: freed)
+        rows.removeAll { row in out.contains { $0.id == row.id } }
+        moving.subtract(batch.items.map(\.id))
       }
-      onChange()
-      // Everything here is quick to list again; a whole scan can wait for ⌘R.
-      if !scans || gone.isEmpty { load() }
     }
+    finished = 0
+    withAnimation(.settle) {
+      chosen.formUnion(left.map(\.id))
+      applying = false
+      stuck = left
+      stayed = why
+      trashed = trash
+      told = Self.words(gone, trash: trash, freed: freed, stayed: left.count)
+      outcome = Outcome(
+        result: "\(gone.count)", done: gone.map(\.id), problems: why.map(\.why), freed: freed)
+    }
+    onChange()
+    onApply()
+    // Everything here is quick to list again; a whole scan can wait for ⌘R.
+    if !scans || gone.isEmpty { load() }
+  }
+
+  private func run(_ batch: Batch) async -> (Set<String>, [String], Int64) {
+    var done: Set<String> = []
+    var problems: [String] = []
+    var freed: Int64 = 0
+    for (mode, group) in Dictionary(grouping: batch.items, by: \.mode) {
+      let ids = group.map { batch.direct && !$0.direct.isEmpty ? $0.direct : $0.id }
+      do {
+        var request = request(mode)
+        if mode == "expand" { request.values["root"] = group[0].path }
+        let result = try await Engine.apply(request, ids: ids, paths: group.map(\.path)) {
+          event in Task { @MainActor in self.hear(event, false) }
+        }
+        done.formUnion(result.done)
+        problems += result.problems
+        freed += result.freed
+      } catch { problems.append(error.localizedDescription) }
+    }
+    return (done, problems, freed)
   }
 }
 
@@ -487,6 +557,7 @@ enum Ladder {
   let cleanup = ListModel("cleanup", ["cleanup", "icloud"], scans: true)
   let downloads = ListModel("downloads", ["downloads"])
   let sorting = ListModel("sorting", ["sorting"])
+  let moves = ListModel("sort", ["sort"])  // what's loose, and where each file goes
   let apps = ListModel("apps", ["apps"])
   let projects = ListModel("projects", ["manage"])
   let compress = ListModel("compress", ["compress", "packages"])
@@ -494,7 +565,7 @@ enum Ladder {
   let tools = ListModel("tools", ["tools", "docker", "xcode"])
   let history = ListModel("history", ["history", "restore"])
   let trash = ListModel("trash", ["trash"])
-  @Published var sortingShown = false  // which half of Downloads is open
+  @Published var sortingShown = true  // which half of Downloads is open
   @Published var emptying = false  // the "Empty the Trash?" question
   private var started = false
   private var stale = false  // something was removed since the map was drawn
@@ -512,6 +583,15 @@ enum Ladder {
         }
       }
     }
+    // The two halves of Downloads show the same files.
+    let look = { [weak self] (lists: [ListModel?]) in
+      self?.disk = Disk.now()
+      lists.forEach { $0?.load() }
+    }
+    moves.onApply = { [weak self] in look([self?.sorting, self?.downloads]) }
+    sorting.onApply = { [weak self] in look([self?.moves, self?.downloads]) }
+    downloads.onApply = { [weak self] in look([self?.moves, self?.sorting]) }
+    history.onApply = { [weak self] in look([self?.moves, self?.sorting, self?.downloads]) }
     history.onChange = { [weak self] in
       self?.disk = Disk.now()
       if self?.history.outcome != nil {
@@ -525,6 +605,13 @@ enum Ladder {
     }
   }
 
+  /// What was confirmed and isn't done, everywhere.
+  var unfinished: Int {
+    [
+      cleanup, downloads, sorting, moves, apps, projects, compress, models, tools, history, trash,
+    ].reduce(0) { $0 + $1.moving.count }
+  }
+
   func start() {
     guard !started else { return }
     started = true
@@ -532,12 +619,16 @@ enum Ladder {
     history.appear()
     models.appear()
     downloads.appear()
+    sorting.appear()
     trash.appear()
     map.scan()
   }
 
   func arrive(_ place: Place) {
-    if place == .downloads { sorting.appear() }
+    if place == .downloads {
+      sorting.appear()
+      moves.appear()
+    }
     if let list = list(place) { return list.appear() }
     if stale {
       stale = false
@@ -564,6 +655,7 @@ enum Ladder {
     disk = Disk.now()
     if let list = list(place) {
       if place == .history { trash.load() }
+      if place == .downloads { moves.load() }
       return list.load()
     }
     map.scan()

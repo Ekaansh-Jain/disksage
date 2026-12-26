@@ -88,14 +88,37 @@ struct OverviewScreen: View {
       part("Safe: nothing you’d miss", .safe, ways.filter(\.safe))
       Divider().padding(.horizontal, 18)
       part("Look first", .look, ways.filter { !$0.safe })
+      sorting
     }.padding(.bottom, 8).frame(maxWidth: .infinity, alignment: .topLeading).card()
+  }
+
+  /// Sorting frees nothing, so it has its own line instead of a size.
+  @ViewBuilder private var sorting: some View {
+    if let info = SortingInfo.read(app.sorting.summaries["sorting"]), info.waiting > 0 {
+      Divider().padding(.horizontal, 18)
+      Text("Tidy").font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
+        .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
+      WayRow(
+        way: Way(
+          place: .downloads, title: "Sort Downloads into folders",
+          note: "With a way back for every file", bytes: 0, safe: true,
+          icons: [NSHomeDirectory() + "/Downloads"]),
+        amount: info.waiting.formatted() + (info.waiting == 1 ? " file" : " files")
+      ) {
+        app.sortingShown = true
+        app.go(.downloads)
+      }
+    }
   }
 
   @ViewBuilder private func part(_ title: String, _ color: Color, _ ways: [Way]) -> some View {
     Text(title).font(.callout.weight(.medium)).foregroundStyle(color)
       .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
     ForEach(ways) { way in
-      WayRow(way: way) { app.go(way.place) }
+      WayRow(way: way) {
+        if way.place == .downloads { app.sortingShown = false }  // to what can go
+        app.go(way.place)
+      }
       if way.id != ways.last?.id { Divider().padding(.leading, 88).padding(.trailing, 18) }
     }
   }
@@ -271,6 +294,7 @@ struct Way: Identifiable {
 
 struct WayRow: View {
   let way: Way
+  var amount = ""  // instead of a size
   let go: () -> Void
   @State private var over = false
   var body: some View {
@@ -287,7 +311,9 @@ struct WayRow: View {
           Text(way.note).font(.callout).foregroundStyle(.secondary)
         }.lineLimit(1)
         Spacer(minLength: 8)
-        if way.bytes > 0 {
+        if !amount.isEmpty {
+          Text(amount).font(.title3.weight(.semibold)).monospacedDigit().fixedSize()
+        } else if way.bytes > 0 {
           Text(size(way.bytes)).font(.title3.weight(.semibold)).monospacedDigit().fixedSize()
             .foregroundStyle(way.safe ? Color.safe : .look)
         }

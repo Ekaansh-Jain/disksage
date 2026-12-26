@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import itertools
 import json
@@ -49,6 +50,27 @@ SNAPSHOT_EVERY = 6 * 3600
 
 def stamp(path):
     return desktop.identity(path) if path and os.path.lexists(path) else ""
+
+
+# Asked to sort now, a file only has to have been quiet for this long (seconds).
+BY_HAND = 30
+
+
+def plainly(exc):
+    """Why something couldn't be done, without error numbers or long paths."""
+    if not isinstance(exc, OSError) or not exc.errno:
+        return str(exc) or type(exc).__name__
+    name = os.path.basename(os.fsdecode(exc.filename)) if exc.filename else ""
+    about = f"“{name}” inside it" if name else "something inside it"
+    if exc.errno in (errno.EACCES, errno.EPERM):
+        return f"macOS doesn’t let Epura change {about}"
+    if exc.errno == errno.ENOENT:
+        return "It’s already gone"
+    if exc.errno in (errno.EBUSY, errno.ENOTEMPTY, errno.ETXTBSY):
+        return "An app is using it right now. Quit the app and try again."
+    if exc.errno == errno.ENOSPC:
+        return "The disk is too full to finish"
+    return exc.strerror or str(exc)
 
 
 class Plan:
@@ -169,10 +191,15 @@ class Plan:
         messages = []
         finished = []
         if gone:
-            messages.append(f"{len(gone)} changed since review and stayed in place.")
+            messages.append(f"{len(gone)} item{'s' if len(gone) != 1 else ''} moved or changed "
+                            "since you looked, so nothing was done to "
+                            f"{'them' if len(gone) != 1 else 'it'}.")
+        together = self.mode in ("sort", "unsort", "sorting")
         try:
+            if together:
+                self.sort_together(finished, messages)
             for token, fn in self.actions.items():
-                if token not in self.selected:
+                if together or token not in self.selected:
                     continue
                 try:
                     path, original, stamps = self.checks[token]
@@ -183,7 +210,7 @@ class Plan:
                         messages.append(str(note))
                     finished.append(token)
                 except Exception as exc:
-                    messages.append(f"{self.titles[token]} — {exc}")
+                    messages.append(f"{self.titles[token]} — {plainly(exc)}")
                 self.step(self.titles[token], len(finished), len(self.selected))
         finally:
             cli._invalidate_scan()
@@ -665,11 +692,7 @@ class Plan:
         files = [f for f in files if not ignore.is_ignored(f.path)]
         self.summary = f"{len(files)} files · {folders} folders left alone"
         if self.mode == "sort":
-            moves = downloads.plan_sort(files, root)
-            if not moves:
-                self.summary = (
-                    "No files ready to organize. Recent and incomplete downloads stay in place."
-                )
+            moves = downloads.plan_sort(files, root, quiet=BY_HAND)
             for src, dst in moves:
                 self.add(
                     Path(src).name,
@@ -677,7 +700,7 @@ class Plan:
                     path=src,
                     group=Path(dst).parent.name,
                     action="Organize",
-                    fn=partial(self.sort, src, dst, root, self.run.id),
+                    fn=partial(downloads.apply_sort, src, dst, root, self.run.id),
                     extra=dst,
                 )
         else:
@@ -688,12 +711,55 @@ class Plan:
                 )
                 self.groups.append((token, f))
 
-    @staticmethod
-    def sort(src, dst, root, batch=""):
-        if os.path.islink(os.path.dirname(dst)) or ignore.is_ignored(src):
-            raise ValueError("Ignored file or linked destination")
-        if not downloads.apply_sort([(src, dst)], root, batch=batch):
-            raise ValueError("File changed or destination occupied")
+    def sort_together(self, finished, messages):
+        """Sort files, or put them back, in one go: the log that makes it
+        undoable is written once, not once for every file."""
+        todo = {}
+        for token, fn in self.actions.items():
+            if token not in self.selected:
+                continue
+            path, original, stamps = self.checks[token]
+            if [stamp(path), stamp(original)] != stamps:
+                messages.append(f"{self.titles[token]} — Changed during cleanup")
+            else:
+                todo[token] = fn.args
+        steps = itertools.count(1)
+
+        def step(name):
+            self.step(name, next(steps), len(self.selected))
+
+        if self.mode == "sort":
+            moves, problems = {}, []
+            root, batch = next(iter(todo.values()), (0, 0, "", ""))[2:]
+            for token, (src, dst, *_) in todo.items():
+                if os.path.islink(os.path.dirname(dst)) or ignore.is_ignored(src):
+                    messages.append(f"{self.titles[token]} — Ignored file or linked destination")
+                else:
+                    moves[token] = (src, dst)
+            if not moves:
+                return
+            done = set(downloads.apply_sort(
+                list(moves.values()), root, batch=batch, problems=problems, step=step))
+            why = dict(p.split(": ", 1) for p in problems)
+            for token, move in moves.items():
+                if move in done:
+                    finished.append(token)
+                else:
+                    reason = why.get(os.path.basename(move[0]), "Another file is there now")
+                    messages.append(f"{self.titles[token]} — {reason}")
+            return
+        always = automatic.load().sort
+        for keep in (False, True):
+            part = {t: a for t, a in todo.items() if (a[0].auto or always) == keep}
+            if part:
+                root = next(iter(part.values()))[1]
+                downloads.put_back({m.dst for m, _ in part.values()}, root, remember=keep,
+                                   step=step)
+        for token, (move, _) in todo.items():
+            if os.path.lexists(move.dst):
+                messages.append(f"{self.titles[token]} — macOS wouldn’t move it back")
+            else:
+                finished.append(token)
 
     def sorted_files(self, root):
         """Every file epura sorted, newest first, each with its way back."""
@@ -705,7 +771,7 @@ class Plan:
                 move.dst,
                 os.path.relpath(os.path.dirname(move.dst), root or os.path.dirname(move.src)),
                 "Put back",
-                partial(self.unsort, move, root),
+                partial(downloads.put_back, move, root),
                 extra=[move.src, move.when],
                 blocked="" if move.here else "You’ve moved or deleted it since",
                 when=move.when,
@@ -718,7 +784,13 @@ class Plan:
     def sorting_rules(self, root):
         """The rules, and what each folder has in it."""
         book = rules.load()
-        files, _ = downloads.collect(root)
+        files, folders = downloads.collect(root)
+        plan: dict[str, list[str]] = {}
+        for src, dst in downloads.plan_sort(files, root, book=book, quiet=BY_HAND):
+            plan.setdefault(os.path.dirname(dst), []).append(os.path.basename(src))
+        now = time.time()
+        busy = sum(downloads.still_arriving(f, now, BY_HAND) for f in files
+                   if os.path.dirname(f.path) == root)
         loose = [f for f in files if os.path.dirname(f.path) == root]
         site, count = downloads.suggest(files, book)
         spots = {}
@@ -731,20 +803,15 @@ class Plan:
             path = rules.target(spot["folder"], root)
             spot["path"] = path
             spot["files"], spot["bytes"] = downloads._quick_count_one(path)
+            coming = plan.get(path, [])
+            spot["next"], spot["names"] = len(coming), coming[:100]
             spot["off"] = bool(spot["kind"]) and spot["kind"] in book.off
         self.summary = json.dumps(dict(
             spots=list(spots.values()), site=site, count=count, root=root,
-            loose=len(loose), waiting=len(downloads.plan_sort(files, root, book=book)),
+            loose=len(loose), waiting=sum(map(len, plan.values())), arriving=busy,
+            folders=folders,
             **asdict(automatic.view()),
         ))
-
-    @staticmethod
-    def unsort(move, root):
-        back, stuck = downloads.put_back(
-            {move.dst}, root, remember=move.auto or automatic.load().sort
-        )
-        if stuck or not back:
-            raise ValueError("macOS wouldn’t move it back")
 
     def rule_change(self):
         """Add, try out or remove one sorting rule."""

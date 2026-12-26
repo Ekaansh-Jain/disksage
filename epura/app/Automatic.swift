@@ -90,6 +90,19 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
     Notices.ready()
   }
 
+  /// Quitting would drop what's still waiting, so it asks first.
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    let left = MainActor.assumeIsolated { app?.unfinished ?? 0 }
+    guard left > 0 else { return .terminateNow }
+    let alert = NSAlert()
+    alert.messageText = "Epura is still working"
+    alert.informativeText =
+      "\(plural(left, "item")) \(left == 1 ? "isn’t" : "aren’t") done yet. If you quit, what hasn’t started stays where it is."
+    alert.addButton(withTitle: "Keep Going")
+    alert.addButton(withTitle: "Quit")
+    return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+  }
+
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
   @MainActor func attach(_ app: AppModel) {

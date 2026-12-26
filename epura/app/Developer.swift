@@ -486,7 +486,7 @@ struct ProjectsScreen: View {
         }
         if !archive.isEmpty { WideButton("Archive Project") { confirming = archive } }
         WideButton("Show in Finder") { reveal(row.path) }
-      }.disabled(list.applying)
+      }.disabled(list.isMoving(able + archive))
     }
   }
 }
@@ -658,7 +658,8 @@ struct ToolsScreen: View {
                 Text(sentence(row.detail)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
               }
               Spacer(minLength: 6)
-              Button("Run") { confirming = [row] }.buttonStyle(Raised()).disabled(list.applying)
+              Button("Run") { confirming = [row] }.buttonStyle(Raised())
+                .disabled(list.isMoving([row]))
             }
             Text(row.name).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
               .lineLimit(1).truncationMode(.tail).textSelection(.enabled)

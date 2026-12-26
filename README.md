@@ -58,7 +58,7 @@ Overview shows what fills the disk and what you can do about it, and each screen
 | Disk Map (⌘2) | Explore folders as rings. Click to go in, click the center to go back, right-click to show in Finder. |
 | **Make Room** | |
 | Clean Up (⌘3) | Go through what is safe to remove, what to check first and what isn't touched. Drag **Make room for** to pick the least painful items for a target. Take large files you haven't opened for a month off this Mac when iCloud has them. **Ask AI what these are** explains unknown folders. |
-| Downloads (⌘4) | Remove extra copies, used installers and files you haven't opened in 3 months. **Sorting** files your downloads into folders by your own rules, on request or automatically, and puts back a file, a day or everything since a day. |
+| Downloads (⌘4) | Remove extra copies, used installers and files you haven't opened in 3 months. **Sort Into Folders** shows where each file will go, moves them with one click, and can keep doing it by itself. Add your own rules, and put back a file, a day or everything since a day. **Clear Out** is for what can go to the Trash. |
 | Apps (⌘5) | See what each app takes with its caches and settings, and remove an app together with the parts you tick. Also lists what apps you've already removed left behind. |
 | Compress (⌘6) | Store tools and apps smaller, and share identical package files. |
 | **Developer** | |
@@ -69,7 +69,7 @@ Overview shows what fills the disk and what you can do about it, and each screen
 | History (⌘Y) | See what each clean-up saved, from the app or the terminal, put items back, or empty the Trash. |
 | Settings (⌘,) | Choose what Epura does by itself, set a reminder, list limits, exclusions and AI labels. |
 
-**Nothing changes without a confirmation.** Tick items and click the button at the bottom. A sheet lists them and marks any that can't be undone in red. Files go to the Trash by default. Verified caches can be deleted right away if you turn that on. Each item is checked again just before it moves: one that changed in the meantime is skipped and reported, and the rest go ahead. Emptying the Trash affects everything in Finder's Trash. Cleanup commands for tools such as Docker can also remove data for good.
+**Nothing changes without a confirmation.** Tick items and click the button at the bottom. A sheet lists them and marks any that can't be undone in red. You can keep ticking and confirming while it works: the next ones wait their turn. Files go to the Trash by default. Verified caches can be deleted right away if you turn that on. Each item is checked again just before it moves: one that changed in the meantime is skipped and reported, and the rest go ahead. Emptying the Trash affects everything in Finder's Trash. Cleanup commands for tools such as Docker can also remove data for good.
 
 The app never removes anything from synced folders, including build files that the terminal command can delete there. Scans use built-in rules unless you turn on AI labels in Clean Up or Settings. When enabled, the provider you configured receives unknown paths and sizes. File contents stay on your Mac. The app uses the same exclusions and history as the terminal. Exported lists contain local paths.
 
@@ -248,7 +248,7 @@ Each file is copied compressed beside itself, checked byte for byte against the 
 
 Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished (Safari's included) start ticked. When identical files are found, the one with the tidier name stays (`notes.pdf`, not `notes (1).pdf` or `notes copy.pdf`). Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.
 
-`epura downloads --sort` files the loose files into `PDFs/`, `Slides/`, `Images/`, `Installers/` and so on, inside Downloads. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `epura downloads` still finds them there. `--undo-sort` puts everything back.
+`epura downloads --sort` files the loose files into `PDFs/`, `Images/`, `Web Pages/`, `Code/` and so on, inside Downloads, and the rest into `Other/`. Your own folders stay as they are. Nothing is deleted, files never overwrite each other, unfinished and just-downloaded files stay put, and `epura downloads` still finds them there. `--undo-sort` puts everything back.
 
 In the app, rules decide where files go: by the site they came from, words in the name, the kind of file or its size. A rule shows which files fit before you save it, and any folder can be switched off. Each file that moved has its own **Put Back**, and **Go Back to a Day** returns Downloads to how it was. A file you put back stays put. Files you've edited since still go back, and never over another file. Ones you've moved or deleted yourself are left alone.
 

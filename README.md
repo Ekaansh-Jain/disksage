@@ -4,7 +4,7 @@
 
 epura finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
 
-**[Download Epura for Mac](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 18 MB
+**[Download Epura for Mac](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 21 MB
 
 <p align="center"><img src="demo/scan.svg" alt="epura scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
 

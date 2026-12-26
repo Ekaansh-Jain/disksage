@@ -5,7 +5,7 @@ let home = CommandLine.arguments[2]
 let config = NSWorkspace.OpenConfiguration()
 config.createsNewApplicationInstance = true
 config.addsToRecentItems = false
-config.environment = ["HOME": home, "XDG_STATE_HOME": home + "/state",
+config.environment = ["HOME": home, "CFFIXED_USER_HOME": home, "XDG_STATE_HOME": home + "/state",
                       "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
 let previous = Set(NSWorkspace.shared.runningApplications.map { $0.processIdentifier })
 NSWorkspace.shared.openApplication(at: bundle, configuration: config) { running, error in

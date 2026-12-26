@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Epura for Mac</title>
+<meta name="description" content="Epura is a free Mac app that shows what fills your disk, marks what’s safe to remove, and sorts your Downloads.">
+<meta property="og:title" content="Epura for Mac">
+<meta property="og:description" content="See what fills your Mac, and get the space back. Free and open source.">
+<meta property="og:image" content="https://ekaansh-jain.github.io/disksage/img/clean-up.png">
+<link rel="icon" href="img/icon.png">
+<style>
+:root{color-scheme:dark;--page:#1c1c1e;--ink:#f5f5f7;--soft:#b3b3ba;--night:#0f1413;--blue:#338ced;--orange:#f0793a;--teal:#12b796;--pink:#ee7fac}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--page);color:var(--ink);font:17px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Inter,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3,p,ol,ul,figure{margin:0}ul,ol{padding:0;list-style:none}img{max-width:100%;height:auto;display:block}
+h1,h2{font-weight:750;letter-spacing:-.025em;line-height:1.05;text-wrap:balance}
+h1{font-size:clamp(38px,5vw,60px)}h2{font-size:clamp(32px,4vw,48px)}
+a{color:inherit}
+:focus-visible{outline:3px solid #fff;outline-offset:3px;border-radius:8px}
+.band{padding:clamp(56px,7vw,104px) max(5vw,20px)}
+.in{max-width:1180px;margin:auto}
+nav{display:flex;align-items:center;gap:26px;padding:18px max(5vw,20px);max-width:calc(1180px + 10vw);margin:auto}
+nav b{display:flex;align-items:center;gap:10px;font-size:20px;margin-right:auto}
+nav a{text-decoration:none;color:var(--soft);padding:10px 0}nav a:hover{color:#fff}
+.get{display:inline-block;background:#3478f6;color:#fff;font-weight:650;font-size:19px;text-decoration:none;padding:15px 30px;border-radius:99px}
+.get:hover{background:#5590ff}
+
+.hero{padding:clamp(12px,2vw,28px) max(5vw,20px) clamp(48px,6vw,88px)}
+.hero .in{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(24px,4vw,64px);align-items:center}
+.hero p{color:var(--soft);font-size:20px;margin:22px 0 32px;max-width:30em}
+.hero small{display:block;color:var(--soft);font-size:15px;margin-top:18px}
+#map div{position:relative}
+#map svg{display:block;width:100%;height:auto;overflow:visible}
+#map path{cursor:pointer;stroke:var(--page);stroke-width:1.5;transition:opacity .15s}
+#map text{fill:#fff;font-weight:600;font-size:13px;pointer-events:none;text-anchor:middle}
+#mid{position:absolute;inset:0;margin:auto;width:23%;aspect-ratio:1;border:0;border-radius:50%;background:none;color:var(--ink);font:inherit;padding:0;cursor:pointer;line-height:1.2}
+#mid b{display:block;font-size:clamp(16px,2vw,23px)}#mid span{display:block;font-size:clamp(11px,1.2vw,13px);color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+figcaption{text-align:center;color:var(--soft);font-size:14px;margin-top:14px;min-height:21px}
+
+.teal{background:var(--teal);color:#04211a}.blue{background:var(--blue);color:#04172d}.orange{background:var(--orange);color:#2c0f00}
+.two{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:clamp(28px,5vw,72px);align-items:center}
+.flip{grid-template-columns:minmax(0,7fr) minmax(0,4fr)}.flip>:first-child{order:2}
+.two p,.model p{font-size:19px;margin-top:20px;max-width:32em}
+.win{position:relative;background:#1c1c1e;padding-top:42px;border-radius:14px;overflow:hidden;box-shadow:0 30px 60px -18px rgb(0 0 0/.55),0 0 0 1px rgb(0 0 0/.35)}
+.win::before{content:"";position:absolute;left:18px;top:17px;width:12px;height:12px;border-radius:50%;background:#ff5f57;box-shadow:20px 0 #febc2e,40px 0 #28c840}
+
+.model .in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center}
+.bars{display:grid;gap:10px}.bars p{margin:0 0 2px;font-size:16px;font-weight:650;max-width:none;display:flex;justify-content:space-between}
+.row{display:flex;gap:4px;height:84px;margin-bottom:18px}.row span{flex:1;background:#2c0f00;color:#ffd9c4;border-radius:10px;padding:12px 14px;font-size:15px;line-height:1.25;overflow:hidden}
+.row i{flex:2;border:2px dashed #2c0f00;border-radius:10px;font-style:normal;display:grid;place-items:center;font-weight:650;font-size:17px}
+
+.more ul{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px clamp(24px,4vw,56px);margin-top:44px}
+.more h3{font-size:20px;line-height:1.25}.more li p{color:var(--soft);margin-top:6px}
+.safe{background:var(--night)}
+.safe ul{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(24px,5vw,72px);margin-top:40px}
+.safe li{font-size:19px;color:var(--soft)}.safe b{color:var(--ink);display:block;font-size:22px;margin-bottom:4px;letter-spacing:-.01em}
+
+.pink{background:var(--pink);color:#33071b}
+.pink .get{background:#33071b;color:#fff}.pink .get:hover{background:#560e30}
+.pink .two{align-items:start;grid-template-columns:minmax(0,5fr) minmax(0,6fr)}
+.pink ol{counter-reset:n;display:grid;gap:22px}
+.pink ol li{counter-increment:n;padding-left:56px;position:relative;font-size:18px}
+.pink ol li::before{content:counter(n);position:absolute;left:0;top:-3px;width:36px;height:36px;border-radius:50%;background:#33071b;color:#fff;display:grid;place-items:center;font-weight:650}
+.pink ol b{display:block;font-size:20px}
+.pink small{display:block;font-size:16px;margin-top:20px}
+footer{display:flex;flex-wrap:wrap;gap:8px 28px;padding:34px max(5vw,20px);max-width:calc(1180px + 10vw);margin:auto;color:var(--soft);font-size:15px}
+footer span{margin-right:auto}footer a{padding:6px 0}
+@media(max-width:820px){.hero .in,.two,.flip,.model .in,.pink .two{grid-template-columns:minmax(0,1fr)}.flip>:first-child{order:0}.more ul{grid-template-columns:repeat(2,minmax(0,1fr))}#map{max-width:520px;margin:auto}}
+@media(max-width:560px){.more ul,.safe ul{grid-template-columns:minmax(0,1fr);gap:24px}nav{gap:18px}nav .opt{display:none}.row span{padding:10px;font-size:13px}.get{display:block;text-align:center}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}#map path{transition:none}}
+</style>
+</head>
+<body>
+<nav>
+  <b><img src="img/icon.png" width="34" height="34" alt="">Epura</b>
+  <a class="opt" href="#features">Features</a>
+  <a href="#download">Install</a>
+  <a href="https://github.com/Ekaansh-Jain/disksage">GitHub</a>
+</nav>
+
+<main>
+<header class="hero"><div class="in">
+  <div>
+    <h1>See what fills your Mac, and get the space back</h1>
+    <p>Epura maps your disk, shows what’s safe to remove, and sorts your Downloads into folders.</p>
+    <a class="get" href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg">Download for Mac</a>
+    <small>Free and open source. For Macs with Apple silicon, macOS 13 or later. 21&nbsp;MB. <a href="#download">The first launch takes one extra step.</a></small>
+  </div>
+  <figure id="map">
+    <div><svg viewBox="-300 -300 600 600" role="img" aria-label="Disk map of an example Mac: App Data 96 GB, Developer 88 GB, Documents 61 GB, Photos and Media 54 GB, Applications 42 GB, macOS 26 GB, Downloads 23 GB"></svg>
+    <button id="mid" type="button"><b></b><span></span></button></div>
+    <figcaption>An example Mac. Click a piece to look inside.</figcaption>
+  </figure>
+</div></header>
+
+<section class="band teal" id="features"><div class="in two">
+  <div>
+    <h2>Drag to the space you need</h2>
+    <p>Epura ticks what you’d miss least first: caches that apps make again, then extra copies, then build files from old projects.</p>
+    <p>Anything that could be yours waits under Check First.</p>
+  </div>
+  <div class="win"><img src="img/clean-up.png" width="1868" height="1350" alt="The Clean Up screen: a slider set to 21 GB, with nine caches ticked"></div>
+</div></section>
+
+<section class="band blue"><div class="in two flip">
+  <div>
+    <h2>Downloads, sorted in one click</h2>
+    <p>See where every file will go, then sort them all. Put back one file, a day, or everything.</p>
+    <p>Turn on “Keep it sorted for me” and new downloads find their own folder.</p>
+  </div>
+  <div class="win"><img src="img/downloads.png" width="1868" height="1490" loading="lazy" alt="The Downloads screen: 55 files ready to sort into 12 folders"></div>
+</div></section>
+
+<section class="band orange model"><div class="in">
+  <div>
+    <h2>One AI model, stored once</h2>
+    <p>Ollama, LM Studio and Hugging Face each keep their own copy of the same model. Epura finds the copies and stores them once. Every app keeps working.</p>
+  </div>
+  <div class="bars">
+    <p><span>Before</span><span>14.1 GB</span></p>
+    <div class="row"><span>Ollama<br>4.7 GB</span><span>LM Studio<br>4.7 GB</span><span>Hugging Face<br>4.7 GB</span></div>
+    <p><span>After</span><span>4.7 GB</span></p>
+    <div class="row"><span>All three apps<br>4.7 GB</span><i>9.4 GB back</i></div>
+  </div>
+</div></section>
+
+<section class="band more"><div class="in">
+  <h2>Everything else that takes space</h2>
+  <ul>
+    <li><h3>Apps</h3><p>Remove an app with its caches and settings, and find what old apps left behind.</p></li>
+    <li><h3>Compress</h3><p>Store apps and developer tools smaller. They run as before.</p></li>
+    <li><h3>Venvs and packages</h3><p>Clear Python environments and node_modules from projects you’re done with.</p></li>
+    <li><h3>Projects</h3><p>See each project’s size and Git status, and archive the ones that are safely pushed.</p></li>
+    <li><h3>Docker and Xcode</h3><p>Remove unused images, old simulators and build data.</p></li>
+    <li><h3>History</h3><p>See what every clean-up saved, and put things back from the Trash.</p></li>
+  </ul>
+</div></section>
+
+<section class="band safe"><div class="in">
+  <h2>Nothing goes without your yes</h2>
+  <ul>
+    <li><b>You confirm every clean-up</b>Files go to the Trash by default. Anything that can’t be undone is marked in red.</li>
+    <li><b>Your libraries are off limits</b>Epura never opens Photos, Mail, Messages or your passwords.</li>
+    <li><b>Your files stay on your Mac</b>There’s no account and no tracking. AI explanations are off until you turn them on, and see only folder names and sizes.</li>
+    <li><b>You can read the code</b>Epura is open source under the MIT license.</li>
+  </ul>
+</div></section>
+
+<section class="band pink" id="download"><div class="in two">
+  <div>
+    <h2>Install Epura</h2>
+    <p>Version 0.7.0, for Macs with Apple silicon (M1 or newer) and macOS 13 or later.</p>
+    <p><a class="get" href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg">Download for Mac</a></p>
+    <small><a href="https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.7.0">What’s new</a> · <a href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg.sha256">Checksum</a></small>
+  </div>
+  <ol>
+    <li><b>Drag Epura into Applications</b>Open the downloaded file and drop the icon on the folder.</li>
+    <li><b>Open Epura once</b>macOS says it can’t check the app, because it isn’t notarized by Apple yet. Close that message.</li>
+    <li><b>Allow it in System Settings</b>Go to Privacy &amp; Security, scroll down and click Open Anyway. You do this once per version. <a href="https://support.apple.com/en-us/102445">Apple’s guide</a></li>
+  </ol>
+</div></section>
+</main>
+
+<footer>
+  <span>Epura, by Ekaansh Jain</span>
+  <a href="https://github.com/Ekaansh-Jain/disksage">Source code</a>
+  <a href="https://github.com/Ekaansh-Jain/disksage#command-line">Use it in Terminal</a>
+  <a href="https://github.com/Ekaansh-Jain/disksage/issues">Report a problem</a>
+</footer>
+
+<script>
+{
+// The app's own disk map, on an invented Mac. Sizes are in GB.
+const data=["Whole Mac",0,"#888",[
+ ["App Data",0,"#00a888",[["Steam",0,0,[["Games",19],["Shaders",2]]],["Chrome",0,0,[["Profiles",9],["Cache",5]]],["Slack",0,0,[["Cache",8],["Files",4]]],["Spotify",11],["VS Code",0,0,[["Extensions",6],["Cache",4]]],["Fonts",7],["Other apps",21]]],
+ ["Developer",0,"#e76624",[["AI models",0,0,[["Llama 3.1",9.4],["Qwen 2.5",9],["Whisper",6]]],["Xcode",0,0,[["DerivedData",8.4],["Simulators",12]]],["Homebrew",0,0,[["Cellar",9],["Downloads",3.1]]],["npm",0,0,[["Cache",7]]],["Docker",0,0,[["Images",11],["Volumes",5]]],["Python",8.1]]],
+ ["Documents",0,"#d28e05",[["Projects",0,0,[["weather-app",9],["photo-sorter",7],["thesis",6],["portfolio",4]]],["Desktop",0,0,[["Recordings",9],["Screenshots",4]]],["Taxes",5],["Archive",17]]],
+ ["Media",0,"#e24d8b",[["Movies",0,0,[["Trip to Goa",14],["Trailer",8],["Screen recordings",7]]],["Pictures",0,0,[["Exports",9],["Scans",4]]],["Music",12]]],
+ ["Applications",0,"#338ced",[["Xcode",14],["Final Cut Pro",7],["Office",0,0,[["Word",3],["Excel",3],["PowerPoint",2]]],["Chrome",2],["Others",11]]],
+ ["macOS",26,"#6b6b72"],
+ ["Downloads",0,"#0aac23",[["Installers",9],["Videos",8],["Images",3],["PDFs",3]]]]];
+const make=([name,own,color,kids=[]],up)=>{const n={name,up,color:color||up.color};n.kids=kids.map(k=>make(k,n));n.size=own+n.kids.reduce((s,k)=>s+k.size,0);n.kids.sort((a,b)=>b.size-a.size);return n};
+const top=make(data),svg=document.querySelector('#map svg'),mid=document.querySelector('#mid'),[big,small]=mid.children;
+const gb=n=>(n<10?+n.toFixed(1):Math.round(n))+' GB',ring=d=>d<=0?0:70+(d-1)*76,all=[],still=matchMedia('(prefers-reduced-motion:reduce)');
+(function lay(n,a,b,d){n.a=a;n.b=b;n.d=d;all.push(n);let at=a;n.kids.forEach((k,i)=>{k.dim=i%2;const w=(b-a)*k.size/n.size;lay(k,at,at+w,d+1);at+=w})})(top,0,1,0);
+const NS='http://www.w3.org/2000/svg',within=(n,p)=>{for(;n;n=n.up)if(n===p)return true;return false};
+let focus=top,now={a:0,b:1,d:0},frame;
+for(const n of all.slice(1)){
+  n.el=svg.appendChild(document.createElementNS(NS,'path'));
+  n.el.onclick=()=>n.kids.length?go(n):n.up!==focus&&within(n,focus)&&go(n.up);
+  n.el.onpointerenter=()=>say(n);n.el.onpointerleave=()=>say(focus);
+}
+for(const n of all.slice(1)){n.tx=svg.appendChild(document.createElementNS(NS,'text'));n.tx.textContent=n.name}
+function say(n){big.textContent=gb(n.size);small.textContent=n.name;for(const o of all)if(o.el)o.el.style.opacity=n===focus||o===n?1:.5}
+function draw(){
+  const w=now.b-now.a;
+  for(const n of all.slice(1)){
+    const a=Math.min(1,Math.max(0,(n.a-now.a)/w)),b=Math.min(1,Math.max(0,(n.b-now.a)/w)),d=n.d-now.d,r=ring(d),R=ring(d+1)-1;
+    const on=b-a>.0005&&d>.02&&R>r&&d<3.9;
+    n.el.style.display=on?'':'none';n.tx.style.display='none';
+    if(!on)continue;
+    n.el.style.fill=`color-mix(in srgb,${n.color} ${Math.min(100,100-(d-1)*17)-n.dim*7}%,#1c1c1e)`;
+    const p=(t,q)=>{const x=(Math.min(t,.99999)-.25)*2*Math.PI;return (q*Math.cos(x)).toFixed(2)+' '+(q*Math.sin(x)).toFixed(2)},L=b-a>.5?1:0;
+    n.el.setAttribute('d',`M${p(a,R)}A${R} ${R} 0 ${L} 1 ${p(b,R)}L${p(b,r)}A${r} ${r} 0 ${L} 0 ${p(a,r)}Z`);
+    const m=(a+b)/2,q=(r+R)/2,arc=(b-a)*2*Math.PI*q,x=Math.abs(Math.sin((m-.25)*2*Math.PI)),wide=x*arc+(1-x)*(R-r),long=n.name.length*7+10;
+    if(!frame&&wide>long&&arc>24&&(x>.5?arc>long*.9:R-r>long)){const[c,s]=p(m,q).split(' ');n.tx.setAttribute('x',c);n.tx.setAttribute('y',+s+4);n.tx.style.display=''}
+  }
+}
+function go(n){
+  const from={...now},to={a:n.a,b:n.b,d:n.d};focus=n;say(n);
+  mid.setAttribute('aria-label',n.up?`${n.name}, ${gb(n.size)}. Back to ${n.up.name}`:`${n.name}, ${gb(n.size)}`);
+  cancelAnimationFrame(frame);const start=performance.now(),time=still.matches?1:520;
+  const step=t=>{let k=Math.min(1,Math.max(0,(t-start)/time));const e=1-(1-k)**3;for(const i of ['a','b','d'])now[i]=from[i]+(to[i]-from[i])*e;frame=k<1?requestAnimationFrame(step):0;draw()};
+  frame=requestAnimationFrame(step);
+}
+mid.onclick=()=>focus.up&&go(focus.up);
+say(top);draw();
+}
+</script>
+</body>
+</html>

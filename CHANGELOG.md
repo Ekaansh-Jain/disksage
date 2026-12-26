@@ -4,6 +4,8 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
 ### Added
 
 - Sort downloads by your own rules (site, name, kind or size), each previewed before you save it. Epura suggests a folder when many files came from one site.
@@ -14,6 +16,7 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ### Changed
 
+- The disk map opens at once with the last scan, even after a restart, and keeps the folder you were in. It's measured again behind that only when much has changed or it's more than six hours old, or when you press Scan Again.
 - Sorting has a folder for every file: web pages, code, books and fonts get their own, and anything else goes to Other. Downloads that other programs have paused stay put.
 - Downloads in the Mac app opens on sorting. It shows what goes where before you click, and has Undo right after.
 - Sorting hundreds of files takes under a second instead of many.

@@ -4,7 +4,7 @@
 
 epura finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
 
-**[Download Epura for Mac](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.6.0/Epura-0.6.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 18 MB
+**[Download Epura for Mac](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 18 MB
 
 <p align="center"><img src="demo/scan.svg" alt="epura scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
 
@@ -12,15 +12,15 @@ epura finds what fills a developer's Mac: the same model downloaded by Ollama, L
 
 ### Standalone Mac app
 
-1. [Download the DMG](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.6.0/Epura-0.6.0-arm64.dmg) on a Mac with Apple silicon.
+1. [Download the DMG](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg) on a Mac with Apple silicon.
 2. Open the disk image and drag **Epura** into **Applications**.
 3. Eject the disk image and open **Epura** from Applications.
 
 The app includes everything needed for a local scan. No Python or Terminal setup is required. Integrations such as Docker require the corresponding tool.
 
-**First launch** — This build is ad-hoc signed and hasn't been notarized by Apple. If macOS can't verify the developer, confirm you downloaded it from [this release](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.6.0). Only if you trust the download, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports malware or damage.
+**First launch** — This build is ad-hoc signed and hasn't been notarized by Apple. If macOS can't verify the developer, confirm you downloaded it from [this release](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.7.0). Only if you trust the download, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports malware or damage.
 
-[Release notes](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.6.0) · [SHA-256 checksum](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.6.0/Epura-0.6.0-arm64.dmg.sha256)
+[Release notes](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.7.0) · [SHA-256 checksum](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg.sha256)
 
 ### Command line
 
@@ -55,7 +55,7 @@ Overview shows what fills the disk and what you can do about it, and each screen
 | In the app | What you can do |
 | --- | --- |
 | Overview (⌘1) | See the disk by kind, how much each way of making room would free, free space over time and which folders grew. |
-| Disk Map (⌘2) | Explore folders as rings. Click to go in, click the center to go back, right-click to show in Finder. |
+| Disk Map (⌘2) | Explore folders as rings. Click to go in, click the center to go back, right-click to show in Finder. It opens with the last scan and updates behind it. |
 | **Make Room** | |
 | Clean Up (⌘3) | Go through what is safe to remove, what to check first and what isn't touched. Drag **Make room for** to pick the least painful items for a target. Take large files you haven't opened for a month off this Mac when iCloud has them. **Ask AI what these are** explains unknown folders. |
 | Downloads (⌘4) | Remove extra copies, used installers and files you haven't opened in 3 months. **Sort Into Folders** shows where each file will go, moves them with one click, and can keep doing it by itself. Add your own rules, and put back a file, a day or everything since a day. **Clear Out** is for what can go to the Trash. |

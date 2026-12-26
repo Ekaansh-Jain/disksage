@@ -25,7 +25,7 @@
 <section class="act hero" data-scene="0"><div class="say">
   <h1>Your disk is full. Of&nbsp;what?</h1>
   <p>Epura shows you what’s in there, what can go, and gets the space back.</p>
-  <a class="get" href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg">Download for Mac</a>
+  <a class="get" href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9.5M5.8 8.6 10 12.8l4.2-4.2M4 16.6h12"/></svg>Download for Mac</a>
   <small>Free and open source. Apple silicon, macOS 13 or later.</small>
 </div></section>
 
@@ -36,7 +36,7 @@
 
 <section class="act" data-scene="2"><div class="say">
   <h2>How much room do you need?</h2>
-  <p class="big"><output id="back" for="amount">12</output> GB</p>
+  <p class="big"><output id="back" for="amount">12</output><i>GB</i></p>
   <input id="amount" type="range" min="0" max="31" value="12" aria-label="Gigabytes to make room for">
   <p class="what"><b id="what">Caches</b></p>
   <p>Drag it. Epura picks what you’d miss least first, and stops before anything that could be yours.</p>
@@ -51,7 +51,7 @@
 <section class="act top" data-scene="4"><div class="say">
   <h2>Three apps. One&nbsp;copy.</h2>
   <p>Ollama, LM Studio and Hugging Face can each keep the same AI model. Epura stores it once, and all three still work.</p>
-  <p class="big"><span id="model">14.1</span> GB</p>
+  <p class="big"><span id="model">14.1</span><i>GB</i></p>
 </div></section>
 
 <section class="act" data-scene="5"><div class="say">
@@ -84,22 +84,32 @@
   </ul>
 </section>
 
+<section class="solid install" id="install">
+  <h2>Two ways to install</h2>
+  <div class="ways">
+    <div class="way">
+      <h3>In Terminal</h3>
+      <p>One line, and Epura opens. macOS doesn’t stop it, because that check is for files from a browser.</p>
+      <div class="line"><code id="line">curl -fsSL https://ekaansh-jain.github.io/disksage/install.sh | sh</code><button type="button" id="copy">Copy</button></div>
+      <p class="fine">It checks the download before installing it. <a href="install.sh">Read the script</a></p>
+    </div>
+    <div class="way">
+      <h3>With the download</h3>
+      <ol>
+        <li>Open the file. macOS says it can’t verify it, because Epura isn’t registered with Apple yet. Click Done.</li>
+        <li>In System Settings, open Privacy &amp; Security and click Open Anyway.</li>
+        <li>Drag Epura to Applications and open it. If macOS asks again, do step 2 once more.</li>
+      </ol>
+      <p class="fine"><a href="https://support.apple.com/en-us/102445">Apple’s guide</a></p>
+    </div>
+  </div>
+</section>
+
 <section class="act end day" data-scene="7" id="download"><div class="say">
   <h2>Room again</h2>
-  <a class="get" href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg">Download for Mac</a>
-  <small>Version 0.7.0, 21 MB. For Macs with Apple silicon, macOS 13 or later.</small>
-</div></section>
-
-<section class="solid install">
-  <h2>Opening it the first time</h2>
-  <ol>
-    <li><h3>Drag it to Applications</h3><p>Double-click the download, then drop Epura on the folder.</p></li>
-    <li><h3>Open it once</h3><p>macOS says it can’t check the app, because Apple hasn’t notarized it yet. Close the message.</p></li>
-    <li><h3>Click Open Anyway</h3><p>It’s in System Settings, under Privacy &amp; Security. <a href="https://support.apple.com/en-us/102445">Apple’s guide</a></p></li>
-  </ol>
-</section>
-</main>
-
+  <a class="get" href="https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.7.0/Epura-0.7.0-arm64.dmg"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9.5M5.8 8.6 10 12.8l4.2-4.2M4 16.6h12"/></svg>Download for Mac</a>
+  <small>Version 0.7.0, 21 MB. Apple silicon, macOS 13 or later. <a href="#install">How to install</a></small>
+</div>
 <footer>
   <span>Epura, by Ekaansh Jain</span>
   <a href="https://github.com/Ekaansh-Jain/disksage">Source code</a>
@@ -107,6 +117,8 @@
   <a href="https://github.com/Ekaansh-Jain/disksage#command-line">Use it in Terminal</a>
   <a href="https://github.com/Ekaansh-Jain/disksage/issues">Report a problem</a>
 </footer>
+</section>
+</main>
 <script src="scene.js"></script>
 </body>
 </html>

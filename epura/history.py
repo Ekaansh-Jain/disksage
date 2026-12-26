@@ -10,6 +10,8 @@ What can be undone:
   - archived: yes, from the Trash; once the Trash is emptied, `epura
               projects --restore` clones it again from its remote
   - deleted:  no; these were caches that rebuild themselves
+  - offloaded: nothing to undo; iCloud has the file, and opening it brings
+              this Mac's copy back
   - cloned:   nothing to undo; every file is still there
   - ran:      no; another tool's own cleanup command
 """
@@ -33,7 +35,7 @@ UNDOABLE = {"trashed", "archived"}
 class Entry:
     run: str
     command: str
-    action: str             # trashed | deleted | archived | cloned | ran | restored
+    action: str             # trashed | deleted | archived | cloned | ran | offloaded | restored
     path: str
     bytes: int = 0
     time: float = 0.0
@@ -41,6 +43,7 @@ class Entry:
     trash_path: str = ""    # where a trashed item landed in the Trash
     remote: str = ""        # an archived project's git remote, for re-cloning
     branch: str = ""        # and the branch it was on
+    trash_id: str = ""      # which file that was, so another with its name isn't mistaken for it
 
     @property
     def undoable(self) -> bool:
@@ -66,7 +69,16 @@ class Run:
     def record(self, action: str, path: str, size: int = 0, label: str = "",
                trash_path: str = "", remote: str = "", branch: str = "") -> None:
         append(Entry(self.id, self.command, action, path, size, time.time(), label,
-                     trash_path, remote, branch))
+                     trash_path, remote, branch, file_id(trash_path)))
+
+
+def file_id(path: str) -> str:
+    """Names one file whatever it's called: its disk and its number there."""
+    try:
+        st = os.lstat(path) if path else None
+    except OSError:
+        return ""
+    return f"{st.st_dev}:{st.st_ino}" if st else ""
 
 
 def append(entry: Entry) -> None:

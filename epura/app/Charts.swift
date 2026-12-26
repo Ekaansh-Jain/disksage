@@ -91,7 +91,6 @@ struct SplitBar: View {
   let parts: [Part]
   @State private var grown = false
   @Environment(\.accessibilityReduceMotion) private var still
-  @Environment(\.aside) private var aside
   var body: some View {
     let parts = parts.filter { $0.bytes > 0 }
     let all = Double(parts.reduce(0) { $0 + $1.bytes })
@@ -105,7 +104,7 @@ struct SplitBar: View {
           }
         }.frame(width: grown ? nil : 0, alignment: .leading).clipped()
       }
-      .frame(height: aside ? 24 : 18).clipShape(
+      .frame(height: 18).clipShape(
         RoundedRectangle(cornerRadius: 6, style: .continuous))
       LazyVGrid(
         columns: [GridItem(.adaptive(minimum: 225), spacing: 16, alignment: .leading)],
@@ -115,7 +114,6 @@ struct SplitBar: View {
           HStack(spacing: 8) {
             Swatch(color: part.color)
             Text(part.name).lineLimit(1)
-            if aside { Spacer(minLength: 8) }
             Text(size(part.bytes)).foregroundStyle(.secondary).monospacedDigit().fixedSize()
           }
         }
@@ -226,6 +224,7 @@ struct RingCanvas: View, Animatable {
   let from: [ArcID: Arc]
   let to: [ArcID: Arc]
   let lit: ArcID?
+  var names: [ArcID: String] = [:]
   @Environment(\.colorScheme) private var scheme
   var animatableData: Double {
     get { t }
@@ -284,16 +283,39 @@ struct RingCanvas: View, Animatable {
           draw(id, old.mixed(end, min(1, t * 1.8)))
         }
       }
+      guard t >= 1 else { return }
+      // Names on the pieces with room for one, set once the rings are still.
+      for (id, arc) in to {
+        guard let name = names[id], arc.outer - arc.inner > 0.9 else { continue }
+        let inner = Self.radius(arc.inner, size)
+        let outer = Self.radius(arc.outer, size)
+        let middle = (inner + outer) / 2
+        let angle: Double = (arc.start + arc.end) * .pi - .pi / 2
+        let around: Double = (arc.end - arc.start) * 2 * .pi * middle
+        let deep: Double = outer - inner
+        let text = context.resolve(
+          Text(name).font(.caption.weight(.semibold)).foregroundColor(.white))
+        let fits = text.measure(in: CGSize(width: 400, height: 40))
+        let across = abs(cos(angle))
+        let along = abs(sin(angle))
+        let wide: Double = along * around + across * deep
+        let tall: Double = across * around + along * deep
+        guard fits.width + 8 < wide, fits.height + 4 < tall else { continue }
+        context.opacity = lit == nil || lit == id ? 1 : 0.45
+        context.draw(
+          text,
+          at: CGPoint(x: center.x + cos(angle) * middle, y: center.y + sin(angle) * middle))
+      }
     }
   }
 }
 
 /// One drawing of the map. It is what `onChange` watches, because the closure
 /// itself still sees the slices from before the change.
-struct Layout: Equatable {
+struct Drawing: Equatable {
   let version: Int
   let arcs: [ArcID: Arc]
-  static func == (a: Layout, b: Layout) -> Bool { a.version == b.version }
+  static func == (a: Drawing, b: Drawing) -> Bool { a.version == b.version }
 }
 
 struct Sunburst: View {
@@ -313,7 +335,10 @@ struct Sunburst: View {
   var body: some View {
     GeometryReader { geo in
       ZStack {
-        RingCanvas(t: t, from: from, to: to, lit: lit?.id)
+        RingCanvas(
+          t: t, from: from, to: to, lit: lit?.id,
+          names: Dictionary(
+            slices.filter { $0.node != nil }.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }))
         VStack(spacing: 2) {
           Text(size(lit?.size ?? focus.total)).font(.title2.weight(.semibold)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.6)
@@ -362,13 +387,13 @@ struct Sunburst: View {
     .onChange(of: layout) { settle($0, animated: true) }
   }
 
-  private var layout: Layout {
-    Layout(
+  private var layout: Drawing {
+    Drawing(
       version: version,
       arcs: Dictionary(slices.map { ($0.id, $0.arc) }, uniquingKeysWith: { a, _ in a }))
   }
 
-  private func settle(_ layout: Layout, animated: Bool) {
+  private func settle(_ layout: Drawing, animated: Bool) {
     from = to
     to = layout.arcs
     guard animated, !still else {

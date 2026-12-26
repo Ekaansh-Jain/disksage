@@ -59,3 +59,12 @@ def _fresh_scan_and_no_docker(monkeypatch):
     from epura import leftovers
     monkeypatch.setattr(leftovers, "_cache", leftovers.Installed())
     monkeypatch.setattr(leftovers, "running", lambda: leftovers.Installed())
+    # Automatic care would load a real LaunchAgent, and the list of apps would
+    # be this machine's own.
+    from epura import apps, automatic, watch
+    monkeypatch.setattr(watch, "_launchctl", lambda *a: None)
+    monkeypatch.setattr(apps, "FOLDERS", ())
+    monkeypatch.setattr(apps, "still_installed", lambda bid, found: False)
+    for path in (automatic.CONFIG, automatic.STATE, automatic.AGENT):
+        if os.path.exists(path):
+            os.remove(path)

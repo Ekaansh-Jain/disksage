@@ -1,8 +1,17 @@
 import AppKit
 import SwiftUI
 
+/// "3.9 GB", "597 MB": as exact as anyone needs, and short enough to sit in a list.
 func size(_ bytes: Int64) -> String {
-  bytes == 0 ? "0 GB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+  let steps: [(Double, String)] = [(1e12, "TB"), (1e9, "GB"), (1e6, "MB"), (1e3, "KB")]
+  if bytes == 0 { return "0 GB" }
+  let value = abs(Double(bytes))
+  // 999.6 MB rounds up to a gigabyte.
+  guard let (unit, name) = steps.first(where: { value >= $0.0 * 0.9995 }) else {
+    return "\(bytes) bytes"
+  }
+  let digits = unit >= 1e9 && value < unit * 99.95 ? 1 : 0
+  return (Double(bytes) / unit).formatted(.number.precision(.fractionLength(0...digits))) + " " + name
 }
 
 func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String {
@@ -20,6 +29,9 @@ func ago(_ date: Date) -> String {
 /// tool's own name ("npm re-downloads…" under "npm cache").
 func sentence(_ text: String, after name: String = "") -> String {
   if text == "not in knowledge base" { return "Epura doesn’t know what this is for" }
+  if text.hasPrefix("macOS's rule for") || text.hasPrefix("laid out as a") {
+    return "The app makes it again"
+  }
   let plain = text.replacingOccurrences(of: "`", with: "")
   let first = plain.prefix { $0 != " " }
   if !first.isEmpty && name.hasPrefix(first) { return plain }
@@ -45,17 +57,18 @@ extension Color {
       })
   }
 
-  static let freed = Color(light: 0x00B894, dark: 0x00A888)
-  static let grew = Color(light: 0xF47230, dark: 0xE76624)
+  static let freed = Color(light: 0x00A182, dark: 0x12B796)
+  static let grew = Color(light: 0xF47230, dark: 0xF0793A)
 
   // What the colors say on every screen: go ahead, look first, not for removal.
   static let safe = freed
-  static let look = Color(light: 0xF2A600, dark: 0xD28E05)
+  static let look = Color(light: 0xB87A00, dark: 0xE0A01F)
   static let kept = Color(light: 0xB4B4BA, dark: 0x6A6A70)
 
-  static let page = Color(light: 0xF3F3F6, dark: 0x1C1C1E)
-  static let card = Color(light: 0xFFFFFF, dark: 0x2A2A2D)
-  static let edge = Color(light: 0xE2E2E7, dark: 0x3A3A3E)
+  static let page = Color(light: 0xF5F5F7, dark: 0x1C1C1E)
+  static let card = Color(light: 0xFFFFFF, dark: 0x28282B)
+  static let raised = Color(light: 0xEDEDF1, dark: 0x343438)
+  static let edge = Color(light: 0xE2E2E7, dark: 0x343438)
 }
 
 extension Kind {
@@ -161,6 +174,17 @@ struct Glass: NSViewRepresentable {
   }
 
   static func app(_ name: String) -> String? { apps[name.lowercased()] }
+  static let terminal = "/System/Applications/Utilities/Terminal.app"
+
+  /// Kept by a command-line tool: no app's folder, and hidden from Finder.
+  static func tool(_ path: String) -> Bool {
+    guard path.hasPrefix(NSHomeDirectory() + "/") else { return path.hasPrefix("/opt/homebrew") }
+    let inside = path.dropFirst(NSHomeDirectory().count + 1)
+    if inside.hasPrefix(".") && !inside.hasPrefix(".Trash") { return true }
+    let known = ["Homebrew", "pip", "uv", "pypoetry", "go-build", "ms-playwright", "node-gyp"]
+    return inside.hasPrefix("Library/Caches/")
+      && known.contains(inside.dropFirst(15).split(separator: "/").first.map(String.init) ?? "")
+  }
 
   private static var owners: [String: String?] = [:]
   /// The app a cache or folder belongs to, if one can be named.
@@ -228,57 +252,26 @@ extension View {
   }
 }
 
-/// How much room a screen has. A big window shows the summary beside the list
-/// instead of a narrow column between two empty sides.
+/// How much room a screen has, so details open beside a list or over it.
 struct Room: Equatable {
+  var width: CGFloat = 900
   var wide = false
-  var gutter: CGFloat = Room.edge
 
-  static let edge: CGFloat = 36
-  static let widest: CGFloat = 1340
+  static let edge: CGFloat = 28
 
   init() {}
   init(_ width: CGFloat) {
+    self.width = width
     wide = width >= 1180
-    gutter = max(Self.edge, ((width - Self.widest) / 2).rounded())
   }
 }
 
 private struct RoomKey: EnvironmentKey { static let defaultValue = Room() }
-private struct AsideKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
   var room: Room {
     get { self[RoomKey.self] }
     set { self[RoomKey.self] = newValue }
-  }
-  /// In the narrow column beside a list, where things stack.
-  var aside: Bool {
-    get { self[AsideKey.self] }
-    set { self[AsideKey.self] = newValue }
-  }
-}
-
-/// A titled card.
-struct Panel<Content: View, Trailing: View>: View {
-  let title: String
-  @ViewBuilder var trailing: Trailing
-  @ViewBuilder var content: Content
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      HStack {
-        Text(title).font(.title3.weight(.semibold))
-        Spacer()
-        trailing
-      }
-      VStack(spacing: 0) { content }.frame(maxWidth: .infinity, alignment: .leading).card()
-    }
-  }
-}
-
-extension Panel where Trailing == EmptyView {
-  init(_ title: String, @ViewBuilder content: () -> Content) {
-    self.init(title: title, trailing: { EmptyView() }, content: content)
   }
 }
 
@@ -296,12 +289,9 @@ struct Raised: ButtonStyle {
     @State private var over = false
     var body: some View {
       label.fontWeight(.medium).lineLimit(1)
-        .padding(.horizontal, 12).padding(.vertical, 5)
-        .background(
-          Color.accentColor.opacity(pressed ? 0.45 : over ? 0.36 : 0.26),
-          in: RoundedRectangle(cornerRadius: 6)
-        )
-        .contentShape(Rectangle()).opacity(enabled ? 1 : 0.4)
+        .padding(.horizontal, 13).padding(.vertical, 5.5)
+        .background(Color.primary.opacity(pressed ? 0.24 : over ? 0.18 : 0.12), in: Capsule())
+        .contentShape(Capsule()).opacity(enabled ? 1 : 0.4)
         .onHover { over = $0 }.animation(.easeOut(duration: 0.12), value: over)
     }
   }

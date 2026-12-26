@@ -1,0 +1,382 @@
+import SwiftUI
+
+struct OverviewScreen: View {
+  @EnvironmentObject var app: AppModel
+  @ObservedObject var map: MapModel
+  @ObservedObject var cleanup: ListModel
+  @ObservedObject var history: ListModel
+  @ObservedObject var compress: ListModel
+  @ObservedObject var downloads: ListModel
+  @ObservedObject var models: ListModel
+  @ObservedObject var projects: ListModel
+  @State private var hover: Kind?
+  @State private var asking = false
+  @State private var span = Span.month
+  @State private var grew = true
+  @Environment(\.room) private var room
+
+  enum Span: Double, CaseIterable {
+    case week = 7
+    case month = 31
+    case year = 366
+    var title: String { self == .week ? "Week" : self == .month ? "Month" : "Year" }
+  }
+
+  var body: some View {
+    Page(spacing: 24) {
+      drive
+      if map.sizes.isEmpty {
+        RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.6)).frame(height: 28)
+      } else {
+        StorageBar(sizes: map.sizes, disk: app.disk, hover: $hover) { kind in
+          app.place = .map
+          if let node = map.map?.kinds[kind] { map.enter(node) }
+        }
+      }
+      HStack(alignment: .top, spacing: 18) {
+        makeRoom
+        VStack(spacing: 18) {
+          trend
+          changes
+        }
+      }
+    }
+    .sheet(isPresented: $asking) { WhySheet() }
+  }
+
+  private var drive: some View {
+    let safe = Way.safe(cleanup)
+    return HStack(spacing: 16) {
+      Image(nsImage: NSWorkspace.shared.icon(forFile: "/")).resizable().frame(width: 60, height: 60)
+      VStack(alignment: .leading, spacing: 1) {
+        Rolling(text: size(app.disk.free) + " free", value: Double(app.disk.free))
+          .font(.system(size: 28, weight: .bold))
+        HStack(spacing: 4) {
+          Text("\(FileManager.default.displayName(atPath: "/")), \(size(app.disk.total)) ·")
+            .foregroundStyle(.secondary)
+          Button("Why isn’t more free?") { asking = true }.buttonStyle(.link)
+        }
+      }
+      Spacer()
+      if map.scanning {
+        HStack(spacing: 10) {
+          Rolling(text: "\(map.files.formatted()) files", value: Double(map.files))
+            .font(.callout).foregroundStyle(.secondary)
+          SwiftUI.ProgressView(value: map.fraction).frame(width: 90)
+        }.transition(.opacity)
+      }
+      if safe > 0 {
+        Button {
+          app.go(.cleanup)
+        } label: {
+          Text("Clean Up \(size(safe))").fontWeight(.semibold).padding(.horizontal, 18)
+            .padding(.vertical, 9).foregroundStyle(.white)
+            .background(Color.accentColor, in: Capsule())
+        }.buttonStyle(.plain)
+      }
+    }
+  }
+
+  // MARK: Make room
+
+  private var makeRoom: some View {
+    let ways = Way.all(
+      cleanup: cleanup, compress: compress, downloads: downloads, models: models,
+      projects: projects)
+    return VStack(alignment: .leading, spacing: 0) {
+      Text("Make Room").font(.headline).padding(.horizontal, 18).padding(.top, 16)
+      part("Safe: nothing you’d miss", .safe, ways.filter(\.safe))
+      Divider().padding(.horizontal, 18)
+      part("Look first", .look, ways.filter { !$0.safe })
+    }.padding(.bottom, 8).frame(maxWidth: .infinity, alignment: .topLeading).card()
+  }
+
+  @ViewBuilder private func part(_ title: String, _ color: Color, _ ways: [Way]) -> some View {
+    Text(title).font(.callout.weight(.medium)).foregroundStyle(color)
+      .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
+    ForEach(ways) { way in
+      WayRow(way: way) { app.go(way.place) }
+      if way.id != ways.last?.id { Divider().padding(.leading, 88).padding(.trailing, 18) }
+    }
+  }
+
+  // MARK: Over time
+
+  private var points: [FreePoint] {
+    let from = Date().addingTimeInterval(-span.rawValue * 86400)
+    return (app.growth?.series ?? []).filter { $0.count == 2 }.map {
+      FreePoint(date: Date(timeIntervalSince1970: $0[0]), free: $0[1])
+    }.filter { $0.date >= from }
+  }
+
+  private var trend: some View {
+    let marks = Dictionary(
+      grouping: history.rows.filter {
+        $0.mode == "history" && !HistoryScreen.back.contains($0.step)
+      }, by: \.tag
+    ).compactMap { run, rows -> Marker? in
+      guard let date = rows.compactMap(\.date).min() else { return nil }
+      let bytes = rows.reduce(Int64(0)) { $0 + $1.size }
+      return bytes > 50_000_000 ? Marker(id: run, date: date, bytes: bytes) : nil
+    }
+    return Block("Free Space") {
+      Picker("Time", selection: $span) {
+        ForEach(Span.allCases, id: \.self) { Text($0.title).tag($0) }
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+    } content: {
+      Group {
+        if points.count > 1 {
+          FreeSpaceChart(points: points, marks: marks)
+        } else {
+          Text("The line starts with your next few scans.").foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+      }.frame(height: 170)
+    }
+  }
+
+  private var changes: some View {
+    let all = app.growth?.rows ?? []
+    let rows = Array(all.filter { $0.group == (grew ? "Grew" : "Shrank") }.prefix(5))
+    let peak = Double(rows.map(\.size).max() ?? 1)
+    let since = all.first?.date
+    return Block(
+      since.map { "Changed Since " + $0.formatted(.dateTime.day().month(.wide)) } ?? "Changed Lately"
+    ) {
+      Picker("Which", selection: $grew) {
+        Text("Grew").tag(true)
+        Text("Shrank").tag(false)
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+    } content: {
+      VStack(spacing: 11) {
+        if rows.isEmpty {
+          Text(
+            app.growth == nil
+              ? "Epura compares each scan with the last ones."
+              : grew ? "Nothing grew much." : "Nothing shrank much."
+          ).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
+        }
+        ForEach(rows) { row in
+          HStack(spacing: 10) {
+            RowIcon(path: row.path, side: 18)
+            Text((row.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+              .frame(width: 104, alignment: .leading)
+            Meter(value: Double(row.size), of: peak, color: grew ? .grew : .safe, height: 5)
+            Text((grew ? "+" : "−") + size(row.size)).monospacedDigit().fontWeight(.medium)
+              .frame(width: 74, alignment: .trailing)
+          }
+          .contentShape(Rectangle()).help(short(row.path) + "\n" + row.detail)
+          .onTapGesture { reveal(row.path) }
+        }
+      }
+    }
+  }
+}
+
+/// A titled card with a control in its corner.
+struct Block<Control: View, Content: View>: View {
+  let title: String
+  @ViewBuilder var control: Control
+  @ViewBuilder var content: Content
+  init(
+    _ title: String, @ViewBuilder control: () -> Control, @ViewBuilder content: () -> Content
+  ) {
+    self.title = title
+    self.control = control()
+    self.content = content()
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      HStack {
+        Text(title).font(.headline).lineLimit(1)
+        Spacer(minLength: 8)
+        control
+      }
+      content
+    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).card()
+  }
+}
+
+/// One way to make room, and the screen that does it.
+struct Way: Identifiable {
+  let place: Place
+  let title: String
+  let note: String
+  let bytes: Int64
+  let safe: Bool
+  let icons: [String]
+  var id: Place { place }
+
+  @MainActor static func safe(_ list: ListModel) -> Int64 { sum(list) { $0.safe } }
+
+  @MainActor private static func sum(_ list: ListModel, _ wanted: (Finding) -> Bool) -> Int64 {
+    list.rows.reduce(0) { $1.canSelect && wanted($1) ? $0 + $1.size : $0 }
+  }
+
+  /// What a screen can free: the number beside it in the sidebar too.
+  @MainActor static func bytes(_ place: Place, _ list: ListModel) -> Int64 {
+    switch place {
+    case .cleanup, .downloads: return safe(list)
+    case .compress: return sum(list) { _ in true }
+    // Not models that belong to another app or a project.
+    case .models:
+      return list.rows.reduce(0) {
+        $1.mode == "library" && $1.canSelect ? $0 + $1.size : $0
+      }
+    case .environments: return sum(list) { $0.group == "Build files" }
+    case .tools: return sum(list) { $0.mode != "tools" }
+    default: return 0
+    }
+  }
+
+  @MainActor private static func faces(_ list: ListModel, _ wanted: (Finding) -> Bool) -> [String] {
+    var seen: [String] = []
+    for row in list.rows.filter({ $0.canSelect && wanted($0) }).sorted(by: { $0.size > $1.size }) {
+      let face =
+        Icons.app(row.group) ?? Icons.owner(row.path)
+        ?? (Icons.tool(row.path) ? Icons.terminal : row.path)
+      if !seen.contains(face) && !(Icons.plain(face) && seen.contains { Icons.plain($0) }) {
+        seen.append(face)
+      }
+      if seen.count == 3 { break }
+    }
+    return seen
+  }
+
+  @MainActor static func all(
+    cleanup: ListModel, compress: ListModel, downloads: ListModel, models: ListModel,
+    projects: ListModel
+  ) -> [Way] {
+    [
+      Way(
+        place: .cleanup, title: "Clean up", note: "Caches, build files and extra copies",
+        bytes: bytes(.cleanup, cleanup), safe: true, icons: faces(cleanup) { $0.safe }),
+      Way(
+        place: .compress, title: "Compress apps and tools", note: "Same files, less space",
+        bytes: bytes(.compress, compress), safe: true, icons: faces(compress) { _ in true }),
+      Way(
+        place: .downloads, title: "Clear used downloads", note: "Extra copies and old installers",
+        bytes: bytes(.downloads, downloads), safe: true, icons: faces(downloads) { $0.safe }),
+      Way(
+        place: .models, title: "AI models", note: "You’d download them again",
+        bytes: bytes(.models, models), safe: false,
+        icons: faces(models) { $0.mode == "library" }),
+      Way(
+        place: .environments, title: "Venvs and packages", note: "From projects you’re done with",
+        bytes: bytes(.environments, projects), safe: false,
+        icons: faces(projects) { $0.group == "Build files" }),
+    ]
+  }
+}
+
+struct WayRow: View {
+  let way: Way
+  let go: () -> Void
+  @State private var over = false
+  var body: some View {
+    Button(action: go) {
+      HStack(spacing: 14) {
+        ZStack(alignment: .leading) {
+          let icons = way.icons.isEmpty ? ["/System/Library/CoreServices/Finder.app"] : way.icons
+          ForEach(Array(icons.enumerated().reversed()), id: \.offset) { index, path in
+            RowIcon(path: path, side: 28).offset(x: CGFloat(index) * 13)
+          }
+        }.frame(width: 56, alignment: .leading)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(way.title).fontWeight(.semibold)
+          Text(way.note).font(.callout).foregroundStyle(.secondary)
+        }.lineLimit(1)
+        Spacer(minLength: 8)
+        if way.bytes > 0 {
+          Text(size(way.bytes)).font(.title3.weight(.semibold)).monospacedDigit().fixedSize()
+            .foregroundStyle(way.safe ? Color.safe : .look)
+        }
+        Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+      }
+      .padding(.horizontal, 18).padding(.vertical, 12)
+      .background(over ? Color.primary.opacity(0.05) : .clear).contentShape(Rectangle())
+    }.buttonStyle(.plain).onHover { over = $0 }
+  }
+}
+
+/// "Why isn't more free?": what holds space back, quick answers first.
+struct WhySheet: View {
+  @EnvironmentObject var app: AppModel
+  @Environment(\.dismiss) private var dismiss
+  @State private var held: [Finding]?
+  @State private var places: [Finding]?
+  @State private var problem = ""
+
+  private static let words: [String: (String, String)] = [
+    "trash": ("Still takes space until you empty it", "trash"),
+    "snapshots": ("macOS removes these when it needs the room", "clock.arrow.circlepath"),
+    "update": ("Goes away once macOS has updated", "arrow.down.app"),
+    "purgeable": ("macOS frees this by itself when an app needs it", "sparkles"),
+    "icloud": ("Files keep their space until iCloud has them", "icloud"),
+    "docker": ("Images and caches nothing uses", "shippingbox"),
+  ]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      Text("Why isn’t more free?").font(.title3.weight(.semibold))
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          if let held {
+            ForEach(held) { row in line(row) }
+            if held.isEmpty { Text("Nothing is holding space back.").padding(.vertical, 10) }
+          } else {
+            SwiftUI.ProgressView().progressViewStyle(.linear).padding(.vertical, 20)
+          }
+          HStack(spacing: 10) {
+            Text("What the rest is").font(.headline)
+            if places == nil && problem.isEmpty { SwiftUI.ProgressView().controlSize(.small) }
+          }.padding(.top, 20).padding(.bottom, 4)
+          let rows = (places ?? []).filter { ["Folder", "Volume"].contains($0.group) && $0.size > 0 }
+            .sorted { $0.size > $1.size }
+          ForEach(rows.prefix(14)) { row in
+            HStack(spacing: 12) {
+              Text(sentence(row.name)).lineLimit(1).frame(width: 170, alignment: .leading)
+              Meter(
+                value: Double(row.size), of: Double(rows.first?.size ?? 1), color: Kind.apps.color,
+                height: 5)
+              Text(size(row.size)).monospacedDigit().frame(width: 74, alignment: .trailing)
+            }.padding(.vertical, 6).help(row.detail)
+          }
+          if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
+        }
+      }.frame(height: 400)
+      HStack {
+        Spacer()
+        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.large)
+      }
+    }
+    .padding(22).frame(width: 480)
+    .task { held = (try? await Engine.report(Request("held")).rows) ?? [] }
+    .task {
+      do { places = try await Engine.report(Request("why")).rows } catch is CancellationError {
+      } catch { problem = error.localizedDescription }
+    }
+  }
+
+  private func line(_ row: Finding) -> some View {
+    let (words, symbol) = Self.words[row.group] ?? ("", "circle")
+    return VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        Image(systemName: symbol).font(.title3).foregroundStyle(Color.accentColor).frame(width: 26)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(row.name).fontWeight(.medium)
+          Text(words).font(.callout).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if row.size > 0 { Text(size(row.size)).fontWeight(.semibold).monospacedDigit() }
+        if row.group == "trash" || row.group == "docker" {
+          Button("Open") {
+            dismiss()
+            app.go(row.group == "trash" ? .history : .tools)
+          }.buttonStyle(Raised())
+        }
+      }.padding(.vertical, 10)
+      Divider()
+    }
+  }
+}

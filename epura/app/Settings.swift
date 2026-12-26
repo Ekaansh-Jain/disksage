@@ -4,9 +4,10 @@ struct SettingsWindow: View {
   var body: some View {
     TabView {
       GeneralSettings().tabItem { Label("General", systemImage: "gearshape") }
+      AutomaticSettings().tabItem { Label("Automatic", systemImage: "clock.arrow.2.circlepath") }
       ExclusionSettings().tabItem { Label("Exclusions", systemImage: "eye.slash") }
-      AISettings().tabItem { Label("AI Labels", systemImage: "tag") }
-    }.frame(width: 480)
+      AISettings().tabItem { Label("AI", systemImage: "sparkle.magnifyingglass") }
+    }.frame(width: 500)
   }
 }
 
@@ -45,7 +46,8 @@ struct GeneralSettings: View {
         Text("Also look for projects in")
       } footer: {
         Text("Epura only shows what it finds there. It never removes anything from these places.")
-          .foregroundStyle(.secondary)
+          .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+          .frame(maxWidth: .infinity, alignment: .leading)
       }
       Section {
         Toggle("Delete caches right away instead of using the Trash", isOn: $direct)
@@ -78,6 +80,104 @@ struct GeneralSettings: View {
   }
 }
 
+/// Everything Epura may do by itself. All of it starts off.
+struct AutomaticSettings: View {
+  @State private var care: Care?
+  @State private var problem = ""
+
+  private func pick<T>(_ key: String, _ value: T) -> Binding<T> {
+    Binding(get: { value }, set: { change([key: $0]) })
+  }
+
+  var body: some View {
+    let now = care?.settings ?? Care.Settings()
+    Form {
+      Section("Downloads") {
+        Picker(
+          "Sort new files",
+          selection: Binding(
+            get: { now.sort ? now.wait : -1 },
+            set: { change($0 < 0 ? ["sort": false] : ["sort": true, "wait": $0]) })
+        ) {
+          Text("Never").tag(-1)
+          Care.waits(now.sort ? now.wait : 0)
+        }
+      }
+      Section("Free space") {
+        Picker(selection: pick("keep_free", now.keep_free)) {
+          Text("Off").tag(Int64(0))
+          ForEach([5, 10, 20, 50, 100], id: \.self) { gb in
+            Text("\(gb) GB free").tag(Int64(gb) * 1_000_000_000)
+          }
+          if now.keep_free > 0 && ![5, 10, 20, 50, 100].contains(now.keep_free / 1_000_000_000) {
+            Text("\(size(now.keep_free)) free").tag(now.keep_free)
+          }
+        } label: {
+          Text("Keep at least")
+          Text("Deletes only caches that apps make again")
+        }
+        Picker(selection: pick("trash_days", now.trash_days)) {
+          Text("Never").tag(0)
+          ForEach([7, 14, 30, 60, 90], id: \.self) { Text("After \($0) days").tag($0) }
+          if now.trash_days > 0 && ![7, 14, 30, 60, 90].contains(now.trash_days) {
+            Text("After \(now.trash_days) days").tag(now.trash_days)
+          }
+        } label: {
+          Text("Empty from the Trash")
+          Text("Only things Epura put there from now on")
+        }
+      }
+      Section("Apps") {
+        Toggle(isOn: pick("leftovers", now.leftovers)) {
+          Text("When I remove an app")
+          Text("Offer to clear what it leaves behind")
+        }
+      }
+      Section("Tell me") {
+        Toggle(isOn: pick("tell", now.tell)) {
+          Text("When something was done")
+          Text("With Undo, where it can be undone")
+        }
+      }
+      let troubles = (problem.isEmpty ? [] : [problem]) + (care?.problems.values.sorted() ?? [])
+      if !troubles.isEmpty {
+        Section("Needs your help") {
+          ForEach(troubles, id: \.self) { Text($0).foregroundStyle(Color.look) }
+        }
+      }
+      if let done = care?.done, !done.isEmpty {
+        Section("Done lately") {
+          ForEach(done.prefix(5)) { event in
+            LabeledContent {
+              Text(ago(Date(timeIntervalSince1970: event.when)))
+            } label: {
+              Text(event.title)
+              Text(event.body)
+            }
+          }
+        }
+      }
+    }
+    .formStyle(.grouped).fixedSize(horizontal: false, vertical: true).disabled(care == nil)
+    .task { await load() }
+  }
+
+  private func load() async {
+    do { care = try await Care.load() } catch { problem = error.localizedDescription }
+  }
+
+  private func change(_ values: [String: Any]) {
+    if !values.values.contains(where: { $0 as? Bool == false || $0 as? Int == 0 }) { Notices.ask() }
+    Task {
+      do {
+        try await Engine.change(Request("automatic", ["set": values]))
+        problem = ""
+      } catch { problem = error.localizedDescription }
+      await load()
+    }
+  }
+}
+
 struct ExclusionSettings: View {
   @State private var rules: [Finding] = []
   @State private var chosen: String?
@@ -96,7 +196,7 @@ struct ExclusionSettings: View {
         TextField("Path or pattern, like ~/Projects/*/data", text: $pattern)
           .textFieldStyle(.roundedBorder).onSubmit { add(pattern) }
         Button("Add") { add(pattern) }.disabled(pattern.isEmpty)
-        Button("Choose…") {
+        Button("Choose") {
           let panel = NSOpenPanel()
           panel.canChooseDirectories = true
           if panel.runModal() == .OK, let url = panel.url { add(url.path) }
@@ -149,7 +249,8 @@ struct AISettings: View {
         Text(
           "The provider gets folder paths and sizes. What’s inside your files never leaves this Mac."
         )
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
       Section(
         current.isEmpty || current.contains("knowledge base only")

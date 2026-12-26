@@ -1,0 +1,710 @@
+import SwiftUI
+
+// MARK: - AI models
+
+struct ModelsScreen: View {
+  @ObservedObject var list: ListModel
+  @State private var confirming: [Finding] = []
+  @State private var sharing: [Finding] = []
+
+  private static let stores: [(String, String, String)] = [
+    ("LM Studio", "LM Studio", "Several here share files: remove those in LM Studio"),
+    ("Hugging Face", "Hugging Face", "These share files: remove them all in Clean Up"),
+    ("Ollama", "Ollama", "Remove these in Ollama, or run ollama rm"),
+    ("Other apps", "Kept by other apps", "Remove these inside each app"),
+    ("Your folders", "In your folders", "Open a folder to decide"),
+  ]
+
+  var body: some View {
+    let shelves = Self.stores.compactMap { group, title, note -> (String, String, [Finding])? in
+      let rows = list.rows.filter { $0.mode == "library" && $0.group == group && list.matches($0) }
+        .sorted { $0.size > $1.size }
+      return rows.isEmpty ? nil : (title, rows.contains(where: \.canSelect) ? "" : note, rows)
+    }
+    let copies = list.rows.filter { $0.mode == "dedupe" && list.matches($0) }
+    Filled(
+      list: list, scanning: "Looking for AI models",
+      empty: Nothing(
+        symbol: "cube", title: "No AI models found",
+        note: "Models from Ollama, LM Studio, Hugging Face, other apps and your folders show here."),
+      isEmpty: shelves.isEmpty && copies.isEmpty
+    ) {
+      WithPane(shows: list.focused != nil) {
+        Page(spacing: 14) {
+          ForEach(copies) { row in
+            Banner(
+              title: "\(row.name) is stored twice",
+              note: row.canSelect ? sentence(row.detail) : row.blocked, amount: size(row.size),
+              button: row.canSelect ? "Share One Copy" : "", color: Color.safe
+            ) {
+              sharing = [row]
+            } icon: {
+              Image(systemName: "square.on.square").font(.title2).foregroundStyle(Color.safe)
+            }
+          }
+          ForEach(shelves, id: \.0) { title, note, rows in shelf(title, note, rows) }
+        }
+      } side: {
+        if let row = list.focused {
+          Details(
+            row: row, list: list,
+            style: RowStyle(title: { $0.name }, icon: { Icons.app($0.group) ?? $0.path }))
+        }
+      }
+    }
+    .overlay(alignment: .bottom) {
+      ActionBar(
+        list: list, items: list.selected.filter { $0.mode == "library" }, noun: "model",
+        verb: "Move to Trash"
+      ) { confirming = $0 }
+    }
+    .toolbar { Checking(list: list) }
+    .asks($confirming) { items in
+      Confirm(
+        items: items, title: "Move \(plural(items.count, "model")) to the Trash?",
+        button: "Move to Trash",
+        note: "Quit apps that are using them first. You can put them back from History.",
+        name: { $0.name }, icon: { Icons.app($0.group) ?? $0.path }
+      ) { items, _ in list.apply(items) }
+    }
+    .asks($sharing) { items in
+      Confirm(
+        items: items, title: "Store this model once?", button: "Share One Copy",
+        note: "Both apps keep a working file in the same place. macOS stores the data once."
+      ) { items, _ in list.apply(items) }
+    }
+  }
+
+  private func shelf(_ title: String, _ note: String, _ rows: [Finding]) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 10) {
+        RowIcon(path: Icons.app(rows[0].group) ?? (rows[0].group == "Ollama" ? "" : rows[0].path))
+        Title(title, note: note) {
+          Text(size(rows.reduce(0) { $0 + $1.size })).font(.headline).monospacedDigit()
+        }
+      }
+      Shelf(sizes: rows.map { Double($0.size) }) {
+        ForEach(rows) { ModelTile(row: $0, list: list) }
+      }
+    }.padding(14).card()
+  }
+}
+
+private struct ModelTile: View {
+  let row: Finding
+  @ObservedObject var list: ListModel
+  @State private var preview: URL?
+  var body: some View {
+    let on = list.chosen.contains(row.id)
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 8) {
+        if row.canSelect { Check(ids: [row.id], list: list, label: row.name) }
+        Text(row.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+      }
+      Spacer(minLength: 8)
+      HStack {
+        Text(row.date.map { ago($0) } ?? row.detail).foregroundStyle(.secondary).lineLimit(1)
+        Spacer(minLength: 6)
+        Text(size(row.size)).fontWeight(.semibold).monospacedDigit().fixedSize()
+      }.font(.callout)
+    }
+    .padding(10).frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+    .background(
+      on ? Color.accentColor.opacity(0.26) : .raised,
+      in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+    )
+    .overlay(
+      RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(
+        on ? Color.accentColor : list.focus == row.id ? Color.primary.opacity(0.4) : .clear,
+        lineWidth: 1.5)
+    )
+    .contentShape(Rectangle())
+    .onTapGesture { list.focus = list.focus == row.id ? nil : row.id }
+    .contextMenu { RowMenu(row: row, list: list, preview: $preview) }
+    .quickLookPreview($preview).help(row.name)
+    .accessibilityElement(children: .contain)
+  }
+}
+
+/// Blocks on a shelf, each as wide as its share, and never too narrow to read.
+struct Shelf: Layout {
+  let sizes: [Double]
+  var least: CGFloat = 168
+  var gap: CGFloat = 8
+
+  private func rows(_ width: CGFloat) -> [Range<Int>] {
+    let fit = max(1, Int((width + gap) / (least + gap)))
+    return stride(from: 0, to: sizes.count, by: fit).map { $0..<min($0 + fit, sizes.count) }
+  }
+
+  private func widths(_ range: Range<Int>, _ width: CGFloat) -> [CGFloat] {
+    let room = width - gap * CGFloat(range.count - 1)
+    let spare = max(0, room - least * CGFloat(range.count))
+    let all = max(1, range.reduce(0) { $0 + sizes[$1] })
+    return range.map { min(room, least + spare * CGFloat(sizes[$0] / all)) }
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let width = max(least, proposal.width ?? 600)
+    let tall = subviews.map { $0.sizeThatFits(.init(width: least, height: nil)).height }.max() ?? 0
+    let count = CGFloat(rows(width).count)
+    return CGSize(width: width, height: count * tall + max(0, count - 1) * gap)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    let lines = rows(bounds.width)
+    let tall = (bounds.height - gap * CGFloat(lines.count - 1)) / CGFloat(max(1, lines.count))
+    var y = bounds.minY
+    for line in lines {
+      var x = bounds.minX
+      for (index, width) in zip(line, widths(line, bounds.width)) where index < subviews.count {
+        subviews[index].place(
+          at: CGPoint(x: x, y: y), proposal: .init(width: width, height: tall))
+        x += width + gap
+      }
+      y += tall + gap
+    }
+  }
+}
+
+// MARK: - Venvs and packages
+
+struct EnvironmentsScreen: View {
+  @ObservedObject var list: ListModel
+  @State private var confirming: [Finding] = []
+  @State private var kind = "python"
+
+  private static let kinds = [
+    ("python", "Python", "Python environments"), ("node", "Node", "Node packages"),
+    ("build", "Build output", "Build output"),
+  ]
+
+  private var style: RowStyle {
+    RowStyle(
+      title: { row in
+        let name = (row.parent as NSString).lastPathComponent
+        let folder = (row.path as NSString).deletingLastPathComponent
+        return row.parent == row.path
+          ? (folder == NSHomeDirectory() ? "Home folder" : short(folder)) : name
+      },
+      note: { ($0.path as NSString).lastPathComponent },
+      icon: { ($0.path as NSString).deletingLastPathComponent })
+  }
+
+  var body: some View {
+    let all = list.rows.filter { $0.group == "Build files" }
+    let rows = all.filter { $0.tag == kind && list.matches($0) }.sorted { $0.size > $1.size }
+    let able = rows.filter(\.canSelect)
+    let left = rows.filter { !$0.canSelect }
+    let title = Self.kinds.first { $0.0 == kind }?.2 ?? ""
+    Filled(
+      list: list, scanning: "Looking through your projects",
+      empty: Nothing(
+        symbol: "shippingbox", title: "No venvs or packages",
+        note: "Virtual environments, node_modules and build folders in your projects show here."),
+      isEmpty: all.isEmpty
+    ) {
+      WithPane(shows: list.focused?.group == "Build files") {
+        Page(spacing: 22) {
+          HStack(spacing: 10) {
+            ForEach(Self.kinds, id: \.0) { id, name, _ in
+              tile(id, name, all.filter { $0.tag == id })
+            }
+          }
+          if !able.isEmpty {
+            group("\(title) you can remove", "", able)
+          }
+          if !left.isEmpty {
+            group(
+              "Left alone",
+              left.contains { $0.blocked == "Synced across devices" }
+                ? "Deleting synced folders would delete them on your other devices too" : "", left)
+          }
+          if rows.isEmpty {
+            Text(list.query.isEmpty ? "None in your projects." : "Nothing called “\(list.query)”.")
+              .foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.top, 30)
+          }
+        }
+      } side: {
+        if let row = list.focused {
+          Details(row: row, list: list, style: style, used: "Project changed")
+        }
+      }
+    }
+    .overlay(alignment: .bottom) {
+      ActionBar(
+        list: list, items: list.selected.filter { $0.group == "Build files" }, noun: "folder",
+        verb: "Move to Trash"
+      ) { confirming = $0 }
+    }
+    .toolbar { Checking(list: list) }
+    .modifier(ProjectSheet(list: list, items: $confirming))
+  }
+
+  private func tile(_ id: String, _ name: String, _ rows: [Finding]) -> some View {
+    let total = rows.reduce(Int64(0)) { $0 + $1.size }
+    let can = rows.filter(\.canSelect).reduce(Int64(0)) { $0 + $1.size }
+    let chosen = kind == id
+    return Button {
+      withAnimation(.settle) { kind = id }
+      list.focus = nil
+    } label: {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text(name).fontWeight(.semibold)
+          Spacer()
+          Text(size(total)).font(.title3.weight(.bold)).monospacedDigit()
+        }
+        Meter(value: Double(can), of: Double(max(total, 1)), color: .look, height: 7)
+        Text(can > 0 ? "\(size(can)) can go" : total > 0 ? "None can go" : "None found")
+          .font(.callout).foregroundStyle(.secondary)
+      }
+      .padding(14)
+      .background(
+        chosen ? Color.accentColor.opacity(0.24) : .card,
+        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+      )
+      .overlay(
+        RoundedRectangle(cornerRadius: 12, style: .continuous)
+          .strokeBorder(chosen ? Color.accentColor : .edge, lineWidth: chosen ? 1.5 : 1)
+      ).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+  }
+
+  private func group(_ title: String, _ note: String, _ rows: [Finding]) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Title(title, note: note)
+      LazyVStack(spacing: 0) {
+        ForEach(rows) { row in
+          if row.id != rows.first?.id { Divider().padding(.horizontal, 14) }
+          Row(row: row, list: list, style: style) {
+            if row.detail.hasPrefix("nothing here lists") {
+              Label("No requirements file", systemImage: "exclamationmark.triangle").font(.callout)
+                .foregroundStyle(Color.look).lineLimit(1)
+            }
+            if !row.blocked.isEmpty {
+              Label(
+                row.blocked == "Synced across devices" ? "In iCloud" : row.blocked,
+                systemImage: row.blocked == "Synced across devices" ? "cloud" : "lock"
+              ).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }
+            if let date = row.date {
+              Text(ago(date)).foregroundStyle(.secondary).frame(width: 110, alignment: .trailing)
+                .lineLimit(1)
+            }
+          }
+        }
+      }.card()
+    }
+  }
+}
+
+/// The same last look for a project's build files, from either screen.
+struct ProjectSheet: ViewModifier {
+  let list: ListModel
+  @Binding var items: [Finding]
+  func body(content: Content) -> some View {
+    content.asks($items) { items in
+      let archive = items.first?.group == "Archive"
+      Confirm(
+        items: items,
+        title: archive
+          ? "Archive \(plural(items.count, "project"))?"
+          : "Move \(plural(items.count, "folder")) to the Trash?",
+        button: archive ? "Archive" : "Move to Trash",
+        note: archive
+          ? "Epura checks that Git has the latest work, then moves the folder to the Trash. Restore it from History."
+          : items.contains { $0.detail.hasPrefix("nothing here lists") }
+            ? "One of these has no requirements file, so you couldn’t reinstall exactly what’s in it."
+            : "Your next install or build makes them again."
+      ) { items, _ in list.apply(items) }
+    }
+  }
+}
+
+// MARK: - Projects
+
+struct ProjectsScreen: View {
+  @ObservedObject var list: ListModel
+  @AppStorage(Defaults.hidden) private var hidden = false
+  @AppStorage(Defaults.apps) private var apps = false
+  @AppStorage(Defaults.drives) private var drives = false
+  @State private var confirming: [Finding] = []
+
+  private func parts(_ row: Finding, _ group: String) -> [Finding] {
+    list.rows.filter { $0.parent == row.path && $0.group == group }
+  }
+
+  private static func fine(_ git: String) -> Bool {
+    // What would be lost with the folder. In iCloud isn't lost, and neither is pushed.
+    let risks = ["uncommitted", "not in git", "not a git", "not pushed", "unpushed", "no remote"]
+    return !risks.contains { git.lowercased().contains($0) }
+  }
+
+  private var style: RowStyle {
+    RowStyle(
+      title: { $0.name }, note: { sentence($0.detail) }, warns: { !Self.fine($0.detail) })
+  }
+
+  var body: some View {
+    let all = list.rows.filter { $0.group == "Project" && list.matches($0) }
+      .sorted { $0.size > $1.size }
+    let month = Date().addingTimeInterval(-30 * 86400)
+    let mine = all.filter(\.blocked.isEmpty)
+    let recent = mine.filter { ($0.date ?? .distantPast) > month }
+    let idle = mine.filter { ($0.date ?? .distantPast) <= month }
+    let archives = list.rows.filter { $0.group == "Archive" && $0.canSelect }
+    let closed = list.rows.filter { $0.group == "Closed" }.map(\.name)
+    Filled(
+      list: list, scanning: "Measuring your projects",
+      empty: Nothing(
+        symbol: "folder", title: "No projects found",
+        note: "Epura looked in every folder in your home folder."),
+      isEmpty: all.isEmpty && closed.isEmpty
+    ) {
+      WithPane(shows: current != nil) {
+        Page(spacing: 22) {
+          if !closed.isEmpty {
+            Banner(
+              title: "Epura can’t look in \(closed.formatted(.list(type: .and)))",
+              note: "Projects there are missing from this list.", button: "Open Settings",
+              color: .look.opacity(0.6)
+            ) {
+              openPrivacy("FilesAndFolders")
+            } icon: {
+              Image(systemName: "lock").font(.title2).foregroundStyle(Color.look)
+            }
+          }
+          group("Worked on this month", "", recent)
+          group("Not touched in a month", "", idle) {
+            if !archives.isEmpty {
+              Button("Archive \(plural(archives.count, "Project"))") { confirming = archives }
+                .buttonStyle(Raised())
+            }
+          }
+          group("In other places", "Only shown", all.filter { !$0.blocked.isEmpty })
+        }
+      } side: {
+        if let row = current { pane(row) }
+      }
+    }
+    .overlay(alignment: .bottom) { ActionBar(list: list, items: [], verb: "") { _ in } }
+    .toolbar { Checking(list: list) }
+    .modifier(ProjectSheet(list: list, items: $confirming))
+    .onChange(of: [hidden, apps, drives]) { _ in list.load() }
+  }
+
+  private var current: Finding? { list.focused.flatMap { $0.group == "Project" ? $0 : nil } }
+
+  @ViewBuilder private func group(
+    _ title: String, _ note: String, _ rows: [Finding],
+    @ViewBuilder trailing: () -> some View = { EmptyView() }
+  ) -> some View {
+    if !rows.isEmpty {
+      VStack(alignment: .leading, spacing: 6) {
+        Title(title, note: note, trailing: trailing)
+        LazyVStack(spacing: 2) {
+          ForEach(rows) { row in
+            Row(row: row, list: list, style: style, ticks: false) {
+              if parts(row, "Build files").contains(where: { $0.blocked == "Synced across devices" }) {
+                Image(systemName: "cloud").foregroundStyle(.secondary).help("In iCloud")
+              }
+              if !row.blocked.isEmpty {
+                Image(systemName: "lock").foregroundStyle(.secondary).help(row.blocked)
+              }
+              if let date = row.date {
+                Text(ago(date)).foregroundStyle(.secondary).lineLimit(1)
+                  .frame(width: 110, alignment: .trailing)
+              }
+            }
+          }
+        }.padding(.horizontal, -14)
+      }
+    }
+  }
+
+  private func pane(_ row: Finding) -> some View {
+    let builds = parts(row, "Build files").sorted { $0.size > $1.size }
+    let able = builds.filter(\.canSelect)
+    let archive = parts(row, "Archive").filter(\.canSelect)
+    let other = parts(row, "App data")
+    let made = Dictionary(grouping: builds) { ($0.path as NSString).lastPathComponent }
+      .map { ($0.key, $0.value.reduce(Int64(0)) { $0 + $1.size }) }.sorted { $0.1 > $1.1 }
+    let colors = [Kind.documents.color, .grew, Kind.appData.color, Kind.media.color]
+    let slices =
+      [Part(name: "Your files", bytes: max(0, row.size - row.part), color: Kind.apps.color)]
+      + made.prefix(4).enumerated().map {
+        Part(name: $1.0, bytes: $1.1, color: colors[$0])
+      }
+      + (made.count > 4
+        ? [
+          Part(
+            name: "Other build files", bytes: made.dropFirst(4).reduce(0) { $0 + $1.1 },
+            color: .kept)
+        ] : [])
+    let can = able.reduce(Int64(0)) { $0 + $1.size }
+    return Pane(close: { list.focus = nil }) {
+      VStack(spacing: 4) {
+        FileIcon(path: row.path, side: 64)
+        Text(row.name).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+        Text(
+          short((row.path as NSString).deletingLastPathComponent)
+            + (row.date.map { ", changed " + ago($0) } ?? "")
+        ).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+      }.frame(maxWidth: .infinity)
+      VStack(alignment: .leading, spacing: 10) {
+        HStack {
+          Text(size(row.size)).fontWeight(.semibold)
+          Spacer()
+          if can > 0 { Text("\(size(can)) can go").foregroundStyle(Color.look) }
+        }.monospacedDigit()
+        SplitBar(parts: slices)
+      }
+      VStack(alignment: .leading, spacing: 10) {
+        Label(
+          sentence(row.detail),
+          systemImage: Self.fine(row.detail) ? "checkmark" : "exclamationmark.triangle"
+        ).foregroundStyle(Self.fine(row.detail) ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.look))
+          .fixedSize(horizontal: false, vertical: true)
+        ForEach(other) { data in
+          HStack(alignment: .firstTextBaseline) {
+            Label("Also in \(data.name)", systemImage: "folder").lineLimit(2)
+            Spacer()
+            Text(size(data.size)).foregroundStyle(.secondary).monospacedDigit()
+          }.onTapGesture { reveal(data.path) }
+        }
+        if !row.blocked.isEmpty {
+          Label(row.blocked, systemImage: "lock").foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      VStack(spacing: 8) {
+        if !able.isEmpty {
+          WideButton("Remove Build Files", prominent: true) { confirming = able }
+        }
+        if !archive.isEmpty { WideButton("Archive Project") { confirming = archive } }
+        WideButton("Show in Finder") { reveal(row.path) }
+      }.disabled(list.applying)
+    }
+  }
+}
+
+// MARK: - Docker and tools
+
+struct ToolsScreen: View {
+  @ObservedObject var list: ListModel
+  @State private var confirming: [Finding] = []
+  @State private var tab = Tab.all
+
+  enum Tab: String, CaseIterable {
+    case all = "All"
+    case docker = "Docker"
+    case xcode = "Xcode"
+  }
+
+  static let names = [
+    "brew": "Homebrew", "uv": "uv", "conda": "Conda", "pnpm": "pnpm", "go": "Go", "bun": "Bun",
+    "pod": "CocoaPods", "hf": "Hugging Face", "xcrun": "Xcode simulators", "docker": "Docker",
+  ]
+  private static let sorts: [(String, String, String, Color)] = [
+    ("Image", "Images", "Not in use", Kind.apps.color),
+    ("Build", "Build cache", "From old builds", Kind.appData.color),
+    ("Container", "Containers", "Stopped", Kind.media.color),
+    ("Volume", "Volumes", "May hold your data", Kind.documents.color),
+  ]
+
+  private func title(_ row: Finding) -> String {
+    row.mode == "tools" ? Self.names[row.group] ?? row.group : Icons.title(row)
+  }
+
+  private static func sort(_ row: Finding) -> Int {
+    let word = row.group.lowercased()
+    return sorts.firstIndex { word.hasPrefix($0.0.lowercased()) } ?? 0
+  }
+
+  var body: some View {
+    let rows = list.rows.filter(list.matches)
+    let docker = rows.filter { $0.mode == "docker" }.sorted { $0.size > $1.size }
+    let xcode = rows.filter { $0.mode == "xcode" }.sorted { $0.size > $1.size }
+    let tools = rows.filter { $0.mode == "tools" }
+    Filled(
+      list: list, scanning: "Checking your developer tools",
+      empty: Nothing(symbol: "terminal", title: "Nothing to clean up"), isEmpty: false
+    ) {
+      WithPane(shows: list.focused != nil && tab != .all) {
+        Page(spacing: 22) {
+          if tab != .xcode { dockerCard(docker) }
+          if tab == .docker { items(docker) }
+          if tab == .all && !tools.isEmpty { cards(tools) }
+          if tab != .docker { xcodeCard(xcode) }
+          if tab == .xcode { items(xcode) }
+        }
+      } side: {
+        if let row = list.focused { Details(row: row, list: list, style: style) }
+      }
+    }
+    .overlay(alignment: .bottom) {
+      let mode = tab == .docker ? "docker" : "xcode"
+      ActionBar(
+        list: list, items: tab == .all ? [] : list.selected.filter { $0.mode == mode },
+        verb: tab == .docker ? "Remove" : "Clean Up"
+      ) { confirming = $0 }
+    }
+    .toolbar {
+      Checking(list: list)
+      ToolbarItem {
+        Picker("Show", selection: $tab) {
+          ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented)
+      }
+    }
+    .onChange(of: tab) { _ in list.focus = nil }
+    .asks($confirming) { items in
+      let tool = items.first.flatMap { $0.mode == "tools" ? $0 : nil }
+      Confirm(
+        items: items,
+        title: tool.map { "Clean up \(title($0))?" }
+          ?? "Remove \(size(items.reduce(Int64(0)) { $0 + $1.size }))?",
+        button: tool == nil ? "Remove" : "Run",
+        note: tool.map { "Runs \($0.name). You can’t undo it." }
+          ?? (items.contains(where: \.permanent)
+            ? "You can’t put these back." : "They go to the Trash, so you can put them back."),
+        name: title, icon: { $0.path }
+      ) { items, _ in list.apply(items) }
+    }
+  }
+
+  private var style: RowStyle {
+    RowStyle(
+      title: title, note: { sentence($0.detail.components(separatedBy: "\n")[0]) },
+      warns: { $0.mode == "docker" && Self.sort($0) == 3 },
+      icon: { $0.path.isEmpty ? "/Applications/Docker.app" : $0.path })
+  }
+
+  private func dockerCard(_ rows: [Finding]) -> some View {
+    let off = !(list.summaries["docker"] ?? "").isEmpty
+    let here = FileManager.default.fileExists(atPath: "/Applications/Docker.app")
+    let sorts = Self.sorts.enumerated().map { index, sort in
+      (sort, rows.filter { Self.sort($0) == index })
+    }.filter { !$0.1.isEmpty }
+    return VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 10) {
+        Text("Docker").font(.title3.weight(.semibold))
+        Spacer()
+        if off {
+          if here {
+            Button("Open Docker") {
+              NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Docker.app"))
+            }.buttonStyle(Raised())
+          }
+        } else {
+          Circle().fill(Color.safe).frame(width: 7, height: 7)
+          Text("Running").foregroundStyle(Color.safe)
+          Text(size(rows.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold))
+            .monospacedDigit().padding(.leading, 8)
+        }
+      }
+      if off {
+        Text(
+          here
+            ? "Not running. Open it, then scan again to see its images and volumes."
+            : "Not running, or not installed on this Mac."
+        ).foregroundStyle(.secondary)
+      } else if rows.isEmpty {
+        Text("Nothing to remove.").foregroundStyle(.secondary)
+      } else {
+        GeometryReader { geo in
+          let all = Double(max(1, rows.reduce(Int64(0)) { $0 + $1.size }))
+          HStack(spacing: 2) {
+            ForEach(sorts, id: \.0.0) { sort, rows in
+              Rectangle().fill(sort.3).frame(
+                width: max(
+                  4,
+                  (geo.size.width - 2 * Double(sorts.count))
+                    * Double(rows.reduce(Int64(0)) { $0 + $1.size }) / all))
+            }
+          }
+        }.frame(height: 20).clipShape(RoundedRectangle(cornerRadius: 6))
+        HStack(alignment: .top, spacing: 24) {
+          ForEach(sorts, id: \.0.0) { sort, rows in
+            VStack(alignment: .leading, spacing: 4) {
+              HStack(spacing: 7) {
+                Swatch(color: sort.3)
+                Text(sort.1).fontWeight(.medium)
+                Spacer(minLength: 4)
+                Text(size(rows.reduce(0) { $0 + $1.size })).monospacedDigit()
+              }
+              Text(sort.2).font(.callout)
+                .foregroundStyle(sort.0 == "Volume" ? AnyShapeStyle(Color.look) : AnyShapeStyle(.secondary))
+            }.frame(maxWidth: 230, alignment: .leading)
+          }
+        }
+        if tab == .all { Button("Choose") { tab = .docker }.buttonStyle(Raised()) }
+      }
+    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).card()
+  }
+
+  private func cards(_ tools: [Finding]) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Title("Let each tool clean up after itself")
+      LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
+        ForEach(tools) { row in
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+              VStack(alignment: .leading, spacing: 2) {
+                Text(title(row)).fontWeight(.semibold)
+                Text(sentence(row.detail)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+              }
+              Spacer(minLength: 6)
+              Button("Run") { confirming = [row] }.buttonStyle(Raised()).disabled(list.applying)
+            }
+            Text(row.name).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
+              .lineLimit(1).truncationMode(.tail).textSelection(.enabled)
+              .padding(.horizontal, 9).padding(.vertical, 5)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+          }.padding(13).card().help(row.detail)
+        }
+      }
+    }
+  }
+
+  private func xcodeCard(_ rows: [Finding]) -> some View {
+    Button {
+      if !rows.isEmpty { tab = .xcode }
+    } label: {
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Xcode").font(.title3.weight(.semibold))
+          Text(
+            rows.isEmpty
+              ? "No old builds or simulators to remove"
+              : "Old builds, simulators and device support"
+          ).foregroundStyle(.secondary)
+        }
+        Spacer()
+        if !rows.isEmpty {
+          Text(size(rows.reduce(0) { $0 + $1.size })).font(.title3.weight(.semibold))
+            .monospacedDigit()
+          if tab == .all {
+            Image(systemName: "chevron.right").font(.caption.weight(.bold))
+              .foregroundStyle(.secondary)
+          }
+        }
+      }.padding(18).card().contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+
+  @ViewBuilder private func items(_ rows: [Finding]) -> some View {
+    if !rows.isEmpty {
+      LazyVStack(spacing: 0) {
+        ForEach(rows) { row in
+          if row.id != rows.first?.id { Divider().padding(.horizontal, 14) }
+          Row(row: row, list: list, style: style)
+        }
+      }.card()
+    }
+  }
+}

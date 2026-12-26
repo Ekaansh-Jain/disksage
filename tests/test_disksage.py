@@ -2175,17 +2175,17 @@ def test_sort_log_is_written_before_each_move(monkeypatch, tmp_path):
         (root / name).write_bytes(b"x")
     log = str(tmp_path / "sort.json")
     moves = [(str(root / n), str(root / "PDFs" / n)) for n in ("a.pdf", "b.pdf")]
-    real_rename, count = os.rename, []
+    real_rename, count = downloads._move, []
 
     def crash_on_second(src, dst):
         count.append(src)
         if len(count) == 2:
             raise KeyboardInterrupt          # power cut, Ctrl+C, …
         real_rename(src, dst)
-    monkeypatch.setattr(downloads.os, "rename", crash_on_second)
+    monkeypatch.setattr(downloads, "_move", crash_on_second)
     with pytest.raises(KeyboardInterrupt):
         downloads.apply_sort(moves, str(root), log=log)
-    monkeypatch.setattr(downloads.os, "rename", real_rename)
+    monkeypatch.setattr(downloads, "_move", real_rename)
     assert downloads.undo_sort(log=log) == (1, [])
     assert sorted(os.listdir(root)) == ["a.pdf", "b.pdf"]
 

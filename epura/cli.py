@@ -47,6 +47,7 @@ from dataclasses import asdict, dataclass, field, fields
 
 from . import (
     __version__,
+    automatic,
     config,
     downloads,
     history,
@@ -57,6 +58,7 @@ from . import (
     llm,
     migrate,
     models,
+    need,
     projects,
     space,
     tools,
@@ -1768,14 +1770,14 @@ def _sort_downloads(files: list, root: str, args) -> int:
     return 0
 
 
-def _undo_sort() -> int:
-    back, stuck = downloads.undo_sort()
+def _undo_sort(root: str | None = None) -> int:
+    back, stuck = downloads.put_back(root=root, remember=automatic.load().sort)
     if not back and not stuck:
         _echo("Nothing to undo: `epura downloads --sort` hasn't moved anything.")
         return 0
     _echo(f"Put {_n(back, 'file')} back where they were.")
     if stuck:
-        _echo(f"{len(stuck)} stayed, because a file with the same name is in the old place: "
+        _echo(f"{len(stuck)} stayed, because macOS wouldn't move them: "
               + ", ".join(stuck[:5]) + (" …" if len(stuck) > 5 else ""))
     return 0
 
@@ -1786,7 +1788,7 @@ def cmd_downloads(args) -> int:
     con = None if args.json else _console()
     root = os.path.realpath(args.root) if args.root else downloads.DOWNLOADS
     if args.undo_sort:
-        return _undo_sort()
+        return _undo_sort(root if args.root else None)
     files, folders = downloads.collect(root)
     files = downloads.classify(files)
     if args.sort:
@@ -2111,6 +2113,65 @@ def cmd_watch(args) -> int:
     return 0
 
 
+def cmd_auto(args) -> int:
+    """What Epura may do on its own. All of it is off until you turn it on."""
+    if args.run:
+        for notice in automatic.run():
+            watch.notify(notice.body, notice.title)
+        return 0
+    try:
+        values = _auto_values(args)
+        if values:
+            automatic.change(**values)
+    except ValueError as exc:
+        _echo(f"Nothing changed: {exc}")
+        return 1
+    view = automatic.view()
+    now = automatic.Settings(**view.settings)
+    waits = {0: "right away", 3600: "after an hour", 86400: "after a day", 604800: "after a week"}
+    _echo("Sort new downloads:             "
+          + (waits.get(now.wait, f"after {now.wait // 3600} hours") if now.sort else "off"))
+    _echo("Keep free by clearing caches:   " + (human(now.keep_free) if now.keep_free else "off"))
+    _echo("Empty what epura trashed:       "
+          + (f"after {now.trash_days} days" if now.trash_days else "off"))
+    _echo("Notice removed apps:            " + ("on" if now.leftovers else "off"))
+    for problem in view.problems.values():
+        _echo(f"Problem: {problem}")
+    if view.done:
+        _echo("\nWhat it did last")
+        for d in sorted(view.done, key=lambda d: -d["when"])[:5]:
+            at = time.strftime("%d %b %H:%M", time.localtime(d["when"]))
+            _echo(f"  {at}  {d['title']}: {d['body']}")
+    if not now.on:
+        _echo("\nTurn something on: epura auto --sort hour, --keep-free 20GB, --empty-after 30, "
+              "--leftovers on")
+    return 0
+
+
+def _auto_values(args) -> dict:
+    values = {}
+    if args.sort:
+        waits = {"now": 0, "hour": 3600, "day": 86400, "week": 7 * 86400}
+        values["sort"] = args.sort != "off"
+        if args.sort != "off":
+            values["wait"] = waits[args.sort]
+    if args.keep_free:
+        size = 0 if args.keep_free == "off" else need.parse_size(args.keep_free)
+        if size and size < automatic.GB:
+            raise ValueError("--keep-free needs at least 1GB, or off")
+        values["keep_free"] = size
+    if args.empty_after:
+        if args.empty_after != "off" and not args.empty_after.isdigit():
+            raise ValueError("--empty-after needs a number of days, or off")
+        days = 0 if args.empty_after == "off" else int(args.empty_after)
+        if args.empty_after != "off" and not 1 <= days <= 3650:
+            raise ValueError("--empty-after needs 1 to 3650 days, or off")
+        values["trash_days"] = days
+    if args.leftovers:
+        values["leftovers"] = args.leftovers == "on"
+    return values
+
+
 def _watch_growth() -> str:
     """For the reminder: save a size snapshot (for `epura grew`) and name
     what grew most since the last one. Never fails the reminder."""
@@ -2155,6 +2216,7 @@ HELP_GUIDE = [
         ("models", "your local AI models, and the ones stored twice"),
         ("dedupe", "store duplicate models once (each app keeps its file); --packages "
                    "does the same for virtualenvs and node_modules"),
+        ("auto", "sort new downloads, keep space free: off until you turn it on"),
         ("watch", "how your disk changed; --install for a monthly reminder"),
         ("history", "what epura changed, and what can be put back"),
         ("undo", "put back the last run's items from the Trash; --run ID for an earlier one"),
@@ -2304,7 +2366,7 @@ def main(argv=None) -> int:
             "  epura help         what the words mean, what's safe, and how to undo\n"
         ))
     p.add_argument("--version", action="version", version=f"epura {__version__}")
-    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,app,grew,projects,docker,xcode,compress,downloads,models,dedupe,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
+    sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,app,grew,projects,docker,xcode,compress,downloads,models,dedupe,auto,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
 
     for name in ("scan", "clean"):
         sp = sub.add_parser(name, help=(
@@ -2366,6 +2428,17 @@ def main(argv=None) -> int:
                          "and node_modules")
     dp.add_argument("--root", default=None, help="with --packages: only this folder's projects")
 
+    au = sub.add_parser("auto", help="what epura may do on its own: sort new downloads, keep "
+                                     "space free, empty old trash. All off until you turn it on")
+    au.add_argument("--sort", choices=["now", "hour", "day", "week", "off"],
+                    help="sort each new download into folders after it has waited this long")
+    au.add_argument("--keep-free", metavar="SIZE",
+                    help="delete caches when less than this is free, e.g. 20GB, or off")
+    au.add_argument("--empty-after", metavar="DAYS",
+                    help="delete what epura moved to the Trash after this many days, or off")
+    au.add_argument("--leftovers", choices=["on", "off"],
+                    help="say what an app left behind when you remove it")
+    au.add_argument("--run", action="store_true", help=argparse.SUPPRESS)
     wa = sub.add_parser("watch", help="how your disk changed since last time; --install "
                                       "for a monthly notification (never deletes)")
     wa.add_argument("--install", action="store_true", help="remind me with a notification")
@@ -2437,6 +2510,8 @@ def _run(p, args) -> int:
         return cmd_dedupe(args)
     if args.cmd == "why":
         return cmd_why(args)
+    if args.cmd == "auto":
+        return cmd_auto(args)
     if args.cmd == "watch":
         return cmd_watch(args)
     if args.cmd == "ignore":

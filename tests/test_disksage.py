@@ -1835,16 +1835,17 @@ def test_sort_files_downloads_by_kind_and_undo_puts_them_back(monkeypatch, tmp_p
     files = downloads.classify(downloads.collect(root)[0], apps={})
     moves = downloads.plan_sort(files, root)
     targets = {os.path.relpath(d, root) for _, d in moves}
-    assert targets == {"PDFs/a 2.pdf", "PDFs/b.pdf", "Slides/talk.pptx", "Images/pic.png"}
+    assert targets == {"PDFs/a 2.pdf", "PDFs/b.pdf", "Slides/talk.pptx", "Images/pic.png",
+                       "Other/notes.weird"}
     done = downloads.apply_sort(moves, root, log)
-    assert len(done) == 4 and not os.path.exists(os.path.join(root, "b.pdf"))
+    assert len(done) == 5 and not os.path.exists(os.path.join(root, "b.pdf"))
     # Sorted files are still found, and counted.
     names = {f.name for f in downloads.collect(root)[0]}
     assert {"a 2.pdf", "b.pdf", "talk.pptx", "fresh.pdf", "notes.weird"} <= names
     assert downloads.quick_count(root)[0] >= 7
     back, stuck = downloads.undo_sort(log)
-    assert back == 4 and stuck == []
-    for name in ("a.pdf", "b.pdf", "talk.pptx", "pic.png"):
+    assert back == 5 and stuck == []
+    for name in ("a.pdf", "b.pdf", "talk.pptx", "pic.png", "notes.weird"):
         assert os.path.exists(os.path.join(root, name))
     assert os.path.exists(os.path.join(root, "PDFs", "a.pdf"))      # yours, untouched
     assert not os.path.exists(os.path.join(root, "Slides"))          # made by sort, now empty

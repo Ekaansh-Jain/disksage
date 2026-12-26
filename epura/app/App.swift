@@ -142,7 +142,8 @@ struct Detail: View {
         downloads: app.downloads, models: app.models, projects: app.projects)
     case .map: MapScreen(model: app.map)
     case .cleanup: CleanUpScreen(list: app.cleanup)
-    case .downloads: DownloadsScreen(list: app.downloads, sorting: app.sorting)
+    case .downloads: DownloadsScreen(
+        list: app.downloads, sorting: app.sorting, moves: app.moves)
     case .apps: AppsScreen(list: app.apps)
     case .projects: ProjectsScreen(list: app.projects)
     case .models: ModelsScreen(list: app.models)

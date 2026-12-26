@@ -395,3 +395,36 @@ def test_completion_knows_every_command_and_parses(shell, capsys, tmp_path):
         checked = subprocess.run([shell, "-n", write(str(tmp_path / "c"), text)],
                                  capture_output=True, text=True)
         assert checked.returncode == 0, checked.stderr
+
+
+def test_a_cache_with_read_only_folders_can_be_deleted(tmp_path):
+    """virtualenv and Go keep their caches read-only."""
+    from epura import safety
+    cache, outside = tmp_path / "cache", tmp_path / "outside"
+    deep = cache / "wheel" / "pip"
+    deep.mkdir(parents=True)
+    outside.mkdir()
+    (outside / "keep.txt").write_text("mine")
+    (deep / "a.py").write_text("x")
+    (deep / "link").symlink_to(outside)
+    for folder in (deep, cache / "wheel", outside):
+        folder.chmod(0o500)
+    try:
+        safety.remove_regenerable(str(cache))
+        assert not cache.exists() and (outside / "keep.txt").read_text() == "mine"
+        assert outside.stat().st_mode & 0o777 == 0o500      # behind a link: untouched
+    finally:
+        outside.chmod(0o700)
+
+
+def test_problems_are_said_in_plain_words():
+    import errno
+
+    from epura import workspace
+    long = "/Users/someone/Library/Caches/virtualenv/wheel/3.13/image/1/CopyPipInstall"
+    said = workspace.plainly(PermissionError(errno.EACCES, "Permission denied", long))
+    assert said == "macOS doesn’t let Epura change “CopyPipInstall” inside it"
+    for code in (errno.ENOENT, errno.EBUSY, errno.ENOSPC, errno.EIO):
+        said = workspace.plainly(OSError(code, os.strerror(code), long))
+        assert said and "Errno" not in said and "/Users" not in said
+    assert workspace.plainly(ValueError("Changed")) == "Changed"

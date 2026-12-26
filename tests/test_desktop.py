@@ -384,7 +384,7 @@ def test_cleanup_rechecks_only_what_was_picked_and_keeps_going(caches):
     )
     assert asked == [None, {i.path for i in items}]
     assert result["done"] == [r["id"] for r in rows if r["path"] == items[0].path]
-    assert "1 changed since review" in result["problems"][0]
+    assert "1 item moved or changed since you looked" in result["problems"][0]
     assert not os.path.exists(items[0].path) and os.path.exists(items[1].path)
     assert history.entries()[-1].action == "trashed"
 

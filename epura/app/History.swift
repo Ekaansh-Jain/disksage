@@ -243,7 +243,7 @@ struct HistoryScreen: View {
           Spacer()
           if able.count > 1 {
             Button("Put Back All \(able.count)") { list.apply(able) }.buttonStyle(Raised())
-              .disabled(list.applying)
+              .disabled(list.isMoving(able))
           }
         }.padding(.horizontal, 14).padding(.vertical, 18)
         ForEach(run.rows) { row in
@@ -262,7 +262,7 @@ struct HistoryScreen: View {
           ) {
             if row.canSelect {
               Button(row.mode == "restore" ? "Restore" : "Put Back") { list.apply([row]) }
-                .buttonStyle(Raised()).disabled(list.applying)
+                .buttonStyle(Raised()).disabled(list.isMoving([row]))
             }
           }
         }

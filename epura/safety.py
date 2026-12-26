@@ -271,11 +271,42 @@ def remove_regenerable(path: str) -> None:
     Only for items whose SAFE tier came from the built-in list (never from the
     AI), and only after is_safe_to_trash() said yes. Raises on failure so the
     caller can report it."""
-    st = os.lstat(path)
-    if stat.S_ISDIR(st.st_mode):
-        shutil.rmtree(path)
-    else:
+    delete(path)
+
+
+def delete(path: str) -> None:
+    """Delete a file, link or folder for good. Some tools keep their own folders
+    read-only (virtualenv's and Go's caches do), which stops even their owner
+    from emptying them, so those are made writable first."""
+    if not stat.S_ISDIR(os.lstat(path).st_mode):
         os.remove(path)  # a file, or a symlink (removes the link, not its target)
+        return
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        if not _unlock(path):
+            raise
+        shutil.rmtree(path)
+
+
+def _unlock(path: str) -> bool:
+    """Make your own read-only folders in `path` writable. Links are never
+    followed, and other people's folders are left as they are."""
+    changed, todo = False, [path]
+    while todo:
+        folder = todo.pop()
+        try:
+            st = os.lstat(folder)
+            if not stat.S_ISDIR(st.st_mode):
+                continue
+            if st.st_uid == os.getuid() and st.st_mode & 0o700 != 0o700:
+                os.chmod(folder, stat.S_IMODE(st.st_mode) | 0o700)
+                changed = True
+            with os.scandir(folder) as it:
+                todo += [e.path for e in it if e.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+    return changed
 
 
 def _home_is_real() -> bool:

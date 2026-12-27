@@ -417,7 +417,8 @@ struct Scanning: View {
           Text(note).lineLimit(1)
         } else if let files = progress.files, files > 0 {
           Rolling(
-            text: "\(files.formatted()) files, \(size(progress.bytes ?? 0))", value: Double(files))
+            text: "\(files.formatted()) files, \(size(progress.bytes ?? 0))", value: Double(files),
+            rolls: false)
         } else {
           Text(" ")
         }

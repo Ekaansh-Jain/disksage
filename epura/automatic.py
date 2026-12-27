@@ -367,7 +367,7 @@ def empty_old(settings: Settings, now: float | None = None) -> list[Notice]:
                 continue
             if now - e.time < settings.trash_days * 86400 or not _in_trash(e.trash_path):
                 continue
-            if history.file_id(e.trash_path) != e.trash_id:
+            if not e.same_file():
                 continue
             try:
                 safety.delete(e.trash_path)

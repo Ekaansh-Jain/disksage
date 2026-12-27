@@ -54,6 +54,20 @@ def stamp(path):
     return desktop.identity(path) if path and os.path.lexists(path) else ""
 
 
+# Where installed languages and their tools live: something else runs on them.
+TOOL_HOMES = (
+    ".pyenv", ".nvm", ".rustup", ".rbenv", ".asdf", ".volta", ".fnm", ".sdkman", ".cargo/bin",
+    ".local/bin", ".local/share/uv/python", ".local/share/uv/tools", ".local/share/mise",
+    ".local/share/fnm", ".local/share/pipx", ".local/pipx",
+)
+
+
+def _touches(path, places):
+    """True when `path` is one of these places, inside one, or holds one."""
+    return any(path == p or path.startswith(p + os.sep)
+               or p.startswith(path + os.sep) and os.path.lexists(p) for p in places)
+
+
 # Asked to sort now, a file only has to have been quiet for this long (seconds).
 BY_HAND = 30
 
@@ -253,6 +267,9 @@ class Plan:
                 raise ValueError(why)
         elif safety.git_risk(path) or safety.tracked_file_count(path):
             raise ValueError("Git data here needs review.")
+        elif item.tier == "review" and (found := safety.repo_at_risk(path)):
+            raise ValueError(f"The Git project “{os.path.basename(found[0])}” in it has work "
+                             f"that’s only here: {found[1]}")
         if permanent:
             if not cli._deletes_directly(item):
                 raise ValueError("Only verified caches can be deleted directly.")
@@ -335,17 +352,30 @@ class Plan:
         owner = classify._owner(path)
         if owner and leftovers.running().uses(owner):
             item.in_use = owner
-        above, name = os.path.split(os.path.realpath(path))
-        if path.endswith(".app"):
-            blocked = "Remove apps in Apps, so what they keep goes too"
+        real = os.path.realpath(path)
+        above, name = os.path.split(real)
+        if path.lower().endswith(".app"):
+            blocked = ("Remove apps in Apps, so what they keep goes too"
+                       if os.path.dirname(path) in apps.FOLDERS
+                       else "Epura only removes apps from the Applications folders. Use Finder")
+        elif _touches(real, [os.path.join(safety.HOME, ".Trash")]):
+            blocked = "It’s in the Trash already"
+        elif _touches(real, [os.path.realpath(history.STATE_DIR)]):
+            blocked = "Epura keeps its history here"
         elif above == os.path.join(safety.HOME, "Library"):
             blocked = "macOS and your apps need this folder. Look inside it instead"
         elif above == safety.HOME and name.startswith("."):
             blocked = "Tools keep their settings here. Look inside it instead"
+        elif _touches(real, [os.path.join(safety.HOME, p) for p in TOOL_HOMES]):
+            blocked = "Your tools run from here. Clean Up lists the old versions that can go"
+        elif ".git" in real.split(os.sep):
+            blocked = "It’s part of a Git project"
         else:
             blocked = desktop.blocked(item, set())
-            if not blocked and (safety.git_risk(path) or safety.tracked_file_count(path)):
+            if not blocked and safety.tracked_file_count(path):
                 blocked = "Git tracks files in it. You can archive it in Projects"
+            if not blocked and (found := safety.repo_at_risk(path)):
+                blocked = f"The Git project “{os.path.basename(found[0])}” has work that’s only here: {found[1]}"
         self.file(item, "Disk Map", blocked=blocked)
 
     def manage(self):

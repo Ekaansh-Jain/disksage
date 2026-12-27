@@ -388,6 +388,30 @@ def test_a_folder_frees_only_what_nothing_else_uses(box, monkeypatch):
     assert [round(n / mb) for n in sizes] == [5, 1]
     assert {os.path.basename(p): round(n / mb) for p, n in shared.items()} == {
         "cache": 4, "store": 5}
+    # Copies that have grown apart: half is shared, and each has a half of its own.
+    # Who shares it can't be known any more, so it's never promised.
+    clone(put(box.base + "/pair/a", os.urandom(4 * mb)), box.base + "/pair/b")
+    with open(box.base + "/pair/b", "r+b") as fh:
+        fh.write(os.urandom(2 * mb))
+    clone(put(box.base + "/half/a", os.urandom(4 * mb)), box.base + "/elsewhere/b")
+    with open(box.base + "/half/a", "r+b") as fh:
+        fh.write(os.urandom(2 * mb))
+    os.sync()
+    apart = {}
+    sizes = desktop.native_sizes([box.base + "/pair", box.base + "/half"], set(),
+                                 scan.ScanProgress(), apart)
+    assert [round(n / mb) for n in sizes] == [4, 2]
+    assert [round(n / mb) for n in apart.values()] == [4, 2]
+    half = box.base + "/half/a"
+    assert round(xattrs.frees(half, os.lstat(half).st_blocks * 512) / mb) == 2
+    # A compressed file is all its own, though macOS says it has nothing.
+    plain, small = put(box.base + "/words", b"the same words " * 200_000), box.base + "/packed/a"
+    os.makedirs(box.base + "/packed")
+    subprocess.run(["ditto", "--hfsCompression", plain, small], check=True)
+    size = os.lstat(small).st_blocks * 512
+    assert 0 < size < 1 * mb
+    assert xattrs.frees(small, size) == size
+    assert desktop.native_sizes([box.base + "/packed"], set(), scan.ScanProgress(), {}) == [size]
     # Asked only how big they are, both count in full.
     sizes = desktop.native_sizes(paths, set(), scan.ScanProgress())
     assert [round(n / mb) for n in sizes] == [9, 6]
@@ -505,6 +529,7 @@ def test_the_map_never_offers_what_something_needs(box, monkeypatch):
         return row["blocked"]
     assert "Look inside" in why(box.base + "/Library/Fonts")
     assert "Look inside" in why(box.base + "/.pyenv")
+    monkeypatch.setattr(apps, "FOLDERS", (box.base + "/Applications",))
     assert "Apps" in why(box.base + "/Applications/Game.app")
     ignore.add(box.base + "/Work/keep")
     put(box.base + "/Work/keep/a")

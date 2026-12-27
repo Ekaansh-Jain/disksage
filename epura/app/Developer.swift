@@ -162,6 +162,7 @@ struct Shelf: Layout {
   var gap: CGFloat = 8
 
   private func fit(_ width: CGFloat) -> (count: Int, each: CGFloat) {
+    let width = min(width, 10_000)  // a layout may ask what it would do with endless room
     let count = max(1, Int((width + gap) / (least + gap)))
     return (count, (width - gap * CGFloat(count - 1)) / CGFloat(count))
   }
@@ -176,7 +177,7 @@ struct Shelf: Layout {
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-    let width = max(least, proposal.width ?? 600)
+    let width = min(max(least, proposal.width ?? 600), 10_000)
     let lines = rows(width, subviews)
     let tall = lines.reduce(0) { $0 + $1.1 }
     return CGSize(width: width, height: tall + CGFloat(max(0, lines.count - 1)) * gap)

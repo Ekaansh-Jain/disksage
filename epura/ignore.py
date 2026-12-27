@@ -9,7 +9,9 @@ doesn't look inside it. Edit the file by hand, or use `epura ignore`.
 from __future__ import annotations
 
 import os
-from fnmatch import fnmatch
+import sys
+import unicodedata
+from fnmatch import fnmatchcase
 
 from .config import CONFIG_DIR
 
@@ -17,13 +19,14 @@ IGNORE_PATH = os.path.join(CONFIG_DIR, "ignore")
 HOME = os.path.expanduser("~")
 
 _cache: tuple[float, list[str]] | None = None
+_rules_cache: tuple[list[str], tuple[dict[str, str], list[str]]] | None = None
 
 
 def _expand(line: str) -> str:
     line = line.strip()
     if line == "~" or line.startswith("~/"):
         line = HOME + line[1:]
-    return line.rstrip(os.sep) or os.sep
+    return os.path.normpath(line)
 
 
 def _tilde(path: str) -> str:
@@ -50,45 +53,57 @@ def patterns() -> list[str]:
     return lines
 
 
+def _same(path: str) -> str:
+    """One spelling for a path. To a Mac, Data and data are one folder, and an é
+    is the same whether it's stored as one letter or as e and an accent."""
+    if sys.platform != "darwin":
+        return path
+    return unicodedata.normalize("NFC", path).casefold()
+
+
+def _rules() -> tuple[dict[str, str], list[str]]:
+    """What to compare with: the paths, also where the links in them lead, and
+    the globs. A name can have brackets in it, so a glob is a path as well."""
+    global _rules_cache
+    pats = patterns()
+    if not _rules_cache or _rules_cache[0] is not pats:
+        paths = {_same(q): q for p in pats for q in (p, os.path.realpath(p))}
+        _rules_cache = (pats, (paths, [_same(p) for p in pats if any(c in p for c in "*?[")]))
+    return _rules_cache[1]
+
+
 def is_ignored(path: str) -> bool:
     """True for an ignored path, and for anything inside one."""
-    pats = patterns()
-    if not pats:
+    if not patterns():
         return False
-    path = path.rstrip(os.sep) or os.sep
-    parts = path.split(os.sep)
+    paths, globs = _rules()
+    parts = _same(path.rstrip(os.sep)).split(os.sep)
+    # what's inside a folder on the list, or one that a glob matches, is too
     ancestors = [os.sep.join(parts[:i]) for i in range(2, len(parts) + 1)]
-    for p in pats:
-        if any(ch in p for ch in "*?["):
-            # a glob also covers what's inside the folders it matches
-            if any(fnmatch(a, p) for a in ancestors):
-                return True
-        elif path == p or path.startswith(p.rstrip(os.sep) + os.sep):
-            return True
-    return False
+    return (os.sep in paths or any(a in paths for a in ancestors)
+            or any(fnmatchcase(a, g) for g in globs for a in ancestors))
 
 
 def holds(path: str) -> bool:
     """True when something you excluded is inside `path`: removing the whole
     folder would take that with it."""
-    pats = patterns()
-    if not pats:
+    if not patterns():
         return False
-    folders = {p.rstrip(os.sep) + os.sep for p in (path, os.path.realpath(path))}
-    globs = []
-    for p in pats:
-        wild = next((i for i, ch in enumerate(p) if ch in "*?["), None)
-        if wild is None:
-            if os.path.lexists(p) and any(
-                    q.startswith(f) for f in folders for q in (p, os.path.realpath(p))):
-                return True
-        elif any(p[:wild].startswith(f) or f.startswith(p[:wild]) for f in folders):
-            globs.append(p)
-    if not globs:
+    paths, globs = _rules()
+    folders = {_same(p.rstrip(os.sep) + os.sep) for p in (path, os.path.realpath(path))}
+    if any(p.startswith(f) and os.path.lexists(real) for f in folders for p, real in paths.items()):
+        return True
+    near = []
+    for g in globs:
+        start = g[:next(i for i, ch in enumerate(g) if ch in "*?[")]
+        if any(start.startswith(f) or f.startswith(start) for f in folders):
+            near.append(g)
+    if not near:
         return False
-    return any(fnmatch(os.path.join(folder, name), g)
-               for folder, dirs, files in os.walk(path)
-               for name in (*dirs, *files) for g in globs)
+    return any(fnmatchcase(_same(os.path.join(top, name)), g)
+               for start in {path, os.path.realpath(path)}
+               for top, dirs, files in os.walk(start)
+               for name in (*dirs, *files) for g in near)
 
 
 def listed() -> list[str]:
@@ -111,7 +126,7 @@ def add(path: str) -> bool:
     full = _expand(path) if path.startswith("~") or any(c in path for c in "*?[") \
         else os.path.abspath(os.path.expanduser(path))
     current = patterns()
-    if full in current:
+    if _same(full) in {_same(p) for p in current}:
         return False
     _write([_tilde(p) for p in current] + [_tilde(full)])
     return True

@@ -301,22 +301,29 @@ def build_file_items(files: list[FileInfo], big_min: int,
     for group in groups:
         keep = group[0]
         keep_dir = os.path.dirname(keep)
+        apart = False
         for extra in group[1:]:
-            dup_paths.add(extra)
             frees = _frees(extra, on_disk.get(extra, 0))
             if frees * 10 < on_disk.get(extra, 0):
                 continue    # macOS already stores the two once (a copy made in Finder)
+            apart = True
+            dup_paths.add(extra)
             items.append(Item(
                 path=extra, size=frees, kind="duplicate", tier="duplicate",
                 label="Duplicate copy",
                 why=f"identical to {os.path.basename(keep)}; original kept in {keep_dir}",
                 source="hash", original=keep))
-        dup_paths.add(keep)  # never surface the kept original as a big file
+        if apart:
+            dup_paths.add(keep)  # never surface the kept original as a big file
 
     for f in files:
         if f.on_disk >= big_min and f.path not in dup_paths:
             hit = knowledge.file_kind(f.path)
-            items.append(Item(path=f.path, size=_frees(f.path, f.on_disk), kind="file",
-                              tier=hit.tier, label=hit.label, why=hit.why,
+            frees, why = _frees(f.path, f.on_disk), hit.why
+            if f.on_disk - frees >= big_min:
+                why += (f"; another {human(f.on_disk - frees)} of it is shared with a copy "
+                        "and stays until that goes too")
+            items.append(Item(path=f.path, size=frees, kind="file",
+                              tier=hit.tier, label=hit.label, why=why,
                               source=hit.source))
     return items

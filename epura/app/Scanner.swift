@@ -116,7 +116,7 @@ final class Scanner {
   private struct Tally {
     var here = 0  // of its names or clones, how many are in this folder
     var alone: Int64 = 0  // what goes with them even when others stay
-    var size: Int64 = 0  // what goes once all of them do
+    var common: Int64 = 0  // what goes once all of them do
     let of: Int
   }
   private var tallies: [Shared: Tally] = [:]
@@ -195,7 +195,7 @@ final class Scanner {
         var tally = tallies[shared] ?? Tally(of: of)
         tally.here += 1
         tally.alone += alone
-        tally.size = max(tally.size, size)
+        tally.common = max(tally.common, size - alone)
         tallies[shared] = tally
       }
       files += found.files
@@ -217,10 +217,10 @@ final class Scanner {
       first[shared.id] = min(first[shared.id] ?? shared.root, shared.root)
     }
     for (shared, tally) in tallies {
-      let goes = tally.here >= tally.of ? tally.size : min(tally.alone, tally.size)
-      roots[shared.root].total += goes
-      if !shared.link || first[shared.id] == shared.root {
-        kept[shared.root] += tally.size - goes
+      let all = tally.here >= tally.of
+      roots[shared.root].total += tally.alone + (all ? tally.common : 0)
+      if !all && (!shared.link || first[shared.id] == shared.root) {
+        kept[shared.root] += tally.common
       }
     }
     return kept
@@ -284,6 +284,7 @@ final class Scanner {
       .map { attrgroup_t($0) }
     var options: UInt64 = 0
     if frees {
+      wanted.commonattr |= attrgroup_t(ATTR_CMN_FLAGS)
       wanted.forkattr = clones.reduce(0, |)
       options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
     }
@@ -309,6 +310,11 @@ final class Scanner {
         at += 4
         let type = at.loadUnaligned(as: UInt32.self)
         at += 4
+        var flags: UInt32 = 0
+        if returned.commonattr & attrgroup_t(ATTR_CMN_FLAGS) != 0 {
+          flags = at.loadUnaligned(as: UInt32.self)
+          at += 4
+        }
         let inode = at.loadUnaligned(as: UInt64.self)
         at += 8
         entry += length
@@ -335,9 +341,17 @@ final class Scanner {
             if names > 1 {
               found.shared.append(
                 (Shared(root: node.root, id: inode, link: true), 0, allocated, Int(names)))
-            } else if sharing > 1 && has[0] && has[1] {
+            } else if has[0] && has[1],
+              sharing > 1 || (alone < allocated && flags & UInt32(UF_COMPRESSED) == 0)
+            {
+              // A copy that was changed since shares the rest, and macOS no longer
+              // counts who with: at least one other. (Compressed files always
+              // seem to have nothing of their own.)
               found.shared.append(
-                (Shared(root: node.root, id: id, link: false), max(0, alone), allocated, sharing))
+                (
+                  Shared(root: node.root, id: id, link: false), min(max(0, alone), allocated),
+                  allocated, max(2, sharing)
+                ))
             } else {
               found.bytes += allocated
             }

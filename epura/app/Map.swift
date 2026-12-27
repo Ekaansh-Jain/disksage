@@ -49,8 +49,15 @@ struct MapScreen: View {
           if model.scanning || model.asked {
             HStack(spacing: 10) {
               SwiftUI.ProgressView(value: model.fraction).frame(width: 160)
-              Rolling(text: "\(model.files.formatted()) files", value: Double(model.files))
+              Rolling(text: "\(model.files.formatted()) files", value: Double(model.files), rolls: false)
                 .foregroundStyle(.secondary)
+            }
+          } else if !app.checking.isEmpty {
+            // Looking for Git projects in a big folder takes a moment.
+            HStack(spacing: 10) {
+              SwiftUI.ProgressView().controlSize(.small)
+              Text("Checking “\(app.checking)”").foregroundStyle(.secondary).lineLimit(1)
+                .truncationMode(.middle)
             }
           }
         }
@@ -122,7 +129,8 @@ struct MapScreen: View {
               Button("Show in Finder") { reveal(path) }
               Button("Copy Path") { copy(path) }
               Divider()
-              Button("Move to Trash…") { app.pick(node) }.disabled(item.applying)
+              Button("Move to Trash…") { app.pick(node) }
+                .disabled(item.applying || !app.checking.isEmpty)
             }
           }
         }
@@ -136,7 +144,9 @@ struct MapScreen: View {
             .padding(.vertical, 9)
         }
         if items.isEmpty {
-          Text(focus.kind?.note ?? "Only small files, \(size(focus.total)) in all.")
+          Text(
+            focus.kind?.note
+              ?? (focus.total > 0 ? "Only small files, \(size(focus.total)) in all." : "Nothing in here."))
             .foregroundStyle(.secondary).padding()
         }
       }.padding(8)

@@ -39,8 +39,12 @@ func sentence(_ text: String, after name: String = "") -> String {
   let plain = text.replacingOccurrences(of: "`", with: "")
   let first = plain.prefix { $0 != " " }
   if !first.isEmpty && name.hasPrefix(first) { return plain }
-  // A file name keeps its own spelling.
-  if first.dropLast().contains(".") || first.contains("_") { return plain }
+  // A file name keeps its own spelling, and so do macOS and iCloud.
+  if first.dropLast().contains(".") || first.contains("_")
+    || first.dropFirst().contains(where: \.isUppercase)
+  {
+    return plain
+  }
   return plain.prefix(1).uppercased() + plain.dropFirst()
 }
 
@@ -246,10 +250,14 @@ func copy(_ text: String) {
 struct Rolling: View {
   let text: String
   let value: Double
+  /// Not for one that changes many times a second, like a scan's count: macOS
+  /// keeps a picture of every digit at every size on its way, 100 MB in a scan.
+  var rolls = true
   @Environment(\.accessibilityReduceMotion) private var still
   var body: some View {
-    Text(text).monospacedDigit().contentTransition(.numericText())
-      .animation(still ? nil : .settle, value: value)
+    let rolls = rolls && !still
+    Text(text).monospacedDigit().contentTransition(rolls ? .numericText() : .identity)
+      .animation(rolls ? .settle : nil, value: value)
   }
 }
 

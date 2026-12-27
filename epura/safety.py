@@ -160,8 +160,11 @@ def git_risk(path: str) -> str | None:
     the risk. Returns None when there's nothing to lose."""
     git_dir = path if os.path.basename(path) == ".git" else os.path.join(path, ".git")
     repo = os.path.dirname(git_dir) if os.path.basename(path) == ".git" else path
-    if not os.path.isdir(git_dir):
+    if not os.path.lexists(git_dir):
         return None
+    # A linked worktree has a file there. Its commits are in the main project;
+    # what isn't committed is only here.
+    linked = not os.path.isdir(git_dir)
     if not tools.developer_tool("git"):
         return "could not verify git state"
     # Never let git block on a credential/terminal prompt, and don't take locks.
@@ -175,7 +178,8 @@ def git_risk(path: str) -> str | None:
             return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
                                   timeout=8, env=env, check=True).stdout.strip()
     try:
-        unpushed = ask("rev-list", "--branches", "--not", "--remotes")
+        unpushed = "" if linked else ask("rev-list", "--branches", "--not", "--remotes")
+        stashed = "" if linked else ask("stash", "list")
         dirty = ask("status", "--short", "--untracked-files=no")
     except Exception:
         return unsure
@@ -187,7 +191,40 @@ def git_risk(path: str) -> str | None:
     if dirty:
         n = len(dirty.splitlines())
         parts.append(f"{n} uncommitted change{'' if n == 1 else 's'}")
+    if stashed:
+        n = len(stashed.splitlines())
+        parts.append(f"{n} stash{'' if n == 1 else 'es'}")
     return "; ".join(parts) if parts else None
+
+
+def repo_at_risk(path: str) -> tuple[str, str] | None:
+    """The first Git project anywhere in `path` with work that's nowhere else,
+    and what that is. git_risk() only looks at the folder itself."""
+    if not os.path.isdir(path) or os.path.islink(path):
+        return None
+    for folder, dirs, files in os.walk(path):
+        if ".git" in dirs or ".git" in files:
+            if risk := git_risk(folder):
+                return folder, risk
+            dirs[:] = [d for d in dirs if d != ".git"]
+        elif "HEAD" in files and {"objects", "refs"} <= set(dirs):
+            dirs[:] = []        # a repository without a folder of its files
+            if risk := _only_here(folder):
+                return folder, risk
+    return None
+
+
+def _only_here(bare: str) -> str | None:
+    if not tools.developer_tool("git"):
+        return "could not verify git state"
+    try:
+        with icloud.no_downloads():
+            found = subprocess.run(
+                ["git", "-C", bare, "rev-list", "--count", "--branches", "--not", "--remotes"],
+                capture_output=True, text=True, timeout=8, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "could not verify git state"
+    return None if found == "0" else "commits that may be nowhere else"
 
 
 def _in_a_repo(folder: str) -> bool:

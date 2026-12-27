@@ -23,7 +23,8 @@ from .space import PRIVATE_LIBRARY, SYSTEM_PLACES
 
 HOME = os.path.expanduser("~")
 SNAPSHOT_DIR = os.path.join(STATE_DIR, "snapshots")
-KEEP_SNAPSHOTS = 60
+KEEP_SNAPSHOTS = 60             # every one of these, then the last of each day
+KEEP_DAYS = 400                 # so a year ago can still be compared and drawn
 CHILD_MIN = 10_000_000          # children smaller than this aren't saved
 REPORT_MIN = 50_000_000         # changes smaller than this aren't worth a line
 
@@ -99,12 +100,20 @@ def save(snap: Snapshot, folder: str | None = None) -> str:
     with open(path + ".tmp", "w") as f:
         json.dump(snap.__dict__, f)
     os.replace(path + ".tmp", path)
-    for old in sorted(os.listdir(folder))[:-KEEP_SNAPSHOTS]:
+    for old in _spare(os.listdir(folder)):
         try:
             os.remove(os.path.join(folder, old))
         except OSError:
             pass
     return path
+
+
+def _spare(names: list[str]) -> list[str]:
+    """The snapshots to let go. Their names start with the day, YYYYMMDD."""
+    older = sorted(n for n in names if n.endswith(".json"))[:-KEEP_SNAPSHOTS]
+    last_of_day = {n[:8]: n for n in older}
+    kept = set(sorted(last_of_day.values())[-KEEP_DAYS:])
+    return [n for n in older if n not in kept]
 
 
 def load_all(folder: str | None = None) -> list[Snapshot]:

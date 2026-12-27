@@ -356,10 +356,14 @@ def test_grew_says_unmeasured_space_in_words(monkeypatch, capsys):
 
 
 def test_grew_snapshots_rotate_and_pick_a_baseline(tmp_path):
-    for i in range(grew.KEEP_SNAPSHOTS + 3):
-        grew.save(grew.Snapshot(1_700_000_000 + i * 86400, 1, 1), folder=str(tmp_path))
+    # The window saves one every six hours: a year of that is a year on the
+    # chart, not the last two weeks.
+    for i in range(4 * 480):
+        grew.save(grew.Snapshot(1_700_000_000 + i * 6 * 3600, 1, 1), folder=str(tmp_path))
     snaps = grew.load_all(str(tmp_path))
-    assert len(snaps) == grew.KEEP_SNAPSHOTS
+    assert snaps[-1].when - snaps[0].when > 400 * 86400
+    assert grew.KEEP_DAYS <= len(snaps) <= grew.KEEP_SNAPSHOTS + grew.KEEP_DAYS
+    assert snaps[-1].when - snaps[-grew.KEEP_SNAPSHOTS].when < 16 * 86400
     now = snaps[-1].when + 3600
     assert grew.baseline(snaps, now, None) is snaps[-1]
     week = grew.baseline(snaps, now, 7)

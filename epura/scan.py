@@ -196,6 +196,18 @@ def is_package(name_or_path: str) -> bool:
     return name_or_path.rstrip(os.sep).lower().endswith(PACKAGE_SUFFIXES)
 
 
+def is_package_at(path: str) -> bool:
+    """`is_package` for something on disk. ~/Library/Caches/com.example.app is a
+    cache named after an app's identifier, not an app: nothing an app needs is
+    in it."""
+    if not is_package(path):
+        return False
+    name = os.path.basename(path.rstrip(os.sep)).lower()
+    return not (name.endswith(".app") and name.count(".") >= 2 and os.path.isdir(path)
+                and not any(os.path.lexists(os.path.join(path, part))
+                            for part in ("Contents", "Info.plist")))
+
+
 MAX_WALK_DEPTH = 6  # don't spelunk forever inside project roots
 
 # Reclaimable sub-folders that hide INSIDE otherwise-keep app folders
@@ -556,7 +568,7 @@ def _parts(path: str) -> list[str]:
 def _drill_one(top: str, base_depth: int) -> list[str]:
     """Buried caches inside one app's folder in Application Support."""
     name = os.path.basename(top)
-    if is_package(name):
+    if is_package_at(top):
         return []
     if name in BURIED_CACHE_NAMES:
         return _parts(top)
@@ -566,7 +578,7 @@ def _drill_one(top: str, base_depth: int) -> list[str]:
             dirnames[:] = []
             continue
         for d in list(dirnames):
-            if is_package(d):
+            if is_package_at(os.path.join(dirpath, d)):
                 dirnames.remove(d)
             elif d in BURIED_CACHE_NAMES:
                 found.extend(_parts(os.path.join(dirpath, d)))
@@ -719,6 +731,31 @@ def pinned_versions(pins: list[str]) -> dict[str, str]:
     return out
 
 
+def _python_of(env: str) -> list[str]:
+    """Where the Python a virtualenv runs on is: what its pyvenv.cfg says, and
+    where its own link leads."""
+    found = [os.path.realpath(os.path.join(env, "bin", "python"))]
+    for line in _read(os.path.join(env, "pyvenv.cfg")).splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() in ("home", "executable", "base-prefix") and value.strip():
+            found.append(value.strip())
+    return found
+
+
+def used_versions(envs: list[str]) -> dict[str, str]:
+    """{installed Python's folder: the project whose virtualenv runs on it}.
+    Without that Python the virtualenv doesn't start."""
+    out: dict[str, str] = {}
+    versions = {v: os.path.realpath(v) + os.sep for v in _pyenv_versions()}
+    for env in envs if versions else []:
+        spots = _python_of(env)
+        for folder, real in versions.items():
+            if any(s.startswith((real, folder + os.sep)) for s in spots):
+                own = os.path.basename(os.path.dirname(env)) in ("venvs", "envs", "tools")
+                out.setdefault(folder, env if own else os.path.dirname(env))
+    return out
+
+
 def old_language_versions() -> list[str]:
     """Installed Node, Python and Rust versions other than the ones in use."""
     return _nvm_versions() + _pyenv_versions() + _rustup_toolchains()
@@ -773,12 +810,15 @@ def collect_candidates(root: str | None = None, cruft: list[str] | None = None) 
 def scan_dirs(min_size: int = 20 * 1024 * 1024, root: str | None = None,
               cruft: list[str] | None = None,
               progress: ScanProgress | None = None,
-              only: set[str] | None = None, measure=None) -> list[Item]:
+              only: set[str] | None = None, measure=None,
+              shared: dict[str, int] | None = None) -> list[Item]:
     """Return directory candidates >= min_size, largest first.
 
     `only` sizes just those folders (and candidates inside them), to check a
     few again without a whole scan. `measure(paths, stop, progress)` may size
-    them faster than Python can, or return None to leave it to dir_size.
+    them faster than Python can, or return None to leave it to dir_size. What
+    it left out of a size, because files elsewhere share it, is in `shared`: a
+    big folder is still worth listing when little of it is its own.
 
     Sizes are NON-OVERLAPPING: when one candidate lives inside another, the
     parent's size excludes the child, so the same bytes are never counted
@@ -799,7 +839,7 @@ def scan_dirs(min_size: int = 20 * 1024 * 1024, root: str | None = None,
     # A cache you reviewed may have shrunk since; it's still the one you picked.
     items = [Item(path=p, size=s, kind="dir")
              for p, s in zip(candidates, sizes, strict=True)
-             if s >= min_size or (only and p in only)]
+             if s + (shared or {}).get(p, 0) >= min_size or (only and p in only)]
     items.sort(key=lambda i: i.size, reverse=True)
     return items
 

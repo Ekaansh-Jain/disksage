@@ -34,6 +34,8 @@ func find(_ name: String, _ node: Node) -> Node? {
     precondition(lines(map.top) == lines(again.top), "read back differently")
     precondition(map.sizes == again.sizes)
 
+    guard let deep0 = find("deep é", again.top) else { fatalError("no folder") }
+
     // Any cut or damaged file is refused or read, never a crash.
     for cut in stride(from: 0, to: data.count, by: max(1, data.count / 60)) {
       precondition(DiskMap(saved: data.prefix(cut)) == nil, "half a map was accepted")
@@ -42,9 +44,23 @@ func find(_ name: String, _ node: Node) -> Node? {
       _ = DiskMap(saved: bad)
     }
 
+    // Finding a path, and taking something off the map.
+    let path = deep0.path!
+    precondition(again.node(at: path + "/big.bin")?.name == "big.bin")
+    precondition(again.node(at: path + "/gone/deeper") === deep0)
+    precondition(again.node(at: "/nowhere") == nil)
+    precondition(again.place(at: DiskMap.trail(to: deep0)) === deep0)
+    let (all, documents, hidden) = (
+      again.top.total, again.kinds[.documents]!.total, again.kinds[.hidden]!.total)
+    let gone = deep0.total
+    again.drop(deep0)
+    precondition(again.top.total == all && find("deep é", again.top) == nil)
+    precondition(again.kinds[.documents]!.total == documents - gone)
+    precondition(again.kinds[.hidden]!.total == hidden + gone)
+
     // The open folder stays open, or the closest one that's left.
-    guard let deep = find("deep é", again.top) else { fatalError("no folder") }
-    precondition(map.same(as: deep) === find("deep é", map.top))
+    guard let deep = find("deep é", map.top) else { fatalError("no folder") }
+    precondition(map.same(as: deep) === deep)
     try! FileManager.default.removeItem(atPath: deep.path!)
     let after = DiskMap()
     after.scan()

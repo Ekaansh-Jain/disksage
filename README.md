@@ -50,7 +50,7 @@ If you installed the CLI, `epura app` opens the standalone app in Applications. 
 
 macOS asks once before Epura may read Desktop, Documents and Downloads. An app you build yourself asks again after every update, because its signature changes. To stop that, create a code signing certificate named “Epura Local Signing” in Keychain Access (Certificate Assistant → Create a Certificate → Self-Signed Root, Code Signing). `epura app` uses it when it’s there.
 
-Overview shows what fills the disk and what you can do about it, and each screen in the sidebar is one way to make room. Green means safe to remove, amber means look first and grey means Epura leaves it alone. Click an item to see where it is, why it's listed and what else you can do with it. The last results appear at once when you open the app, and a fresh scan runs behind them.
+Overview shows what fills the disk and what you can do about it, and each screen in the sidebar is one way to make room. Green means safe to remove, amber means check first and grey means Epura leaves it alone. Click an item to see where it is, why it's listed and what else you can do with it. The last results appear at once when you open the app, and a fresh scan runs behind them.
 
 | In the app | What you can do |
 | --- | --- |

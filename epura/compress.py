@@ -35,6 +35,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
+from . import ignore
 from .models import STATE_DIR
 from .safety import in_synced_folder
 
@@ -104,7 +105,7 @@ def default_places() -> list[Place]:
         ("/opt/homebrew/Cellar", "Homebrew packages"),
         ("/usr/local/Cellar", "Homebrew packages"),
         ("/Applications", "Apps"),
-        (os.path.join(h, "Applications"), "Apps"),
+        (os.path.join(h, "Applications"), "Apps in your home folder"),
     ]
     seen, out = set(), []
     for path, label in known:
@@ -128,6 +129,8 @@ def refuse(path: str) -> str:
     if in_synced_folder(real) or "/Library/Mobile Documents" in real \
             or "/Library/CloudStorage" in real:
         return "is synced to the cloud, which would upload every file again"
+    if ignore.is_ignored(path) or ignore.is_ignored(real):
+        return "is on your list of exclusions"
     return ""
 
 
@@ -164,6 +167,7 @@ def walk(root: str, skip_dirs: set[str] = frozenset(), undo: bool = False, *, cl
     """Yield (folder, [(name, stat)]) for the files that can be compressed
     (with `undo`: the ones stored compressed), folder by folder."""
     uid, now = os.getuid(), time.time()
+    excluded = ignore.is_ignored if ignore.patterns() else lambda path: False
     stack = [root]
     while stack:
         d = stack.pop()
@@ -175,7 +179,7 @@ def walk(root: str, skip_dirs: set[str] = frozenset(), undo: bool = False, *, cl
         with it:
             for e in it:
                 try:
-                    if e.is_symlink():
+                    if e.is_symlink() or excluded(e.path):
                         continue
                     if e.is_dir():
                         if e.name.startswith(TMP_PREFIX):

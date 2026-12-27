@@ -4,7 +4,8 @@
   keep_free   when the disk gets fuller than you like, delete caches that apps
               make again (nothing else, and never an open app's)
   trash_days  delete things Epura moved to the Trash, once they've been there
-              that many days (nothing you put there yourself)
+              that many days (nothing you put there yourself, and nothing from
+              before you turned this on)
   leftovers   notice when an app is gone and say what it left behind
 
 One LaunchAgent wakes once an hour, and when Downloads or Applications
@@ -50,6 +51,7 @@ class Settings:
     since: float = 0.0      # sorting was turned on then; older downloads are yours to sort
     keep_free: int = 0      # bytes, 0 for off
     trash_days: int = 0     # 0 for off
+    trash_since: float = 0.0   # emptying was turned on then; what was there before stays
     leftovers: bool = False
     tell: bool = True
 
@@ -98,6 +100,11 @@ def load() -> Settings:
     found.since = float(number("since", 0, 1e11))
     found.keep_free = int(number("keep_free", GB, 10_000 * GB))
     found.trash_days = int(number("trash_days", 1, 3650))
+    found.trash_since = float(number("trash_since", 0, 1e11))
+    if found.trash_days and not found.trash_since:
+        # Turned on before this was kept: not later than the file was written.
+        with contextlib.suppress(OSError):
+            found.trash_since = os.stat(CONFIG).st_mtime
     return found
 
 
@@ -106,6 +113,8 @@ def change(**values) -> Settings:
     settings = load()
     if values.get("sort") and not settings.sort:
         settings.since = time.time()
+    if values.get("trash_days") and not settings.trash_days:
+        settings.trash_since = time.time()
     for key, value in values.items():
         if key not in ("sort", "wait", "keep_free", "trash_days", "leftovers", "tell"):
             raise ValueError(f"Unknown setting {key}.")
@@ -265,14 +274,16 @@ def arrived(path: str) -> float:
 
 def _open_files(paths: list[str]) -> set[str]:
     """The files some program has open: a torrent, a PDF you're reading."""
-    if not paths:
-        return set()
-    try:
-        out = subprocess.run(["lsof", "-w", "-F", "n", "--", *paths[:500]], capture_output=True,
-                             text=True, timeout=20).stdout
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    return {line[1:] for line in out.splitlines() if line.startswith("n")}
+    found: set[str] = set()
+    for start in range(0, len(paths), 500):
+        part = paths[start:start + 500]
+        try:
+            out = subprocess.run(["lsof", "-w", "-F", "n", "--", *part], capture_output=True,
+                                 text=True, timeout=20).stdout
+        except (OSError, subprocess.SubprocessError):
+            continue
+        found.update(line[1:] for line in out.splitlines() if line.startswith("n"))
+    return found
 
 
 def due(settings: Settings, root: str, now: float) -> tuple[list, float]:
@@ -351,6 +362,8 @@ def empty_old(settings: Settings, now: float | None = None) -> list[Notice]:
         back = run.restored()
         for e in run.items:
             if e.action != "trashed" or not e.trash_id or e.path in back:
+                continue
+            if e.time < settings.trash_since:
                 continue
             if now - e.time < settings.trash_days * 86400 or not _in_trash(e.trash_path):
                 continue
@@ -495,6 +508,7 @@ class View:
 
 def view() -> View:
     data = state()
+    watch.adopt()
     problem = repair()
     problems = dict(data["problems"]) | ({"run": problem} if problem else {})
     return View(asdict(load()), data["done"][::-1], problems, float(data.get("ran", 0) or 0))

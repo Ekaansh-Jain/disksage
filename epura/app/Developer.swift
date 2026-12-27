@@ -17,7 +17,9 @@ struct ModelsScreen: View {
 
   var body: some View {
     let shelves = Self.stores.compactMap { group, title, note -> (String, String, [Finding])? in
-      let rows = list.rows.filter { $0.mode == "library" && $0.group == group && list.matches($0) }
+      let rows = list.rows.filter {
+        $0.mode == "library" && $0.group == group && $0.tag != "store" && list.matches($0)
+      }
         .sorted { $0.size > $1.size }
       return rows.isEmpty ? nil : (title, rows.contains(where: \.canSelect) ? "" : note, rows)
     }
@@ -61,7 +63,10 @@ struct ModelsScreen: View {
     .toolbar { Checking(list: list) }
     .asks($confirming) { items in
       Confirm(
-        items: items, title: "Move \(plural(items.count, "model")) to the Trash?",
+        items: items,
+        title: items[0].tag == "store"
+          ? "Move \(items[0].name.prefix(1).lowercased() + items[0].name.dropFirst()) to the Trash?"
+          : "Move \(plural(items.count, "model")) to the Trash?",
         button: "Move to Trash",
         note: "Quit apps that are using them first. You can put them back from History.",
         name: { $0.name }, icon: { Icons.app($0.group) ?? $0.path }
@@ -79,11 +84,19 @@ struct ModelsScreen: View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 10) {
         RowIcon(path: Icons.app(rows[0].group) ?? (rows[0].group == "Ollama" ? "" : rows[0].path))
-        Title(title, note: note) {
-          Text(size(rows.reduce(0) { $0 + $1.size })).font(.headline).monospacedDigit()
+        let store = list.rows.first {
+          $0.tag == "store" && $0.group == rows[0].group && $0.canSelect
+        }
+        Title(title, note: store == nil ? note : "These share files, so they go together") {
+          if let store {
+            Button("Remove All") { confirming = [store] }.buttonStyle(Raised())
+              .disabled(list.isMoving([store]))
+          }
+          Text(size(store?.size ?? rows.reduce(0) { $0 + $1.size })).font(.headline)
+            .monospacedDigit()
         }
       }
-      Shelf(sizes: rows.map { Double($0.size) }) {
+      Shelf {
         ForEach(rows) { ModelTile(row: $0, list: list) }
       }
     }.padding(14).card()
@@ -94,16 +107,32 @@ private struct ModelTile: View {
   let row: Finding
   @ObservedObject var list: ListModel
   @State private var preview: URL?
+
+  /// What the file's name adds to the model's: "Q4_K_M" after the same words again.
+  static func extra(_ name: String, _ file: String) -> String {
+    let marks: Set<Character> = ["-", "_", ".", " "]
+    var words = name.lowercased().filter { !marks.contains($0) }
+    if words.hasSuffix("gguf") { words.removeLast(4) }
+    var rest = Substring(file)
+    for letter in words {
+      rest = rest.drop { marks.contains($0) }
+      guard rest.first?.lowercased() == String(letter) else { return file }
+      rest = rest.dropFirst()
+    }
+    let left = (String(rest) as NSString).deletingPathExtension.drop { marks.contains($0) }
+    return ["", "gguf", "safetensors"].contains(left.lowercased()) ? "" : String(left)
+  }
+
   var body: some View {
     let on = list.chosen.contains(row.id)
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 8) {
+      HStack(alignment: .top, spacing: 8) {
         if row.canSelect { Check(ids: [row.id], list: list, label: row.name) }
-        Text(row.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+        Text(row.name).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
       }
       Spacer(minLength: 8)
       HStack {
-        Text(row.date.map { ago($0) } ?? row.detail).foregroundStyle(.secondary).lineLimit(1)
+        Text(row.date.map { ago($0) } ?? Self.extra(row.name, row.detail)).foregroundStyle(.secondary).lineLimit(1)
         Spacer(minLength: 6)
         Text(size(row.size)).fontWeight(.semibold).monospacedDigit().fixedSize()
       }.font(.callout)
@@ -126,43 +155,43 @@ private struct ModelTile: View {
   }
 }
 
-/// Blocks on a shelf, each as wide as its share, and never too narrow to read.
+/// Blocks of one size, the same on every shelf: a wider one would look bigger
+/// on disk. A row is as tall as its tallest block.
 struct Shelf: Layout {
-  let sizes: [Double]
-  var least: CGFloat = 168
+  var least: CGFloat = 232
   var gap: CGFloat = 8
 
-  private func rows(_ width: CGFloat) -> [Range<Int>] {
-    let fit = max(1, Int((width + gap) / (least + gap)))
-    return stride(from: 0, to: sizes.count, by: fit).map { $0..<min($0 + fit, sizes.count) }
+  private func fit(_ width: CGFloat) -> (count: Int, each: CGFloat) {
+    let count = max(1, Int((width + gap) / (least + gap)))
+    return (count, (width - gap * CGFloat(count - 1)) / CGFloat(count))
   }
 
-  private func widths(_ range: Range<Int>, _ width: CGFloat) -> [CGFloat] {
-    let room = width - gap * CGFloat(range.count - 1)
-    let spare = max(0, room - least * CGFloat(range.count))
-    let all = max(1, range.reduce(0) { $0 + sizes[$1] })
-    return range.map { min(room, least + spare * CGFloat(sizes[$0] / all)) }
+  private func rows(_ width: CGFloat, _ subviews: Subviews) -> [(Range<Int>, CGFloat)] {
+    let (fit, each) = fit(width)
+    return stride(from: 0, to: subviews.count, by: fit).map { start in
+      let line = start..<min(start + fit, subviews.count)
+      let tall = line.map { subviews[$0].sizeThatFits(.init(width: each, height: nil)).height }.max()
+      return (line, tall ?? 0)
+    }
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let width = max(least, proposal.width ?? 600)
-    let tall = subviews.map { $0.sizeThatFits(.init(width: least, height: nil)).height }.max() ?? 0
-    let count = CGFloat(rows(width).count)
-    return CGSize(width: width, height: count * tall + max(0, count - 1) * gap)
+    let lines = rows(width, subviews)
+    let tall = lines.reduce(0) { $0 + $1.1 }
+    return CGSize(width: width, height: tall + CGFloat(max(0, lines.count - 1)) * gap)
   }
 
   func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
-    let lines = rows(bounds.width)
-    let tall = (bounds.height - gap * CGFloat(lines.count - 1)) / CGFloat(max(1, lines.count))
+    let each = fit(bounds.width).each
     var y = bounds.minY
-    for line in lines {
+    for (line, tall) in rows(bounds.width, subviews) {
       var x = bounds.minX
-      for (index, width) in zip(line, widths(line, bounds.width)) where index < subviews.count {
-        subviews[index].place(
-          at: CGPoint(x: x, y: y), proposal: .init(width: width, height: tall))
-        x += width + gap
+      for index in line {
+        subviews[index].place(at: CGPoint(x: x, y: y), proposal: .init(width: each, height: tall))
+        x += each + gap
       }
       y += tall + gap
     }
@@ -190,6 +219,7 @@ struct EnvironmentsScreen: View {
           ? (folder == NSHomeDirectory() ? "Home folder" : short(folder)) : name
       },
       note: { ($0.path as NSString).lastPathComponent },
+      amount: { size($0.size) },  // a missing one would move the rest of its row
       icon: { ($0.path as NSString).deletingLastPathComponent })
   }
 
@@ -282,7 +312,7 @@ struct EnvironmentsScreen: View {
           Row(row: row, list: list, style: style) {
             if row.detail.hasPrefix("nothing here lists") {
               Label("No requirements file", systemImage: "exclamationmark.triangle").font(.callout)
-                .foregroundStyle(Color.look).lineLimit(1)
+                .foregroundStyle(Color.look).lineLimit(1).fixedSize()
             }
             if !row.blocked.isEmpty {
               Label(
@@ -345,7 +375,8 @@ struct ProjectsScreen: View {
 
   private var style: RowStyle {
     RowStyle(
-      title: { $0.name }, note: { sentence($0.detail) }, warns: { !Self.fine($0.detail) })
+      title: { $0.name }, note: { sentence($0.detail) }, warns: { !Self.fine($0.detail) },
+      amount: { size($0.size) })
   }
 
   var body: some View {
@@ -408,7 +439,7 @@ struct ProjectsScreen: View {
         LazyVStack(spacing: 2) {
           ForEach(rows) { row in
             Row(row: row, list: list, style: style, ticks: false) {
-              if parts(row, "Build files").contains(where: { $0.blocked == "Synced across devices" }) {
+              if row.tag == "icloud" {
                 Image(systemName: "cloud").foregroundStyle(.secondary).help("In iCloud")
               }
               if !row.blocked.isEmpty {
@@ -584,7 +615,8 @@ struct ToolsScreen: View {
   }
 
   private func dockerCard(_ rows: [Finding]) -> some View {
-    let off = !(list.summaries["docker"] ?? "").isEmpty
+    // Empty words mean it answered. None at all: it couldn't be asked.
+    let off = list.summaries["docker"] != ""
     let here = FileManager.default.fileExists(atPath: "/Applications/Docker.app")
     let sorts = Self.sorts.enumerated().map { index, sort in
       (sort, rows.filter { Self.sort($0) == index })
@@ -655,7 +687,8 @@ struct ToolsScreen: View {
             HStack(alignment: .top) {
               VStack(alignment: .leading, spacing: 2) {
                 Text(title(row)).fontWeight(.semibold)
-                Text(sentence(row.detail)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text(sentence(row.detail, after: title(row))).font(.callout)
+                  .foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
               }
               Spacer(minLength: 6)
               Button("Run") { confirming = [row] }.buttonStyle(Raised())

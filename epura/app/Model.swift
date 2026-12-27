@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum Place: String, CaseIterable, Identifiable {
   case overview, map, cleanup, downloads, apps, compress
@@ -42,6 +43,10 @@ enum Place: String, CaseIterable, Identifiable {
   }
 }
 
+extension Notification.Name {
+  static let exclusions = Notification.Name("EpuraExclusions")  // the list in Settings changed
+}
+
 /// What the Settings window stores and every scan is asked with.
 enum Defaults {
   static let minimum = "minimumMB"
@@ -51,6 +56,12 @@ enum Defaults {
   static let hidden = "lookInHiddenFolders"
   static let apps = "lookInAppFolders"
   static let drives = "lookOnDrives"
+
+  /// What decides which things are big enough to list.
+  static var sizes: String {
+    [minimum, large, duplicate].map { "\(UserDefaults.standard.integer(forKey: $0))" }
+      .joined(separator: " ")
+  }
 
   /// The places Epura skips when it looks for projects, that you turned on.
   static var places: [String] {
@@ -175,6 +186,9 @@ enum Ladder {
   @Published private(set) var applying = false
   @Published private(set) var progress = Progress()
   @Published private(set) var updated: Date?
+  @Published private(set) var looked = false  // there's an answer, now or from last time
+  @Published private(set) var notice = ""
+  private(set) var whole: [Finding] = []  // what the whole disk had, while a folder is shown
   @Published var problem = ""
   @Published var outcome: Outcome?
   @Published private(set) var told = ""  // the outcome in words
@@ -192,6 +206,8 @@ enum Ladder {
   var onApply: () -> Void = {}  // once, right after something was done
   private var touched = false
   private var fresh = false
+  private var sized = ""  // the size settings it was last asked with
+  var extra: [String: Any] = [:]  // what else its requests say
   private var task: Task<Void, Never>?
 
   /// What one confirmation covered.
@@ -217,13 +233,17 @@ enum Ladder {
     if let (saved, date) = Remembered.load([String: Report].self, name) {
       show(modes.compactMap { mode in saved[mode].map { (mode, $0) } })
       updated = date
+      looked = true
     }
   }
 
   var selected: [Finding] { rows.filter { chosen.contains($0.id) } }
   var selectedBytes: Int64 { rows.reduce(0) { chosen.contains($1.id) ? $0 + $1.size : $0 } }
   var focused: Finding? { focus.flatMap { id in rows.first { $0.id == id } } }
-  var first: Bool { rows.isEmpty && busy }
+  /// Nothing to show yet. Until it has looked, "nothing found" would be a guess.
+  var first: Bool { rows.isEmpty && (busy || !looked) }
+  /// The whole disk's list, also while only one folder is shown.
+  var everything: [Finding] { root.isEmpty ? rows : whole }
 
   func matches(_ row: Finding) -> Bool {
     query.isEmpty
@@ -244,10 +264,26 @@ enum Ladder {
   }
 
   /// Look once per launch. After that only when asked, or after a change.
-  func appear() { if !fresh && !busy { load() } }
+  func appear() {
+    if (!fresh && !busy) || (scans && fresh && sized != Defaults.sizes) { load() }
+  }
+
+  /// What's shown is out of date: look again the next time it's opened.
+  func expire() { fresh = false }
+
+  /// Only one folder, or everything again.
+  func look(in folder: String) {
+    guard !applying, folder != root else { return }
+    root = folder
+    touched = false
+    focus = nil
+    chosen = []
+    rows = folder.isEmpty ? whole : []
+    load()
+  }
 
   private func request(_ mode: String) -> Request {
-    var values: [String: Any] = scans ? Defaults.scan : [:]
+    var values: [String: Any] = scans ? Defaults.scan : extra
     if !root.isEmpty { values["root"] = root }
     if mode == "manage" { values["places"] = Defaults.places }
     return Request(mode, values)
@@ -255,8 +291,10 @@ enum Ladder {
 
   private func show(_ reports: [(String, Report)]) {
     var all: [Finding] = []
+    // A part that couldn't be read says nothing, not what it said last time.
+    summaries = Dictionary(reports.map { ($0, $1.summary) }) { $1 }
+    notice = reports.first?.1.notice ?? ""
     for (mode, report) in reports {
-      summaries[mode] = report.summary
       all += report.rows.map { row in
         var row = row
         row.mode = mode
@@ -266,6 +304,7 @@ enum Ladder {
     let able = Set(all.filter(\.canSelect).map(\.id))
     withAnimation(.settle) {
       rows = all
+      if root.isEmpty { whole = all }
       chosen =
         touched ? chosen.intersection(able) : Set(all.filter { $0.safe && $0.canSelect }.map(\.id))
       if let focus, !all.contains(where: { $0.id == focus }) { self.focus = nil }
@@ -277,6 +316,7 @@ enum Ladder {
     task?.cancel()
     busy = true
     fresh = true
+    sized = Defaults.sizes
     problem = ""
     progress = Progress()
     let streaming = rows.isEmpty
@@ -310,6 +350,7 @@ enum Ladder {
         found.sort { modes.firstIndex(of: $0.0)! < modes.firstIndex(of: $1.0)! }
         show(found)
         updated = Date()
+        looked = true
         if root.isEmpty {
           Remembered.save(Dictionary(uniqueKeysWithValues: found), name)
         }
@@ -318,6 +359,7 @@ enum Ladder {
       } catch {
         guard !Task.isCancelled else { return }
         if !(error is CancellationError) { problem = error.localizedDescription }
+        looked = true
         busy = false
       }
     }
@@ -429,6 +471,7 @@ enum Ladder {
       progress.done = finished
       withAnimation(.settle) {
         rows.removeAll { row in out.contains { $0.id == row.id } }
+        whole.removeAll { row in out.contains { $0.path == row.path && $0.mode == row.mode } }
         moving.subtract(batch.items.map(\.id))
       }
     }
@@ -486,6 +529,7 @@ enum Ladder {
   private var again = false  // something was removed while a scan was under way
   private var last: DiskMap?  // its folders may still be on screen for a moment
   var onDone: ([String: Any]) -> Void = { _ in }
+  var onMove: () -> Void = {}  // right before another folder is opened
 
   init() {
     if let (saved, _) = Remembered.load([Int: Int64].self, "kinds") {
@@ -576,6 +620,11 @@ enum Ladder {
       }
       last = map
       map = next
+      // Two maps at once is a lot of memory for one that nobody sees.
+      Task {
+        try? await Task.sleep(nanoseconds: 5_000_000_000)
+        if last !== map { last = nil }
+      }
     }
     version += 1
     withAnimation(.settle) { sizes = next.sizes }
@@ -589,9 +638,46 @@ enum Ladder {
     else {
       return
     }
+    let next = node.parent == nil ? nil : node
+    guard next !== focus else { return }
+    onMove()
+    hover = nil
+    focus = next
+    version += 1
+  }
+
+  /// Back to a place it was at before.
+  func jump(_ trail: [Int]) {
+    guard let map, !scanning else { return }
+    let node = map.place(at: trail)
     hover = nil
     focus = node.parent == nil ? nil : node
     version += 1
+  }
+
+  /// The folder at a path, or the one around it. False when the map hasn't got it.
+  func show(_ path: String) -> Bool {
+    guard let map, !scanning, var node = map.node(at: path) else { return false }
+    while node.kids.isEmpty, let above = node.parent { node = above }
+    jump(DiskMap.trail(to: node))
+    return true
+  }
+
+  /// Something was moved to the Trash. It leaves the map now, and a new scan
+  /// checks the numbers after.
+  func took(_ path: String) {
+    guard let map, let node = map.node(at: path), node.path == path else { return update() }
+    var next = focus
+    while let current = next {
+      if current === node { focus = node.parent }
+      next = current.parent
+    }
+    withAnimation(.settle) {
+      map.drop(node)
+      sizes = map.sizes
+      version += 1
+    }
+    update()
   }
 
   /// One step in. A folder that holds only one other folder isn't worth a stop.
@@ -603,16 +689,32 @@ enum Ladder {
     zoom(node)
   }
 
-  func up() {
-    guard let focus else { return }
-    var above = focus.parent
+  /// The folder one step out, past ones that hold only one other.
+  var above: Node? {
+    var above = focus?.parent
     while let node = above, node.parent != nil, node.kids.count == 1 { above = node.parent }
-    zoom(above)
+    return above
   }
+
+  func up() { zoom(above) }
 }
 
 @MainActor final class AppModel: ObservableObject {
-  @Published var place: Place? = .overview
+  @Published var place: Place? = .overview {
+    didSet {
+      // ⌘-click in the sidebar would leave nothing chosen.
+      guard let place else { return self.place = oldValue ?? .overview }
+      if let oldValue, oldValue != place { leave(oldValue) }
+    }
+  }
+  /// Where you were, for Back and Forward. In the map every folder is a stop.
+  struct Stop: Equatable {
+    let place: Place
+    var trail: [Int] = []
+  }
+  @Published private(set) var past: [Stop] = []
+  @Published private(set) var ahead: [Stop] = []
+  private var travelling = false
   @Published private(set) var disk = Disk.now()
   @Published private(set) var growth: Report?
   let map = MapModel()
@@ -627,6 +729,10 @@ enum Ladder {
   let tools = ListModel("tools", ["tools", "docker", "xcode"])
   let history = ListModel("history", ["history", "restore"])
   let trash = ListModel("trash", ["trash"])
+  let item = ListModel("item", ["item"])  // the one thing picked on the map
+  @Published var picked: [Finding] = []  // the same, waiting for a yes
+  @Published var refused: Finding?  // or why it can't go
+  @Published private(set) var expanding: Set<String> = []  // on their way to the usual way
   @Published var sortingShown = true  // which half of Downloads is open
   @Published var emptying = false  // the "Empty the Trash?" question
   private var started = false
@@ -635,7 +741,20 @@ enum Ladder {
   init() {
     growth = Remembered.load(Report.self, "growth")?.0
     map.onDone = { [weak self] snapshot in self?.compare(snapshot) }
-    for list in [cleanup, downloads, sorting, apps, projects, compress, models, tools] {
+    map.onMove = { [weak self] in self?.leave(.map) }
+    item.onApply = { [weak self] in
+      guard let self, self.item.outcome?.done.isEmpty == false,
+        let path = self.item.extra["value"] as? String
+      else { return }
+      self.stale = false
+      self.map.took(path)
+      self.cleanup.load()
+    }
+    NotificationCenter.default.addObserver(forName: .exclusions, object: nil, queue: .main) {
+      [weak self] _ in
+      Task { @MainActor in self?.excluded() }
+    }
+    for list in [cleanup, downloads, sorting, apps, projects, compress, models, tools, item] {
       list.onChange = { [weak self, weak list] in
         self?.disk = Disk.now()
         if list?.outcome != nil {
@@ -671,6 +790,7 @@ enum Ladder {
   var unfinished: Int {
     [
       cleanup, downloads, sorting, moves, apps, projects, compress, models, tools, history, trash,
+      item,
     ].reduce(0) { $0 + $1.moving.count }
   }
 
@@ -684,6 +804,28 @@ enum Ladder {
     sorting.appear()
     trash.appear()
     map.open()
+    // Overview has a line for these two as well. The first time, they're looked
+    // at once everything else is done, one after the other.
+    Task {
+      for list in [projects, compress] where !list.looked {
+        while cleanup.busy || map.scanning || projects.busy {
+          try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        list.appear()
+      }
+    }
+  }
+
+  /// The Trash changes all the time, so its size is looked at again on the way.
+  func askToEmpty() {
+    trash.load()
+    emptying = true
+  }
+
+  func empty() {
+    list(place)?.outcome = nil
+    moves.outcome = nil
+    trash.apply(trash.rows.filter(\.canSelect))
   }
 
   func arrive(_ place: Place) {
@@ -726,6 +868,84 @@ enum Ladder {
 
   func go(_ place: Place) { withAnimation(.settle) { self.place = place } }
 
+  // MARK: Back and Forward
+
+  private func here(_ place: Place) -> Stop {
+    Stop(place: place, trail: place == .map ? DiskMap.trail(to: map.focus) : [])
+  }
+
+  private func leave(_ place: Place) {
+    guard !travelling else { return }
+    left(here(place))
+  }
+
+  private func left(_ stop: Stop) {
+    if past.last != stop { past = past.suffix(49) + [stop] }
+    ahead = []
+  }
+
+  private func travel(to stop: Stop) {
+    travelling = true
+    if stop.place == .map { withAnimation(.settle) { map.jump(stop.trail) } }
+    go(stop.place)
+    travelling = false
+  }
+
+  func back() {
+    guard let stop = past.popLast() else { return }
+    ahead.append(here(place ?? .overview))
+    travel(to: stop)
+  }
+
+  func forward() {
+    guard let stop = ahead.popLast() else { return }
+    past.append(here(place ?? .overview))
+    travel(to: stop)
+  }
+
+  /// One place on the map, from another screen. One Back returns there.
+  func show(_ kind: Kind) {
+    let from = place ?? .overview
+    guard let node = map.map?.kinds[kind] else { return go(.map) }
+    if from != .map { leave(from) }
+    travelling = from != .map
+    map.enter(node)
+    go(.map)
+    travelling = false
+  }
+
+  func show(_ path: String) {
+    let stop = here(place ?? .overview)
+    guard map.show(path) else { return reveal(path) }
+    left(stop)
+    travelling = true
+    go(.map)
+    travelling = false
+  }
+
+  // MARK: One thing from the map
+
+  /// Asks the engine about it first: it knows what must stay.
+  func pick(_ node: Node) {
+    guard let path = node.path, !item.applying, !item.busy else { return }
+    item.outcome = nil
+    item.extra = ["value": path, "size": node.total]
+    Task {
+      do {
+        let row = try await Engine.report(Request("item", item.extra)).rows.first
+        guard let row else { throw EngineError("“\(node.name)” isn’t there any more.") }
+        if row.canSelect { picked = [row] } else { refused = row }
+      } catch { item.problem = error.localizedDescription }
+    }
+  }
+
+  /// Exclusions changed: what's offered now may be wrong.
+  private func excluded() {
+    for list in [downloads, sorting, moves, apps, projects, compress, models] { list.expire() }
+    cleanup.load()
+    if place != .cleanup { list(place)?.load() }
+  }
+
   private func compare(_ snapshot: [String: Any]) {
     disk = Disk.now()
     Task {
@@ -750,7 +970,9 @@ enum Ladder {
 
   /// Store something compressed the ordinary way again.
   func expand(_ path: String) {
+    guard expanding.insert(path).inserted else { return }
     Task {
+      defer { expanding.remove(path) }
       do {
         let request = Request("expand", ["root": path])
         let rows = try await Engine.report(request).rows.filter { $0.canSelect && $0.path == path }
@@ -772,11 +994,35 @@ enum Ladder {
     }
   }
 
+  /// Rows for a spreadsheet. A name that starts like a formula stays a name.
+  static func table(_ rows: [Finding]) -> String {
+    func cell(_ text: String) -> String {
+      let plain = "=+-@\t\r".contains(text.first ?? " ") ? "'" + text : text
+      return "\"" + plain.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+    let lines = rows.map { row in
+      [
+        cell(row.name), cell(row.group), "\(row.size)", cell(row.path),
+        cell(row.blocked.isEmpty ? row.detail : row.blocked),
+        cell(row.date?.formatted(.iso8601) ?? ""),
+      ].joined(separator: ",")
+    }
+    return (["Name,Group,Bytes,Path,Note,Date"] + lines).joined(separator: "\r\n") + "\r\n"
+  }
+
   func export() {
-    guard let list = list(place) ?? Optional(cleanup) else { return }
+    guard let list = list(place) else { return }
     let panel = NSSavePanel()
-    panel.nameFieldStringValue = "Epura \(list.name).json"
+    panel.nameFieldStringValue = "Epura \((place ?? .cleanup).title).csv"
+    panel.allowedContentTypes = [.commaSeparatedText, .json]
+    panel.message = "Opens in Numbers or Excel. End the name with .json for JSON."
     guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard url.pathExtension == "json" else {
+      do { try Data(Self.table(list.rows).utf8).write(to: url, options: .atomic) } catch {
+        list.problem = error.localizedDescription
+      }
+      return
+    }
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
     do { try encoder.encode(list.rows).write(to: url, options: .atomic) } catch {

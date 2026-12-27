@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from argparse import Namespace
+from functools import partial
 from pathlib import Path
 
 from . import (
@@ -247,8 +248,14 @@ def blocked(item, nested):
         (p / ".git").exists() for p in (Path(item.path), *Path(item.path).parents)
     ):
         return "Git is unavailable. Cannot verify this repository."
-    if item.tracked or item.in_use:
-        return "Tracked by Git or currently in use"
+    if item.pinned:
+        return f"{os.path.basename(item.pinned)} needs this version"
+    if item.tracked:
+        return "Git tracks files in it"
+    if item.in_use:
+        # com.example.app says little to anyone.
+        name = "The app" if item.in_use.count(".") > 1 else item.in_use
+        return f"{name} is open. Quit it first."
     if safety.in_synced_folder(item.path):
         return "Synced across devices"
     if item.path in nested:
@@ -256,9 +263,12 @@ def blocked(item, nested):
     return ""
 
 
-def native_sizes(paths, stop, progress):
+def native_sizes(paths, stop, progress, shared=None):
     """Size folders with the window's own scanner, which reads whole folders in
-    one call. None when it isn't there or answers oddly: Python sizes them."""
+    one call. None when it isn't there or answers oddly: Python sizes them.
+
+    With `shared`, a size is only what removing the folder frees, and what stays
+    in use because files elsewhere share it goes in there, by path."""
     sizer = os.environ.get("EPURA_SIZER", "")
     if not os.path.isfile(sizer):
         return None
@@ -268,15 +278,19 @@ def native_sizes(paths, stop, progress):
         ) as job:
             json.dump({"paths": list(paths), "stop": sorted(stop)}, job.stdin)
             job.stdin.close()
-            sizes, files, size = None, 0, 0
+            sizes, files, size, rest = None, 0, 0, []
             for line in job.stdout:
                 data = json.loads(line)
                 if "sizes" in data:
-                    sizes = data["sizes"]
+                    sizes, rest = data["sizes"], data.get("shared", [])
                     break
                 progress.add(data["files"] - files, data["bytes"] - size)
                 files, size = data["files"], data["bytes"]
         if job.returncode == 0 and sizes and len(sizes) == len(paths):
+            rest = [int(n) for n in rest] or [0] * len(sizes)
+            if shared is None:
+                return [int(n) + r for n, r in zip(sizes, rest, strict=True)]
+            shared.update({p: r for p, r in zip(paths, rest, strict=True) if r})
             return [int(n) for n in sizes]
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -303,9 +317,11 @@ def save_hashes(hashes, paths):
         pass
 
 
-def findings(options, progress=None, only=None):
+def findings(options, progress=None, only=None, trouble=None):
     """Everything a scan offers. `only` re-checks just those paths, reading
-    them afresh: that's what runs right before anything is removed."""
+    them afresh: that's what runs right before anything is removed. What went
+    wrong without spoiling the list is added to `trouble`."""
+    shared = {}
     args = Namespace(
         root=options.get("root") or None,
         min_size=options.get("minimum", 20),
@@ -313,17 +329,27 @@ def findings(options, progress=None, only=None):
         big_size=options.get("large", 200),
         no_files=options.get("foldersOnly", False),
         only=only,
-        measure=native_sizes,
+        measure=partial(native_sizes, shared=shared),
+        shared=shared,
     )
     progress = progress or scan.ScanProgress()
     walk, folders = cli._scan_local(args, progress)
     unknown = classify.annotate_known(folders)
     if options.get("ai") and unknown:
         outcome = classify.annotate_with_ai(unknown)
-        if not outcome.ok:
-            raise ValueError(outcome.message)
+        if not outcome.ok and trouble is not None:
+            trouble.append(outcome.message)     # the list is as good without the names
     cli._flag_project_folders(folders)
     cli._flag_pinned(folders)
+    for item in folders:
+        rest = shared.get(item.path, 0)
+        if item.tier == "keep" or safety.in_synced_folder(item.path):
+            # Never removed, so its size is what it takes. (iCloud keeps a
+            # copy of its own of every file it syncs, sharing the same bytes.)
+            item.size += rest
+        elif rest > 50 * cli.MB:
+            item.why += (f"; another {classify.human(rest)} in it is shared with "
+                         "other folders and stays until they go too")
     files = walk.files
     hashes = None
     if only is None:

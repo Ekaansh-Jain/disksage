@@ -4,6 +4,34 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Added
+
+- Back and Forward on every screen of the Mac app (⌘[ and ⌘]). In the disk map each folder is a stop, and a button on the map itself leads out one folder.
+- Move something to the Trash right from the disk map, with a way back in History. What apps, tools, iCloud or Git still need is refused, with the reason.
+- Show in Disk Map, from any list and from what grew on the Overview.
+- Sort Apps by size, last use or name. ⌘F finds in any list. Lists export as a spreadsheet as well as JSON.
+- Remove all models of a store that shares files between them. Choose which sorting rule is checked first.
+
+### Fixed
+
+- An excluded file or folder also protects the folders around it, and Compress and shared packages leave it alone too.
+- Emptying the Trash automatically never counts what was put there before you turned it on.
+- Put Back no longer takes another file that has the same name in the Trash.
+- A pyenv version that a virtual environment runs on isn't offered.
+- Saving the AI settings keeps the key, and they open on what's saved.
+- An installer counts as used only when its whole name matches an app that's at least as new. Downloads still being written aren't called unfinished.
+- Sizes say what removing something really frees: files that share their bytes with others elsewhere aren't counted.
+- "Why isn't more free?" adds up to the disk, and History counts neither what's still in the Trash nor what was stored the normal way again.
+- Apps counts data that two apps use, and lists it with both. It used to be missing from the size.
+- Choosing a folder where there's nothing to clean or compress leaves a way back to the whole disk.
+- Clean Up still lists everything when the AI can't be reached, and looks again after its sizes or your exclusions change.
+- In Apps, green is what can go (caches) and amber what can't be downloaded again (saves and settings), as on every other screen. They were the other way around.
+- AI Models draws every model the same width: a small one could look bigger than a large one.
+- The Overview's main button leads to whatever makes the most room safely.
+- History always shows how many items and when, and long names keep their ending. Tick boxes in Downloads can be seen on white previews.
+- In a small window the Overview no longer cuts its words off. Names on the disk map stay inside their pieces and can be read in a light window.
+- The old monthly reminder from disksage is replaced by epura's.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

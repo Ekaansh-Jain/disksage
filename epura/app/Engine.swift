@@ -27,6 +27,7 @@ struct Report: Codable {
   let total, free: Int64
   let summary, home: String
   let series: [[Double]]
+  var notice: String?  // something to say beside a list that's still good
 }
 
 struct Request {
@@ -101,7 +102,10 @@ enum Engine {
     let rows = try await report(request).rows.filter {
       $0.canSelect && (path == nil || $0.name == path)
     }
-    guard let row = rows.first else { return }
+    guard let row = rows.first else {
+      if path == nil { return }
+      throw EngineError("Nothing changed. It may be on the list already.")
+    }
     let outcome = try await apply(request, ids: [row.id])
     if outcome.done.isEmpty { throw EngineError(outcome.problems.first ?? outcome.result) }
   }
@@ -111,11 +115,13 @@ enum Engine {
   {
     let process = Process()
     let task = Task.detached(priority: .userInitiated) {
-      try run(process, try request.data(), request.mode, onEvent)
+      try Task.checkCancellation()
+      return try run(process, try request.data(), request.mode, onEvent)
     }
     return try await withTaskCancellationHandler {
       try await task.value
     } onCancel: {
+      task.cancel()
       if process.isRunning { process.terminate() }
     }
   }
@@ -149,7 +155,11 @@ enum Engine {
     process.environment = env
     process.standardInput = input
     process.standardOutput = output
+    // An engine that stops early must not take the window with it.
+    _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
     try process.run()
+    // Cancelled in the moment before it started.
+    if Task.isCancelled { process.terminate() }
     try input.fileHandleForWriting.write(contentsOf: body)
     try input.fileHandleForWriting.close()
 
@@ -178,7 +188,11 @@ enum Engine {
     }
     handle(pending)
     process.waitUntilExit()
-    if process.terminationReason == .uncaughtSignal { throw CancellationError() }
+    if process.terminationReason == .uncaughtSignal {
+      // SIGTERM is this app changing its mind. Anything else went wrong.
+      guard process.terminationStatus != SIGTERM else { throw CancellationError() }
+      throw EngineError("Epura’s engine stopped unexpectedly. Try again.")
+    }
     guard process.terminationStatus == 0 else {
       throw EngineError(
         "Epura couldn’t finish. Check folder access in System Settings, or reinstall Epura if its files have moved."

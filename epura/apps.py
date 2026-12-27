@@ -18,8 +18,10 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 
 from . import compress, ignore, leftovers, safety
+from .classify import tilde
 from .leftovers import norm
 
 HOME = os.path.expanduser("~")
@@ -41,6 +43,7 @@ class Piece:
     kind: str               # CACHE or DATA
     size: int = 0
     shared: str = ""        # another installed app that uses it too
+    counts: bool = True     # in this app's size. Shared data is in one app's only
 
 
 @dataclass
@@ -54,6 +57,7 @@ class App:
     pieces: list[Piece] = field(default_factory=list)
     walled: list[str] = field(default_factory=list)   # kept behind macOS's privacy wall
     blocked: str = ""
+    open: bool = False
     cask: str = ""
 
     @property
@@ -222,7 +226,10 @@ def survey(measure=None, only: set[str] | None = None) -> list[App]:
     for app in found:
         for piece in app.pieces:
             others = [o for o in owners[piece.path] if o is not app]
-            piece.shared = others[0].name if others else ""
+            piece.counts = app is min(owners[piece.path], key=partial(_far, piece.path))
+            if others:
+                piece.shared = others[0].name if others[0].name != app.name else (
+                    f"The copy in {tilde(os.path.dirname(others[0].path))}")
     if only is not None:
         found = [a for a in found if a.path in only or any(p.path in only for p in a.pieces)]
     used, casks, open_now = _last_used([a.path for a in found]), _casks(), compress.running_apps()
@@ -233,6 +240,7 @@ def survey(measure=None, only: set[str] | None = None) -> list[App]:
         app.cask = casks.get(app.name.casefold(), "")
         app.walled = walled(app)
         app.blocked = why_not(app, open_now)
+        app.open = _is_open(app, open_now)
     if measure:
         spots = list(dict.fromkeys([a.path for a in found] +
                                    [p.path for a in found for p in a.pieces]))
@@ -244,12 +252,25 @@ def survey(measure=None, only: set[str] | None = None) -> list[App]:
     return found
 
 
+def _far(path: str, app: App):
+    """How far an app is from being the one a folder is named after."""
+    name = norm(os.path.basename(path))
+    return (name not in (norm(app.name), norm(app.id)),
+            not app.path.startswith("/Applications/"), app.path)
+
+
+def _is_open(app: App, open_now: set[str]) -> bool:
+    return any(p == app.path or p.startswith(app.path + os.sep) for p in open_now)
+
+
 def why_not(app: App, open_now: set[str]) -> str:
     if app.id.casefold() == EPURA:
         return "This is Epura. Drag it to the Trash yourself to remove it."
     if ignore.is_ignored(app.path):
         return "You excluded it in Settings"
-    if any(p == app.path or p.startswith(app.path + os.sep) for p in open_now):
+    if ignore.holds(app.path):
+        return "Something in it is excluded in Settings"
+    if _is_open(app, open_now):
         return "Open right now. Quit it first."
     return ""
 
@@ -257,12 +278,10 @@ def why_not(app: App, open_now: set[str]) -> str:
 def piece_blocked(piece: Piece) -> str:
     if piece.shared:
         return f"{piece.shared} uses this too"
-    ok, reason = safety.is_safe_to_trash(piece.path)
-    if not ok:
-        return reason[:1].upper() + reason[1:]
     if ignore.is_ignored(piece.path):
         return "You excluded it in Settings"
-    return ""
+    ok, reason = safety.is_safe_to_trash(piece.path)
+    return "" if ok else reason[:1].upper() + reason[1:]
 
 
 def remove(app: App) -> str:

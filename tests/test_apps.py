@@ -78,9 +78,9 @@ def test_a_folder_two_apps_use_is_offered_for_neither(mac):
     mac.app("Suite", "com.maker.one")
     mac.app("Suite", "com.maker.two", where="Old")
     mac.keeps("Application Support/Suite")
-    assert mac.found("Suite") == {"Application Support/Suite": "Suite"}
+    assert mac.found("Suite")["Application Support/Suite"].startswith("The copy in ")
     shared = [r for r in rows() if r["group"] == apps.DATA]
-    assert all(r["blocked"] == "Suite uses this too" and not r["action"] for r in shared)
+    assert all(r["blocked"].startswith("The copy in ") and not r["action"] for r in shared)
 
 
 def test_makers_and_common_names_never_match_a_whole_vendor_folder(mac):

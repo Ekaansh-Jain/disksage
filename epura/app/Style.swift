@@ -18,11 +18,15 @@ func plural(_ count: Int, _ one: String, _ many: String? = nil) -> String {
   "\(count.formatted()) \(count == 1 ? one : many ?? one + "s")"
 }
 
-func ago(_ date: Date) -> String {
-  if Date().timeIntervalSince(date) < 60 { return "just now" }
+private let relative: RelativeDateTimeFormatter = {
   let formatter = RelativeDateTimeFormatter()
   formatter.unitsStyle = .full
-  return formatter.localizedString(for: date, relativeTo: Date())
+  return formatter
+}()
+
+func ago(_ date: Date) -> String {
+  if Date().timeIntervalSince(date) < 60 { return "just now" }
+  return relative.localizedString(for: date, relativeTo: Date())
 }
 
 /// The engine's notes are written for a terminal: capitalize them, but not a
@@ -41,7 +45,8 @@ func sentence(_ text: String, after name: String = "") -> String {
 }
 
 func short(_ path: String) -> String {
-  path.hasPrefix(NSHomeDirectory() + "/") ? "~" + path.dropFirst(NSHomeDirectory().count) : path
+  path == NSHomeDirectory() ? "your home folder"
+    : path.hasPrefix(NSHomeDirectory() + "/") ? "~" + path.dropFirst(NSHomeDirectory().count) : path
 }
 
 extension Color {
@@ -115,7 +120,12 @@ struct Glass: NSViewRepresentable {
 
 /// The icon you'd recognize: the app a cache belongs to, or the file's own.
 @MainActor enum Icons {
-  private static var known: [String: NSImage] = [:]
+  /// The map alone can show thousands of files, so old ones make room.
+  private static let known: NSCache<NSString, NSImage> = {
+    let cache = NSCache<NSString, NSImage>()
+    cache.countLimit = 600
+    return cache
+  }()
   private static let apps: [String: String] = {
     var found: [String: String] = [:]
     for folder in [
@@ -131,14 +141,14 @@ struct Glass: NSViewRepresentable {
   }()
 
   static func icon(_ path: String) -> NSImage {
-    if let image = known[path] { return image }
+    if let image = known.object(forKey: path as NSString) { return image }
     let file = owner(path) ?? path
     // Already in the Trash: nothing there to ask, but no extension means folder.
     if !FileManager.default.fileExists(atPath: file) && (file as NSString).pathExtension.isEmpty {
       return NSWorkspace.shared.icon(for: .folder)
     }
     let image = NSWorkspace.shared.icon(forFile: file)
-    known[path] = image
+    known.setObject(image, forKey: path as NSString)
     return image
   }
 
@@ -288,7 +298,7 @@ struct Raised: ButtonStyle {
     @ViewBuilder let label: Label
     @State private var over = false
     var body: some View {
-      label.fontWeight(.medium).lineLimit(1)
+      label.fontWeight(.medium).lineLimit(1).fixedSize()
         .padding(.horizontal, 13).padding(.vertical, 5.5)
         .background(Color.primary.opacity(pressed ? 0.24 : over ? 0.18 : 0.12), in: Capsule())
         .contentShape(Capsule()).opacity(enabled ? 1 : 0.4)

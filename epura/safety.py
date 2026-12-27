@@ -6,7 +6,8 @@ unbreakable on purpose:
 
   1. Only ever act inside the user's home directory.
   2. Never touch a protected path (keychains, sandbox data, top-level folders,
-     cloud-synced folders, credentials) or anything inside a macOS package.
+     cloud-synced folders, credentials), anything inside a macOS package, or
+     anything you excluded, or a folder that holds something you excluded.
   3. Warn before removing a git repo that has unpushed or uncommitted work,
      or a folder whose files git tracks (that's source, not build output).
   4. Only caches that rebuild themselves (SAFE in the built-in list, never an
@@ -24,8 +25,8 @@ import subprocess
 import sys
 from fnmatch import fnmatch
 
-from . import icloud, tools, xattrs
-from .scan import is_package
+from . import icloud, ignore, tools, xattrs
+from .scan import is_package_at
 
 # Resolved, because every check below compares resolved paths (and so do the
 # protected paths built from it). If HOME sits behind a symlink (macOS temp
@@ -89,8 +90,8 @@ def _within_home(path: str) -> bool:
 def inside_package(path: str) -> bool:
     """True if any folder above `path` is a macOS package. A file inside a
     Photos library, an app or a Final Cut library is that app's data."""
-    parents = os.path.realpath(path).split(os.sep)[:-1]
-    return any(part and is_package(part) for part in parents)
+    parts = os.path.realpath(path).split(os.sep)
+    return any(is_package_at(os.sep.join(parts[:i])) for i in range(2, len(parts)))
 
 
 def is_safe_to_trash(path: str) -> tuple[bool, str]:
@@ -105,11 +106,15 @@ def is_safe_to_trash(path: str) -> tuple[bool, str]:
         return False, "this is your home directory"
     if real in PROTECTED_ROOTS:
         return False, "protected top-level folder"
-    if is_package(real) or inside_package(real):
+    if is_package_at(real) or inside_package(real):
         return False, "inside a macOS package (library, app or bundle)"
     for glob in PROTECTED_GLOBS:
         if fnmatch(real, glob) or fnmatch(path, glob):
             return False, "protected system/app data"
+    if ignore.is_ignored(path) or ignore.is_ignored(real):
+        return False, "you excluded it"
+    if ignore.holds(path):
+        return False, "holds something you excluded"
     return True, ""
 
 

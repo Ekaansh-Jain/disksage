@@ -99,6 +99,7 @@ class DownloadFile:
     group: str = OTHER
     original: str = ""           # copies only: the identical file that stays
     app: str = ""                # installers only: the installed app it matches
+    changed: float = 0.0         # last written to: a slow download may have started days ago
 
     @property
     def name(self) -> str:
@@ -192,19 +193,66 @@ def installed_apps(folders=APP_FOLDERS) -> dict[str, str]:
     return apps
 
 
+# What an installer's name adds to the app's own: which Mac, which version.
+_INSTALLER_WORDS = {
+    "mac", "macos", "macosx", "osx", "os", "darwin", "apple", "silicon", "intel", "arm", "aarch",
+    "amd", "x", "m", "chip", "bit", "universal", "installer", "install", "setup", "desktop", "app",
+    "full", "latest", "stable", "release", "final", "public", "production", "prod", "version",
+    "ver", "v", "build", "for", "signed", "notarized", "dmg", "pkg", "en", "us", "gb", "intl",
+}
+
+
+def _rest(stem: str, key: str) -> str | None:
+    """What follows an app's name in a file's name, or None if it isn't there."""
+    left = len(key)
+    for at, ch in enumerate(stem):
+        if not left:
+            return stem[at:]
+        left -= bool(_norm(ch))
+    return "" if not left else None
+
+
 def installer_for(name: str, apps: dict[str, str]) -> str:
     """The installed app an installer's file name belongs to, or ''.
     Docker.dmg → Docker, googlechrome.dmg → Google Chrome,
-    Cursor-darwin-arm64.dmg → Cursor."""
+    Cursor-darwin-arm64.dmg → Cursor. Only a version or a kind of Mac may
+    follow the name: ZoomInfo.dmg isn't Zoom's, docker-machine.pkg isn't Docker's."""
     stem, ext = os.path.splitext(name)
     if ext.lower() not in INSTALLER_SUFFIXES:
         return ""
-    stem = _norm(_COPY_NAME.sub("", stem))
+    stem = _COPY_NAME.sub("", stem)
     best = ""
     for key, app in apps.items():
-        if stem.startswith(key) and len(key) > len(_norm(best)):
+        if not _norm(stem).startswith(key) or len(key) <= len(_norm(best)):
+            continue
+        # InstallerFull is two words, and so is macOS14.
+        words = re.sub(r"([a-z])([A-Z])", r"\1 \2", _rest(stem, key) or "")
+        if {w.lower() for w in re.findall(r"[^\W\d_]+", words)} <= _INSTALLER_WORDS:
             best = app
     return best
+
+
+def _version(text: str) -> tuple[int, ...]:
+    found = re.search(r"\d+(?:\.\d+)+", text)
+    return tuple(int(n) for n in found.group().split(".")) if found else ()
+
+
+def installed_version(app: str, folders=APP_FOLDERS) -> str:
+    """The version of an installed app, or ''."""
+    for folder in folders:
+        try:
+            with open(os.path.join(folder, app + ".app", "Contents/Info.plist"), "rb") as fh:
+                return str(plistlib.load(fh).get("CFBundleShortVersionString") or "")
+        except Exception:
+            continue
+    return ""
+
+
+def _is_update(name: str, app: str, version: str) -> bool:
+    """True when the installer is for a newer version than the one installed:
+    you may not have run it yet."""
+    new, old = _version((_rest(name, _norm(app)) or "")), _version(version)
+    return bool(new and old) and new > old + (0,) * (len(new) - len(old))
 
 
 def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
@@ -244,7 +292,7 @@ def collect(root: str = DOWNLOADS) -> tuple[list[DownloadFile], int]:
         hosts = tuple(origins(entry.path))
         files.append(DownloadFile(entry.path, st.st_size, size_on_disk(st), added,
                                   last_opened(entry.path), short_site(hosts[0]) if hosts else "",
-                                  hosts))
+                                  hosts, changed=st.st_mtime))
     return files, folders
 
 
@@ -280,16 +328,17 @@ def _keeper(paths: list[str], by_path: dict[str, DownloadFile]) -> str:
 
 
 def classify(files: list[DownloadFile], apps: dict[str, str] | None = None,
-             now: float | None = None) -> list[DownloadFile]:
+             now: float | None = None, version_of=None) -> list[DownloadFile]:
     """Sort each file into a group, and order the list: the groups that start
     ticked first (biggest first), then everything else, least recently used
     first."""
     now = time.time() if now is None else now
-    apps = installed_apps() if apps is None else apps
+    if apps is None:
+        apps, version_of = installed_apps(), version_of or installed_version
     by_path = {f.path: f for f in files}
 
     for f in files:
-        if f.name.lower().endswith(PARTIAL_SUFFIXES) and now - f.added > PARTIAL_AFTER:
+        if f.name.lower().endswith(PARTIAL_SUFFIXES) and now - max(f.added, f.changed) > PARTIAL_AFTER:
             f.group = PARTIAL
 
     # Installers first: two copies of an installed app's installer can both
@@ -297,6 +346,8 @@ def classify(files: list[DownloadFile], apps: dict[str, str] | None = None,
     for f in files:
         if f.group == OTHER:
             f.app = installer_for(f.name, apps)
+            if f.app and version_of and _is_update(f.name, f.app, version_of(f.app)):
+                f.app = ""
             if f.app:
                 f.group = INSTALLED
 
@@ -307,6 +358,7 @@ def classify(files: list[DownloadFile], apps: dict[str, str] | None = None,
             if path != keep:
                 by_path[path].group = COPY
                 by_path[path].original = keep
+                by_path[path].on_disk = xattrs.frees(path, by_path[path].on_disk)
 
     order = {COPY: 0, INSTALLED: 1, PARTIAL: 2, OTHER: 3}
     return sorted(files, key=lambda f: (order[f.group],

@@ -28,7 +28,7 @@ struct Workspace: View {
         }
       }
       .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 30)
-      .navigationSplitViewColumnWidth(min: 210, ideal: 226, max: 280)
+      .navigationSplitViewColumnWidth(min: 244, ideal: 250, max: 300)
     } detail: {
       Detail()
     }
@@ -37,10 +37,13 @@ struct Workspace: View {
       minHeight: 600, idealHeight: 760, maxHeight: .infinity
     )
     .confirmationDialog("Empty the Trash?", isPresented: $app.emptying) {
-      Button("Empty Trash", role: .destructive) { app.trash.apply(app.trash.rows) }
+      Button("Empty Trash", role: .destructive) { app.empty() }
     } message: {
+      let bin = app.trash.rows.first
       Text(
-        "This erases everything in the Trash, including things Epura didn’t put there. You can’t undo it."
+        "This erases everything in the Trash"
+          + (bin.map { $0.part > 0 ? " (\(plural(Int($0.part), "item")), \(size($0.size)))" : "" } ?? "")
+          + ", including things Epura didn’t put there. You can’t undo it."
       )
     }
     .onAppear {
@@ -127,6 +130,9 @@ struct Detail: View {
     }
     .id(place).transition(.opacity)
     .background(Color.page.ignoresSafeArea())
+    .overlay(alignment: .bottom) {
+      if place != .history { Emptied(trash: app.trash) }
+    }
     .navigationTitle(place.title)
     .onAppear { app.arrive(place) }
     .onChange(of: place) { app.arrive($0) }
@@ -140,7 +146,7 @@ struct Detail: View {
       OverviewScreen(
         map: app.map, cleanup: app.cleanup, history: app.history, compress: app.compress,
         downloads: app.downloads, models: app.models, projects: app.projects)
-    case .map: MapScreen(model: app.map)
+    case .map: MapScreen(model: app.map, item: app.item)
     case .cleanup: CleanUpScreen(list: app.cleanup)
     case .downloads: DownloadsScreen(
         list: app.downloads, sorting: app.sorting, moves: app.moves)
@@ -155,8 +161,17 @@ struct Detail: View {
   }
 
   @ToolbarContentBuilder private func tools(_ place: Place) -> some ToolbarContent {
-    if place == .map {
-      ToolbarItem(placement: .navigation) { UpButton(model: app.map) }
+    ToolbarItemGroup(placement: .navigation) {
+      Button {
+        app.back()
+      } label: {
+        Label("Back", systemImage: "chevron.left")
+      }.disabled(app.past.isEmpty).help("Back (⌘[)")
+      Button {
+        app.forward()
+      } label: {
+        Label("Forward", systemImage: "chevron.right")
+      }.disabled(app.ahead.isEmpty).help("Forward (⌘])")
     }
     ToolbarItemGroup {
       Button {
@@ -168,14 +183,14 @@ struct Detail: View {
   }
 }
 
-struct UpButton: View {
-  @ObservedObject var model: MapModel
+/// How emptying the Trash is going, wherever it was asked for. History has a
+/// place of its own for it; here it sits above the screen's own bar.
+private struct Emptied: View {
+  @ObservedObject var trash: ListModel
   var body: some View {
-    Button {
-      model.up()
-    } label: {
-      Label("Back", systemImage: "chevron.left")
-    }.disabled(model.focus == nil).keyboardShortcut("[").help("Out one folder (Esc)")
+    if trash.applying || trash.outcome != nil {
+      ActionBar(list: trash, items: [], verb: "") { _ in }.padding(.bottom, 58)
+    }
   }
 }
 
@@ -208,10 +223,18 @@ struct EpuraApp: App {
           Button("Scan Again") { app.refresh() }.keyboardShortcut("r")
           Button("Clean Up Another Folder…") { chooseFolder() }.keyboardShortcut("o")
           Button("Export List…") { app.export() }.keyboardShortcut("e")
+            .disabled(app.list(app.place) == nil)
           Divider()
-          Button("Empty Trash…") { app.emptying = true }.disabled(app.trash.rows.isEmpty)
+          Button("Empty Trash…") { app.askToEmpty() }
+            .disabled(!app.trash.rows.contains(where: \.canSelect))
+        }
+        CommandGroup(after: .textEditing) {
+          Button("Find") { find() }.keyboardShortcut("f").disabled(app.list(app.place) == nil)
         }
         CommandGroup(before: .sidebar) {
+          Button("Back") { app.back() }.keyboardShortcut("[").disabled(app.past.isEmpty)
+          Button("Forward") { app.forward() }.keyboardShortcut("]").disabled(app.ahead.isEmpty)
+          Divider()
           ForEach(Place.allCases) { place in
             Button(place.title) { app.place = place }
               .keyboardShortcut(KeyEquivalent(place.key))
@@ -231,8 +254,13 @@ struct EpuraApp: App {
     panel.canChooseFiles = false
     guard panel.runModal() == .OK, let url = panel.url else { return }
     app.place = .cleanup
-    app.cleanup.root = url.path
-    app.cleanup.load()
+    app.cleanup.look(in: url.path)
+  }
+
+  /// The search field is in the toolbar, where ⌘F doesn't find it by itself.
+  private func find() {
+    let items = NSApp.keyWindow?.toolbar?.items ?? []
+    items.compactMap { $0 as? NSSearchToolbarItem }.first?.beginSearchInteraction()
   }
 }
 

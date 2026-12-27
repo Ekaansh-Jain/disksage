@@ -264,7 +264,7 @@ def _restore(name: str, con) -> int:
         _echo(f"{_short(e.path)} is already there.")
         return 0
     run = history.Run("projects --restore")
-    if e.trash_path and os.path.lexists(e.trash_path):
+    if e.in_trash():
         history.restore(e, run)
         _echo(f"Put back {_short(e.path)} from the Trash.")
         return 0

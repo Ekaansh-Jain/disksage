@@ -191,6 +191,19 @@ def install(every: str = "month", agent: str | None = None) -> tuple[bool, str]:
     return True, agent
 
 
+def adopt() -> None:
+    """Take over a reminder set up under epura's old name, which would go on
+    starting the old version."""
+    if not os.path.exists(OLD_AGENT):
+        return
+    if os.path.exists(AGENT):
+        _remove(OLD_LABEL, OLD_AGENT)       # both would notify
+        return
+    every = status(OLD_AGENT).every
+    if every and not install(every)[0] and os.path.exists(AGENT):
+        os.remove(AGENT)                    # not taken over: the old one stays the only one
+
+
 def uninstall(agent: str | None = None) -> bool:
     """Unload and remove the LaunchAgent. True if there was one."""
     if agent is not None:

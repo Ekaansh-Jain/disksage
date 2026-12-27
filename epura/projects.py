@@ -191,6 +191,16 @@ def kept_envs() -> list[str]:
     return found
 
 
+def tool_envs() -> list[str]:
+    """Every virtualenv kept away from its project, and the ones pipx and uv
+    make for the tools they install. For seeing what runs on what: excluded
+    ones count too, because they'd break all the same."""
+    places = (*_ENV_PLACES, ".local/pipx/venvs", ".local/share/pipx/venvs",
+              "Library/Application Support/pipx/venvs", ".local/share/uv/tools")
+    return [env for place in places if place
+            for env in glob.glob(os.path.join(HOME, place, "*")) if kinds.is_env(env)]
+
+
 # Places skipped unless you ask, because tools and apps fill them with parts of
 # their own that look like projects.
 PLACES = ("hidden", "apps", "drives")

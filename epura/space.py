@@ -324,9 +324,10 @@ class Report:
         return max(0, self.volumes["data"] - sum(p.size for p in self.places))
 
 
-def report(on_place=None) -> Report:
+def report(on_place=None, places: list[Place] | None = None) -> Report:
+    """Everything `why` says. `places` are sizes somebody just measured."""
     from .safety import in_synced_folder
     return Report(capacity(), local_snapshots(), trash_info(), tools.docker_report(),
                   simulator_runtimes(),
                   any(in_synced_folder(os.path.join(HOME, d)) for d in ("Desktop", "Documents")),
-                  volumes(), measure_places(on_place))
+                  volumes(), measure_places(on_place) if places is None else places)

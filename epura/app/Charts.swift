@@ -294,17 +294,28 @@ struct RingCanvas: View, Animatable {
         let around: Double = (arc.end - arc.start) * 2 * .pi * middle
         let deep: Double = outer - inner
         let text = context.resolve(
-          Text(name).font(.caption.weight(.semibold)).foregroundColor(.white))
+          Text(name).font(.caption.weight(.semibold))
+            // Deeper rings are pale in a light window.
+            .foregroundColor(scheme == .light && arc.shade > 0.15 ? .black.opacity(0.75) : .white))
         let fits = text.measure(in: CGSize(width: 400, height: 40))
         let across = abs(cos(angle))
         let along = abs(sin(angle))
-        let wide: Double = along * around + across * deep
-        let tall: Double = across * around + along * deep
-        guard fits.width + 8 < wide, fits.height + 4 < tall else { continue }
+        let place = CGPoint(x: center.x + cos(angle) * middle, y: center.y + sin(angle) * middle)
         context.opacity = lit == nil || lit == id ? 1 : 0.45
-        context.draw(
-          text,
-          at: CGPoint(x: center.x + cos(angle) * middle, y: center.y + sin(angle) * middle))
+        // Level, if every corner of the word stays inside its own piece.
+        if fits.width * across + fits.height * along + 4 < deep,
+          fits.width * along + fits.height * across + 6 < around
+        {
+          context.draw(text, at: place)
+          continue
+        }
+        // Otherwise along the ring, never upside down, if the curve leaves room.
+        let bend: Double = fits.width * fits.width / (8 * max(inner, 1))
+        guard fits.width + 12 < around, fits.height + bend < deep else { continue }
+        var turned = context
+        turned.translateBy(x: place.x, y: place.y)
+        turned.rotate(by: .radians(sin(angle) > 0.02 ? angle - .pi / 2 : angle + .pi / 2))
+        turned.draw(text, at: .zero)
       }
     }
   }
@@ -323,6 +334,7 @@ struct Sunburst: View {
   let version: Int
   let slices: [Slice]
   let focus: Node
+  var remove: (Node) -> Void = { _ in }
   @State private var from: [ArcID: Arc] = [:]
   @State private var to: [ArcID: Arc] = [:]
   @State private var t = 1.0
@@ -342,7 +354,10 @@ struct Sunburst: View {
         VStack(spacing: 2) {
           Text(size(lit?.size ?? focus.total)).font(.title2.weight(.semibold)).monospacedDigit()
             .lineLimit(1).minimumScaleFactor(0.6)
-          Text(model.scanning ? "Scanning…" : lit?.name ?? focus.name)
+          Text(
+            model.scanning
+              ? "Scanning…"
+              : lit?.name ?? (focus.parent == nil ? "used on " : "") + focus.name)
             .font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
           if focus.parent != nil && lit == nil && !model.scanning {
             Image(systemName: "chevron.up").font(.caption2.weight(.bold)).foregroundStyle(.tertiary)
@@ -364,7 +379,11 @@ struct Sunburst: View {
       .onTapGesture { point in
         if let hit = slice(at: point, geo.size) {
           if let node = hit.node {
-            if node.isFile, let path = node.path { reveal(path) } else { model.enter(node) }
+            if node.isFile || node.kids.isEmpty, let path = node.path {
+              reveal(path)
+            } else {
+              model.enter(node)
+            }
           }
         } else {
           model.up()
@@ -375,6 +394,8 @@ struct Sunburst: View {
           Text(node.name)
           Button("Show in Finder") { reveal(path) }
           Button("Copy Path") { copy(path) }
+          Divider()
+          Button("Move to Trash…") { remove(node) }
         }
       }
     }

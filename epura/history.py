@@ -25,6 +25,7 @@ import os
 import time
 from dataclasses import dataclass, field
 
+from . import xattrs
 from .models import STATE_DIR
 
 HISTORY_FILE = os.path.join(STATE_DIR, "history.jsonl")
@@ -48,6 +49,18 @@ class Entry:
     @property
     def undoable(self) -> bool:
         return self.action in UNDOABLE and bool(self.trash_path)
+
+
+    def in_trash(self) -> bool:
+        """True while the very thing Epura put in the Trash is still there.
+        Another file with its name may have taken its place since."""
+        if not self.trash_path or not os.path.lexists(self.trash_path):
+            return False
+        if self.trash_id:
+            return file_id(self.trash_path) == self.trash_id
+        # Written before ids were kept: what got there later is something else.
+        added = xattrs.added_time(self.trash_path)
+        return added is None or not self.time or added <= self.time + 60
 
 
 _count = itertools.count()
@@ -125,14 +138,14 @@ class RunSummary:
         nothing in their old place."""
         back = self.restored()
         return [e for e in self.items if e.undoable and e.path not in back
-                and os.path.lexists(e.trash_path) and not os.path.lexists(e.path)]
+                and e.in_trash() and not os.path.lexists(e.path)]
 
     def blocked(self) -> list[Entry]:
         """Items still in the Trash that can't go back: something new is in
         their old place, and undo never overwrites it."""
         back = self.restored()
         return [e for e in self.items if e.undoable and e.path not in back
-                and os.path.lexists(e.trash_path) and os.path.lexists(e.path)]
+                and e.in_trash() and os.path.lexists(e.path)]
 
 
 def runs() -> list[RunSummary]:
@@ -149,6 +162,8 @@ def restore(entry: Entry, run: Run) -> None:
     """Move a trashed item back where it was. Raises OSError if it can't."""
     if os.path.lexists(entry.path):
         raise FileExistsError(f"something is already at {entry.path}")
+    if not entry.in_trash():
+        raise FileNotFoundError("It’s no longer in the Trash")
     os.makedirs(os.path.dirname(entry.path), exist_ok=True)
     os.rename(entry.trash_path, entry.path)
     run.record("restored", entry.path, entry.bytes, entry.label)

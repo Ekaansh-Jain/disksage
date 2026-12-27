@@ -71,6 +71,7 @@ private struct FilesView: View {
     var size: Int64 { rows.reduce(0) { $0 + $1.size } }
   }
 
+  private static let older = "Older downloads"
   private static let families: [(String, Set<String>)] = [
     ("Documents", ["PDF", "Document", "Slides", "Spreadsheet"]),
     ("Photos, media", ["Image", "Video", "Audio"]), ("Archives", ["Archive", "Installer"]),
@@ -87,11 +88,14 @@ private struct FilesView: View {
     }
     let plain = rows.filter { !["copy", "installed", "partial"].contains($0.tag) }
     let recent = plain.filter { ($0.date ?? Date()) >= old }
+    let past = plain.filter { ($0.date ?? Date()) < old }
     let first = [
       pile("Extra copies", true, rows.filter { $0.tag == "copy" }),
       pile("Used installers", true, rows.filter { $0.tag == "installed" }),
       pile("Unfinished", true, rows.filter { $0.tag == "partial" }),
-      pile("Not opened", true, plain.filter { ($0.date ?? Date()) < old }),
+      pile("Not opened", true, past.filter { $0.step == "opened" }),
+      // macOS has no record of opening these, which isn't the same as never.
+      pile(Self.older, false, past.filter { $0.step != "opened" }),
     ]
     let rest = Self.families.map { name, kinds in
       pile(
@@ -114,7 +118,10 @@ private struct FilesView: View {
     ) {
       Page(spacing: 18) {
         tiles("Probably not needed", .safe, piles.filter(\.spare), open)
-        tiles("Opened in the last 3 months", .secondary, piles.filter { !$0.spare }, open)
+        tiles("From before", .look, piles.filter { $0.id == Self.older }, open)
+        tiles(
+          "From the last 3 months", .secondary,
+          piles.filter { !$0.spare && $0.id != Self.older }, open)
         if let open { files(open) }
       }
     }
@@ -169,7 +176,12 @@ private struct FilesView: View {
     let ids = pile.rows.filter(\.canSelect).map(\.id)
     let all = !ids.isEmpty && ids.allSatisfy(list.chosen.contains)
     return VStack(alignment: .leading, spacing: 10) {
-      Title(pile.id == "Not opened" ? "Not opened in 3 months" : pile.id) {
+      Title(
+        pile.id == "Not opened"
+          ? "Not opened in 3 months"
+          : pile.id == Self.older ? "Downloaded over 3 months ago" : pile.id,
+        note: pile.id == Self.older ? "macOS didn’t note if you’ve opened them" : ""
+      ) {
         if !ids.isEmpty {
           Button(all ? "Untick All" : "Tick All") { list.toggle(ids, !all) }.buttonStyle(Raised())
         }
@@ -206,7 +218,15 @@ private struct FileTile: View {
         .strokeBorder(on ? Color.accentColor : .clear, lineWidth: 1.5)
     )
     .overlay(alignment: .topLeading) {
-      if row.canSelect { Check(ids: [row.id], list: list, label: row.name).padding(9) }
+      if row.canSelect {
+        // On a base of its own: over a white page the box alone can't be seen.
+        Check(ids: [row.id], list: list, label: row.name).padding(3)
+          .background(Color.page, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .strokeBorder(Color.primary.opacity(0.4))
+          ).padding(7)
+      }
     }
     .opacity(list.moving.contains(row.id) ? 0.45 : 1).contentShape(Rectangle())
     .onHover { over = $0 }
@@ -385,6 +405,13 @@ private struct SortingView: View {
             value: Double(moves.progress.done ?? 0), total: Double(max(1, moves.progress.of ?? 1))
           ).progressViewStyle(.linear)
         }
+      } else if moves.first {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(info.waiting > 0 ? "\(plural(info.waiting, "file")) to sort" : "Looking at your files")
+            .font(.title.weight(.bold)).monospacedDigit()
+          SwiftUI.ProgressView().progressViewStyle(.linear).frame(maxWidth: 260)
+        }
+        Spacer()
       } else if ready > 0 {
         VStack(alignment: .leading, spacing: 4) {
           Text("\(plural(ready, "file")) to sort").font(.title.weight(.bold)).monospacedDigit()
@@ -493,7 +520,7 @@ private struct SortingView: View {
         Button("Add Rule") { editing = Draft() }.buttonStyle(Raised())
       }
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 10)], spacing: 10) {
-        ForEach(shown) { place($0) }
+        ForEach(shown) { place($0, of: spots.reduce(0) { $0 + $1.rules.count }) }
       }
     }
   }
@@ -505,7 +532,7 @@ private struct SortingView: View {
   }
 
   /// One folder: click it to see what's about to go in.
-  private func place(_ spot: SortingInfo.Spot) -> some View {
+  private func place(_ spot: SortingInfo.Spot, of rules: Int) -> some View {
     Button {
       if spot.next > 0 {
         peek = spot.id
@@ -541,6 +568,10 @@ private struct SortingView: View {
     .contextMenu {
       ForEach(spot.rules) { rule in
         Button("Edit “\(Self.words(rule))”…") { editing = Draft(rule) }
+        // Where two rules fit a file, the first one decides.
+        if rules > 1 {
+          Button("Check “\(Self.words(rule))” First") { self.rule(["op": "first", "id": rule.id]) }
+        }
       }
       if !spot.kind.isEmpty {
         Button(spot.off ? "Sort These Again" : "Don’t Sort These") {
@@ -640,12 +671,13 @@ private struct SortingView: View {
 }
 
 enum Day {
-  static func name(_ day: Date) -> String {
+  private static let words: DateFormatter = {
     let words = DateFormatter()
     words.doesRelativeDateFormatting = true
     words.dateStyle = .long
-    return words.string(from: day)
-  }
+    return words
+  }()
+  static func name(_ day: Date) -> String { words.string(from: day) }
 }
 
 func openPrivacy(_ pane: String) {

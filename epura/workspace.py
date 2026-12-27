@@ -19,6 +19,7 @@ from pathlib import Path
 from . import (
     apps,
     automatic,
+    classify,
     cli,
     commands,
     compress,
@@ -30,6 +31,7 @@ from . import (
     history,
     ignore,
     kinds,
+    leftovers,
     llm,
     models,
     need,
@@ -96,6 +98,8 @@ class Plan:
         self.cloned = False
         self.live = False  # send rows as they're found, not all at the end
         self.titles = {}
+        self.troubles = []  # what went wrong, said once it's over
+        self.notice = ""  # something to say beside a list that's still good
 
     def add(
         self,
@@ -188,7 +192,8 @@ class Plan:
             if downloads.last_copies(chosen, [f for _, f in self.groups]):
                 raise ValueError("You selected every copy. Keep one copy of each file.")
         before = cli._free_bytes()
-        messages = []
+        messages = self.troubles
+        notes = []
         finished = []
         if gone:
             messages.append(f"{len(gone)} item{'s' if len(gone) != 1 else ''} moved or changed "
@@ -207,7 +212,7 @@ class Plan:
                         raise ValueError("Changed during cleanup")
                     note = fn()
                     if note:
-                        messages.append(str(note))
+                        notes.append(str(note))
                     finished.append(token)
                 except Exception as exc:
                     messages.append(f"{self.titles[token]} — {plainly(exc)}")
@@ -230,9 +235,10 @@ class Plan:
         }:
             result += f" Free space increased by {human(delta)}."
         return {
-            "result": "\n".join([result, *messages]),
+            "result": "\n".join([result, *notes, *messages]),
             "done": finished,
             "problems": messages,
+            "notes": notes,
             "freed": max(0, delta),
         }
 
@@ -295,7 +301,11 @@ class Plan:
         """The window's one list of what can go, each thing under one heading."""
         progress = scan.ScanProgress()
         with self.reporting(progress):
-            items, count = desktop.findings(self.request, progress, self.only)
+            trouble = []
+            items, count = desktop.findings(self.request, progress, self.only, trouble)
+        if trouble:
+            why = trouble[0].replace("check it with `epura setup`", "check it in Settings › AI")
+            self.notice = f"The unknown folders have no names from AI: {why}."
         stores = cli._model_stores()
         nested = {str(p) for i in items for p in Path(i.path).parents}
         self.summary = f"{count:,} files scanned"
@@ -312,6 +322,31 @@ class Plan:
                 step=need.step_of(item, stores, cli.REBUILDABLE, cli._is_stale) or "",
                 when=item.touched,
             )
+
+    def item(self):
+        """One file or folder picked on the disk map. It's nobody's suggestion, so
+        this is stricter than Clean Up: nothing apps, tools or Git still need."""
+        path = str(self.request.get("value", "")).rstrip("/")
+        if not path.startswith("/") or not os.path.lexists(path):
+            return
+        folder = os.path.isdir(path)
+        item = scan.Item(path, int(self.request.get("size", 0)), "dir" if folder else "file",
+                         source="unknown")
+        owner = classify._owner(path)
+        if owner and leftovers.running().uses(owner):
+            item.in_use = owner
+        above, name = os.path.split(os.path.realpath(path))
+        if path.endswith(".app"):
+            blocked = "Remove apps in Apps, so what they keep goes too"
+        elif above == os.path.join(safety.HOME, "Library"):
+            blocked = "macOS and your apps need this folder. Look inside it instead"
+        elif above == safety.HOME and name.startswith("."):
+            blocked = "Tools keep their settings here. Look inside it instead"
+        else:
+            blocked = desktop.blocked(item, set())
+            if not blocked and (safety.git_risk(path) or safety.tracked_file_count(path)):
+                blocked = "Git tracks files in it. You can archive it in Projects"
+        self.file(item, "Disk Map", blocked=blocked)
 
     def manage(self):
         """Projects with what can be done to each, measured once."""
@@ -339,6 +374,7 @@ class Plan:
                 blocked=project.look_only,
                 part=project.rebuildable_bytes,
                 when=project.touched,
+                tag="icloud" if safety.in_synced_folder(project.path) else "",
             )
             if data := projects.app_data(project.path):
                 if data not in outside:
@@ -461,7 +497,7 @@ class Plan:
         """Each AI model once, however many files it has. One that has a folder to
         itself can go to the Trash; the rest need the app that keeps them."""
         dirs = {k: os.path.realpath(v) for k, v in models.model_dirs().items()}
-        found = {}
+        found, mixed = {}, set()
         for f in models.all_model_files(cli.MB):
             for name in f.names[:1] or ("Not used by any model",):
                 found.setdefault((f.store, name), []).append(f)
@@ -490,12 +526,18 @@ class Plan:
             title = name.split("/")[-1]
             detail = files[0].file_name if len(files) == 1 else f"{len(files)} files"
             if why:
+                mixed.add(store)
                 self.add(
                     title, detail, size, files[0].path, models.STORE_NAMES[store], blocked=why
                 )
             else:
                 item = scan.Item(path, size, label=title, why=detail or name)
                 self.file(item, models.STORE_NAMES[store])
+        for store in sorted(mixed):
+            # Not one by one, then, but all of them at once.
+            name = models.STORE_NAMES[store]
+            self.file(scan.Item(dirs[store], scan.dir_size(dirs[store]), label=f"All {name} models",
+                                why="You’d download them again"), name, tag="store")
         for k in models.keepers(owners=projects.find_projects()):
             self.add(
                 k.name,
@@ -558,10 +600,14 @@ class Plan:
         skips = compress.app_skips(place, compress.running_apps())
         result = compress.compress(place.path, skips, undo=undo)
         self.run.record("expanded" if undo else "compressed", place.path, result.saved, place.label)
-        note = f"{result.files:,} files · {human(abs(result.saved))} {'added' if undo else 'saved'}"
         if result.errors:
-            note += " · " + ", ".join(result.errors[:3])
-        return note
+            if not result.files:
+                raise ValueError("; ".join(result.errors[:3]))
+            self.troubles.append(f"{place.label} — {len(result.errors)} "
+                                 f"folder{'' if len(result.errors) == 1 else 's'} stayed as "
+                                 f"they were: {'; '.join(result.errors[:3])}")
+        return (f"{result.files:,} file{'' if result.files == 1 else 's'} · "
+                f"{human(abs(result.saved))} {'added' if undo else 'saved'}")
 
     def compression(self):
         undo = self.mode == "expand"
@@ -641,7 +687,7 @@ class Plan:
     def restore(self, entry):
         if os.path.lexists(entry.path):
             raise ValueError("Path already occupied")
-        if entry.trash_path and os.path.lexists(entry.trash_path):
+        if entry.in_trash():
             history.restore(entry, self.run)
         elif entry.action == "archived" and entry.remote:
             ok, message = projects.clone_back(entry.remote, entry.path, entry.branch)
@@ -652,7 +698,11 @@ class Plan:
             raise ValueError("No longer in Trash")
 
     def timeline(self):
-        for run in history.runs():
+        runs = history.runs()
+        plain = {}      # when each compressed folder was last stored plain again
+        for e in (e for run in runs for e in run.items if e.action == "expanded"):
+            plain[e.path] = max(e.time, plain.get(e.path, 0))
+        for run in runs:
             undoable = run.can_undo()
             back = run.restored()
             taken = {e.path for e in run.items if e.action != "restored"}
@@ -681,7 +731,11 @@ class Plan:
                     extra=[e.run, n, stamp(e.trash_path)],
                     when=e.time,
                     tag=e.run,
-                    step="undone" if e.path in back and e.action != "restored" else e.action,
+                    step="undone" if e.path in back and e.action != "restored"
+                    else "plain" if e.action == "compressed" and e.time < plain.get(e.path, 0)
+                    else e.action,
+                    # Still taking up space, whatever History calls it.
+                    part=abs(e.bytes) if e.in_trash() else 0,
                 )
 
     def download_list(self):
@@ -707,7 +761,9 @@ class Plan:
             for f in files:
                 item = scan.Item(f.path, f.on_disk, kind="file", label=f.kind, original=f.original)
                 token = self.file(
-                    item, f.kind, cli._download_note(f), when=f.last_seen, tag=f.group, safe=f.ticked
+                    item, f.kind, cli._download_note(f), when=f.last_seen, tag=f.group, safe=f.ticked,
+                    # No record of opening isn't "never opened": say which it is.
+                    step="opened" if f.opened else "",
                 )
                 self.groups.append((token, f))
 
@@ -785,6 +841,7 @@ class Plan:
         """The rules, and what each folder has in it."""
         book = rules.load()
         files, folders = downloads.collect(root)
+        files = [f for f in files if not ignore.is_ignored(f.path)]
         plan: dict[str, list[str]] = {}
         for src, dst in downloads.plan_sort(files, root, book=book, quiet=BY_HAND):
             plan.setdefault(os.path.dirname(dst), []).append(os.path.basename(src))
@@ -839,6 +896,10 @@ class Plan:
                 rule.id = self.token([rule.by, rule.value, rule.folder])[:12]
                 book.rules.append(rule)
             name = rule.folder
+        elif what == "first":
+            # The first rule that fits a file decides, so order is a choice.
+            name = str(ask.get("id", ""))
+            book.rules.sort(key=lambda r: r.id != name)
         elif what == "remove":
             name = str(ask.get("id", ""))
             book.rules = [r for r in book.rules if r.id != name]
@@ -871,7 +932,7 @@ class Plan:
         measure = None if self.only else automatic.measure
         failed = set()
         for app in apps.survey(measure, self.only):
-            total = app.size + sum(p.size for p in app.pieces if not p.shared)
+            total = app.size + sum(p.size for p in app.pieces if p.counts)
             self.add(app.name, app.version, total, app.path, "App", blocked=app.blocked,
                      part=app.size, when=app.used, tag=app.cask, original=app.id)
             self.add(app.name, app.version, app.size, app.path, "The app", "Move to Trash",
@@ -896,8 +957,11 @@ class Plan:
                 also = ("Delete permanently", partial(self.remove_piece, app, piece, failed, True))
             self.add(tilde(piece.path), size=piece.size, path=piece.path, group=piece.kind,
                      action="Move to Trash", fn=partial(self.remove_piece, app, piece, failed),
-                     blocked=apps.piece_blocked(piece), parent=parent, also=also,
-                     safe=piece.kind == apps.CACHE)
+                     blocked=apps.piece_blocked(piece) or (
+                         # Asked to remove it all the same, remove_piece says why not.
+                         app.blocked if app.open and not self.selected else ""), parent=parent, also=also,
+                     # Two apps can use one folder, and each lists it.
+                     extra=parent, safe=piece.kind == apps.CACHE)
 
     def remove_app(self, app, failed):
         try:
@@ -963,10 +1027,11 @@ class Plan:
             now.when - snapshots[-1].when > SNAPSHOT_EVERY
         ):
             grew.save(now)
-        self.series = [[s.when, s.free] for s in [*snapshots, now][-90:]]
+        self.series = [[s.when, s.free] for s in [*snapshots, now]]
         base = grew.baseline(snapshots, now.when, since)
         if base is None:
             self.summary = "First snapshot saved. Measure again later to see what changed."
+            self.notice = "There’s nothing to compare with yet. Changes show from your next scan."
             return
         report = grew.compare(base, now)
         self.summary = (
@@ -1001,8 +1066,29 @@ class Plan:
             },
         )
 
+    VOLUMES = {
+        "system": ("macOS", "The system itself, which can’t be changed"),
+        "preboot": ("macOS startup files", "What your Mac starts from, and updates on their way"),
+        "vm": ("Swapped memory", "macOS manages this by itself"),
+        "update": ("macOS update files", "macOS manages these by itself"),
+    }
+
+    def places(self):
+        """The folder sizes on the window's disk map, so opening "why" doesn't
+        read the whole disk again. None when it has none to give."""
+        data = self.request.get("snapshot")
+        if not data:
+            return None
+        kids = data.get("children", {})
+        return sorted(
+            (space.Place(str(path), int(size), sorted(
+                ((str(n), int(v)) for n, v in kids.get(path, {}).items()),
+                key=lambda x: -x[1])[:3] if path.endswith("/Application Support") else [])
+             for path, size in data["places"].items() if size > 0),
+            key=lambda p: -p.size)
+
     def why(self):
-        r = space.report()
+        r = space.report(places=self.places())
         self.summary = f"{human(r.capacity.purgeable)} purgeable · {human(r.capacity.free)} free"
         for place in r.places:
             name = tilde(place.path)
@@ -1013,17 +1099,15 @@ class Plan:
                 place.path,
                 "Folder",
             )
+        # Not the data volume: it's what all the folders above are on.
         for name, size in (r.volumes or {}).items():
-            self.add(
-                name.capitalize(),
-                "APFS volume usage includes files listed separately.",
-                size,
-                group="Volume",
-            )
+            if name in self.VOLUMES:
+                self.add(*self.VOLUMES[name], size, group="Volume")
         if r.unmeasured > 0:
             self.add(
-                "Private and unmeasured",
-                "System and private app data",
+                "Private data",
+                "Mail, Messages, sandboxed apps, snapshots, the Trash and system files that "
+                "Epura doesn’t read",
                 r.unmeasured,
                 group="Volume",
             )
@@ -1079,7 +1163,7 @@ class Plan:
                     group="Local",
                 )
         elif self.mode == "setup":
-            self.summary = "Current provider · " + llm.describe()
+            self.summary = json.dumps(llm.current())
             self.add(
                 value or "Off",
                 "Replace provider settings. Cloud providers receive paths and sizes only when AI labeling is enabled.",
@@ -1122,7 +1206,9 @@ class Plan:
                 info.size or 0,
                 action="Empty Trash permanently",
                 fn=self.empty,
-                extra=[info.items, info.size],
+                # Not what's in it: the Trash changes all the time, and all of it goes.
+                blocked="The Trash is empty" if info.items == 0 else "",
+                part=info.items or 0,
             )
 
     @staticmethod
@@ -1155,10 +1241,16 @@ class Plan:
                 raise ValueError("Enter a full server URL and model.")
             values = dict(EPURA_PROVIDER=value, EPURA_LOCAL_BASE_URL=url, EPURA_LOCAL_MODEL=model)
         elif value in ("gemini", "groq"):
-            key = self.request.get("secret", "").strip()
+            about = llm.PROVIDERS[value]
+            # Left empty, the key that's saved already stays.
+            key = self.request.get("secret", "").strip() or (
+                os.environ.get(about["api_key_env"], "")
+                if os.environ.get("EPURA_PROVIDER", "").strip().lower() == value else "")
             if not key:
                 raise ValueError("Enter an API key.")
-            values = {"EPURA_PROVIDER": value, value.upper() + "_API_KEY": key}
+            values = {"EPURA_PROVIDER": value, about["api_key_env"]: key}
+            if model := os.environ.get(about["model_env"], "").strip():
+                values[about["model_env"]] = model
         elif value == "off":
             values = {"EPURA_AI": "off"}
         else:
@@ -1184,6 +1276,7 @@ HANDLERS = {
     "history": Plan.timeline,
     "cleanup": Plan.cleanup,
     "manage": Plan.manage,
+    "item": Plan.item,
     "library": Plan.library,
     "grew": Plan.growth,
     "why": Plan.why,
@@ -1207,5 +1300,6 @@ def dispatch(request, emit=None):
         free=usage.free,
         series=plan.series,
         summary=plan.summary,
+        notice=plan.notice,
         home=scan.HOME,
     )

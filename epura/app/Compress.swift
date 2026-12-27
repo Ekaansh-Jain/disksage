@@ -14,6 +14,8 @@ struct CompressScreen: View {
     return history.rows.filter { $0.mode == "history" && ["compressed", "expanded"].contains($0.step) }
       .sorted { $0.when > $1.when }
       .filter { seen.insert($0.path).inserted && $0.step == "compressed" }
+      // A tool that's gone since can't be stored any other way.
+      .filter { FileManager.default.fileExists(atPath: $0.path) }
   }
 
   var body: some View {
@@ -37,8 +39,7 @@ struct CompressScreen: View {
         }
         if !list.root.isEmpty {
           Banner(title: "Only looking in " + short(list.root), button: "Show Everything") {
-            list.root = ""
-            list.load()
+            list.look(in: "")
           } icon: {
             RowIcon(path: list.root)
           }
@@ -53,12 +54,7 @@ struct CompressScreen: View {
                 style: RowStyle(
                   note: { row in
                     // "Skipping Firefox" matters; its measured size is in the bar.
-                    let skips = row.detail.range(of: "Skipping ")
-                      .map {
-                        "Skips " + row.detail[$0.upperBound...]
-                          .replacingOccurrences(of: " (open now)", with: "") + ": open now"
-                      }
-                    return skips ?? ((names[row.name]?.count ?? 0) > 1 ? short(row.path) : "")
+                    return Self.skips(row.detail) ?? ((names[row.name]?.count ?? 0) > 1 ? short(row.path) : "")
                   }, amount: { _ in "" }, lead: 210), press: { list.toggle([row.id], !list.chosen.contains(row.id)) }
               ) {
                 Shrink(before: row.part, after: row.part - row.size, peak: peak)
@@ -109,14 +105,21 @@ struct CompressScreen: View {
     .onAppear { history.appear() }
   }
 
+  /// One or two open apps by name. More don't fit, and it's their number that counts.
+  static func skips(_ detail: String) -> String? {
+    guard let start = detail.range(of: "Skipping ")?.upperBound else { return nil }
+    let names = detail[start...].replacingOccurrences(of: " (open now)", with: "")
+      .components(separatedBy: ", ")
+    return names.count > 1 ? "Skips \(names.count) open apps" : "Skips \(names[0]): open now"
+  }
+
   private func choose() {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.message = "Choose a tool’s or an app’s folder to compress"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    list.root = url.path
-    list.load()
+    list.look(in: url.path)
   }
 
   private func total(_ places: [Finding]) -> some View {
@@ -171,12 +174,16 @@ struct CompressScreen: View {
           Row(
             row: row, list: history,
             style: RowStyle(
-              title: { $0.name },
+              title: { row in
+                // Before the two Applications folders had names of their own.
+                already.filter { $0.name == row.name }.count > 1
+                  ? "\(row.name) in \(short(row.path))" : row.name
+              },
               note: { "Saves \(size($0.size)) since " + ($0.date?.formatted(.dateTime.day().month(.wide)) ?? "") },
               amount: { _ in "" }), ticks: false, press: {}
           ) {
             Button("Make Normal Again") { expanding = row }.buttonStyle(Raised())
-              .disabled(list.isMoving([row]))
+              .disabled(app.expanding.contains(row.path) || list.applying)
           }
         }
       }.card()

@@ -152,6 +152,20 @@ def describe() -> str:
     return f"{cfg['name']} ({cfg['model']})" if cfg else "none (knowledge base only)"
 
 
+def current() -> dict:
+    """The saved choice, for a settings screen to start from. Whether there's a
+    key, never the key itself."""
+    chosen = os.environ.get("EPURA_PROVIDER", "").strip().lower()
+    cfg = resolve()
+    provider = "off" if ai_off() else chosen or (cfg["name"] if cfg else "off")
+    p = PROVIDERS.get(provider)
+    return {"provider": provider if p or provider == "local" else "off",
+            "url": (cfg or {}).get("base_url", "") if provider == "local" else "",
+            "model": (cfg or {}).get("model", ""),
+            "saved": bool(p and os.environ.get(p["api_key_env"])),
+            "works": cfg is not None}
+
+
 @dataclass
 class LLMResult:
     content: str | None = None

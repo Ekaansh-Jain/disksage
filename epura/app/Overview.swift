@@ -48,7 +48,7 @@ struct OverviewScreen: View {
   }
 
   private var drive: some View {
-    let safe = Way.safe(cleanup)
+    let best = best
     return HStack(spacing: 16) {
       Image(nsImage: NSWorkspace.shared.icon(forFile: "/")).resizable().frame(width: 60, height: 60)
       VStack(alignment: .leading, spacing: 1) {
@@ -68,15 +68,28 @@ struct OverviewScreen: View {
           SwiftUI.ProgressView(value: map.fraction).frame(width: 90)
         }.transition(.opacity)
       }
-      if safe > 0 {
+      if let (place, label) = best {
         Button {
-          app.go(.cleanup)
+          if place == .downloads { app.sortingShown = false }
+          app.go(place)
         } label: {
-          Text("Clean Up \(size(safe))").fontWeight(.semibold).padding(.horizontal, 18)
+          Text(label).fontWeight(.semibold).padding(.horizontal, 18)
             .padding(.vertical, 9).foregroundStyle(.white)
             .background(Color.accentColor, in: Capsule())
         }.buttonStyle(.plain)
       }
+    }
+  }
+
+  /// The most room you can make without missing anything, and where.
+  private var best: (Place, String)? {
+    let ways = [(Place.cleanup, cleanup), (.compress, compress), (.downloads, downloads)]
+      .map { ($0, Way.bytes($0, $1)) }
+    guard let (place, bytes) = ways.max(by: { $0.1 < $1.1 }), bytes > 0 else { return nil }
+    switch place {
+    case .compress: return (place, "Compress to Free \(size(bytes))")
+    case .downloads: return (place, "Clear \(size(bytes)) of Downloads")
+    default: return (place, "Clean Up \(size(bytes))")
     }
   }
 
@@ -90,7 +103,7 @@ struct OverviewScreen: View {
       Text("Make Room").font(.headline).padding(.horizontal, 18).padding(.top, 16)
       part("Safe: nothing you’d miss", .safe, ways.filter(\.safe))
       Divider().padding(.horizontal, 18)
-      part("Look first", .look, ways.filter { !$0.safe })
+      part("Check first", .look, ways.filter { !$0.safe })
       sorting
     }.padding(.bottom, 8).frame(maxWidth: .infinity, alignment: .topLeading).card()
   }
@@ -105,7 +118,7 @@ struct OverviewScreen: View {
         way: Way(
           place: .downloads, title: "Sort Downloads into folders",
           note: "With a way back for every file", bytes: 0, safe: true,
-          icons: [NSHomeDirectory() + "/Downloads"]),
+          icon: NSHomeDirectory() + "/Downloads"),
         amount: info.waiting.formatted() + (info.waiting == 1 ? " file" : " files")
       ) {
         app.sortingShown = true
@@ -122,7 +135,7 @@ struct OverviewScreen: View {
         if way.place == .downloads { app.sortingShown = false }  // to what can go
         app.go(way.place)
       }
-      if way.id != ways.last?.id { Divider().padding(.leading, 88).padding(.trailing, 18) }
+      if way.id != ways.last?.id { Divider().padding(.leading, 60).padding(.trailing, 18) }
     }
   }
 
@@ -241,7 +254,7 @@ struct Way: Identifiable {
   let note: String
   let bytes: Int64
   let safe: Bool
-  let icons: [String]
+  let icon: String?  // what most of it belongs to
   var looking = false  // no answer yet, so 0 isn't one
   var id: Place { place }
 
@@ -268,18 +281,11 @@ struct Way: Identifiable {
     }
   }
 
-  @MainActor private static func faces(_ list: ListModel, _ wanted: (Finding) -> Bool) -> [String] {
-    var seen: [String] = []
-    for row in list.everything.filter({ $0.canSelect && wanted($0) }).sorted(by: { $0.size > $1.size }) {
-      let face =
-        Icons.app(row.group) ?? Icons.owner(row.path)
-        ?? (Icons.tool(row.path) ? Icons.terminal : row.path)
-      if !seen.contains(face) && !(Icons.plain(face) && seen.contains { Icons.plain($0) }) {
-        seen.append(face)
-      }
-      if seen.count == 3 { break }
+  @MainActor private static func face(_ list: ListModel, _ wanted: (Finding) -> Bool) -> String? {
+    list.everything.filter { $0.canSelect && wanted($0) }.max { $0.size < $1.size }.map {
+      Icons.app($0.group) ?? Icons.owner($0.path)
+        ?? (Icons.tool($0.path) ? Icons.terminal : $0.path)
     }
-    return seen
   }
 
   /// What the amount is made of: only what's ticked for you, by name.
@@ -300,23 +306,23 @@ struct Way: Identifiable {
     [
       Way(
         place: .cleanup, title: "Clean up", note: easy(cleanup),
-        bytes: bytes(.cleanup, cleanup), safe: true, icons: faces(cleanup) { $0.safe }, looking: cleanup.first),
+        bytes: bytes(.cleanup, cleanup), safe: true, icon: face(cleanup) { $0.safe }, looking: cleanup.first),
       Way(
         place: .compress, title: "Compress apps and tools", note: "Same files, less space",
-        bytes: bytes(.compress, compress), safe: true, icons: faces(compress) { _ in true },
+        bytes: bytes(.compress, compress), safe: true, icon: face(compress) { _ in true },
         looking: compress.first),
       Way(
         place: .downloads, title: "Clear used downloads", note: "Extra copies and old installers",
-        bytes: bytes(.downloads, downloads), safe: true, icons: faces(downloads) { $0.safe },
+        bytes: bytes(.downloads, downloads), safe: true, icon: face(downloads) { $0.safe },
         looking: downloads.first),
       Way(
         place: .models, title: "AI models", note: "You’d download them again",
         bytes: bytes(.models, models), safe: false,
-        icons: faces(models) { $0.mode == "library" }, looking: models.first),
+        icon: face(models) { $0.mode == "library" }, looking: models.first),
       Way(
         place: .environments, title: "Venvs and packages", note: "From projects you’re done with",
         bytes: bytes(.environments, projects), safe: false,
-        icons: faces(projects) { $0.group == "Build files" }, looking: projects.first),
+        icon: face(projects) { $0.group == "Build files" }, looking: projects.first),
     ]
   }
 }
@@ -329,12 +335,7 @@ struct WayRow: View {
   var body: some View {
     Button(action: go) {
       HStack(spacing: 14) {
-        ZStack(alignment: .leading) {
-          let icons = way.icons.isEmpty ? ["/System/Library/CoreServices/Finder.app"] : way.icons
-          ForEach(Array(icons.enumerated().reversed()), id: \.offset) { index, path in
-            RowIcon(path: path, side: 28).offset(x: CGFloat(index) * 13)
-          }
-        }.frame(width: 56, alignment: .leading)
+        RowIcon(path: way.icon ?? "/System/Library/CoreServices/Finder.app", side: 28)
         VStack(alignment: .leading, spacing: 2) {
           Text(way.title).fontWeight(.semibold)
           Text(way.note).font(.callout).foregroundStyle(.secondary)

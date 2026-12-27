@@ -54,12 +54,7 @@ struct CompressScreen: View {
                 style: RowStyle(
                   note: { row in
                     // "Skipping Firefox" matters; its measured size is in the bar.
-                    let skips = row.detail.range(of: "Skipping ")
-                      .map {
-                        "Skips " + row.detail[$0.upperBound...]
-                          .replacingOccurrences(of: " (open now)", with: "") + ": open now"
-                      }
-                    return skips ?? ((names[row.name]?.count ?? 0) > 1 ? short(row.path) : "")
+                    return Self.skips(row.detail) ?? ((names[row.name]?.count ?? 0) > 1 ? short(row.path) : "")
                   }, amount: { _ in "" }, lead: 210), press: { list.toggle([row.id], !list.chosen.contains(row.id)) }
               ) {
                 Shrink(before: row.part, after: row.part - row.size, peak: peak)
@@ -108,6 +103,14 @@ struct CompressScreen: View {
       ) { _, _ in app.expand(row.path) }
     }
     .onAppear { history.appear() }
+  }
+
+  /// One or two open apps by name. More don't fit, and it's their number that counts.
+  static func skips(_ detail: String) -> String? {
+    guard let start = detail.range(of: "Skipping ")?.upperBound else { return nil }
+    let names = detail[start...].replacingOccurrences(of: " (open now)", with: "")
+      .components(separatedBy: ", ")
+    return names.count > 1 ? "Skips \(names.count) open apps" : "Skips \(names[0]): open now"
   }
 
   private func choose() {

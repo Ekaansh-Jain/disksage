@@ -96,7 +96,7 @@ struct ModelsScreen: View {
             .monospacedDigit()
         }
       }
-      Shelf(sizes: rows.map { Double($0.size) }) {
+      Shelf {
         ForEach(rows) { ModelTile(row: $0, list: list) }
       }
     }.padding(14).card()
@@ -107,16 +107,32 @@ private struct ModelTile: View {
   let row: Finding
   @ObservedObject var list: ListModel
   @State private var preview: URL?
+
+  /// What the file's name adds to the model's: "Q4_K_M" after the same words again.
+  static func extra(_ name: String, _ file: String) -> String {
+    let marks: Set<Character> = ["-", "_", ".", " "]
+    var words = name.lowercased().filter { !marks.contains($0) }
+    if words.hasSuffix("gguf") { words.removeLast(4) }
+    var rest = Substring(file)
+    for letter in words {
+      rest = rest.drop { marks.contains($0) }
+      guard rest.first?.lowercased() == String(letter) else { return file }
+      rest = rest.dropFirst()
+    }
+    let left = (String(rest) as NSString).deletingPathExtension.drop { marks.contains($0) }
+    return ["", "gguf", "safetensors"].contains(left.lowercased()) ? "" : String(left)
+  }
+
   var body: some View {
     let on = list.chosen.contains(row.id)
     VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 8) {
+      HStack(alignment: .top, spacing: 8) {
         if row.canSelect { Check(ids: [row.id], list: list, label: row.name) }
-        Text(row.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+        Text(row.name).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
       }
       Spacer(minLength: 8)
       HStack {
-        Text(row.date.map { ago($0) } ?? row.detail).foregroundStyle(.secondary).lineLimit(1)
+        Text(row.date.map { ago($0) } ?? Self.extra(row.name, row.detail)).foregroundStyle(.secondary).lineLimit(1)
         Spacer(minLength: 6)
         Text(size(row.size)).fontWeight(.semibold).monospacedDigit().fixedSize()
       }.font(.callout)
@@ -139,43 +155,43 @@ private struct ModelTile: View {
   }
 }
 
-/// Blocks on a shelf, each as wide as its share, and never too narrow to read.
+/// Blocks of one size, the same on every shelf: a wider one would look bigger
+/// on disk. A row is as tall as its tallest block.
 struct Shelf: Layout {
-  let sizes: [Double]
-  var least: CGFloat = 168
+  var least: CGFloat = 232
   var gap: CGFloat = 8
 
-  private func rows(_ width: CGFloat) -> [Range<Int>] {
-    let fit = max(1, Int((width + gap) / (least + gap)))
-    return stride(from: 0, to: sizes.count, by: fit).map { $0..<min($0 + fit, sizes.count) }
+  private func fit(_ width: CGFloat) -> (count: Int, each: CGFloat) {
+    let count = max(1, Int((width + gap) / (least + gap)))
+    return (count, (width - gap * CGFloat(count - 1)) / CGFloat(count))
   }
 
-  private func widths(_ range: Range<Int>, _ width: CGFloat) -> [CGFloat] {
-    let room = width - gap * CGFloat(range.count - 1)
-    let spare = max(0, room - least * CGFloat(range.count))
-    let all = max(1, range.reduce(0) { $0 + sizes[$1] })
-    return range.map { min(room, least + spare * CGFloat(sizes[$0] / all)) }
+  private func rows(_ width: CGFloat, _ subviews: Subviews) -> [(Range<Int>, CGFloat)] {
+    let (fit, each) = fit(width)
+    return stride(from: 0, to: subviews.count, by: fit).map { start in
+      let line = start..<min(start + fit, subviews.count)
+      let tall = line.map { subviews[$0].sizeThatFits(.init(width: each, height: nil)).height }.max()
+      return (line, tall ?? 0)
+    }
   }
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let width = max(least, proposal.width ?? 600)
-    let tall = subviews.map { $0.sizeThatFits(.init(width: least, height: nil)).height }.max() ?? 0
-    let count = CGFloat(rows(width).count)
-    return CGSize(width: width, height: count * tall + max(0, count - 1) * gap)
+    let lines = rows(width, subviews)
+    let tall = lines.reduce(0) { $0 + $1.1 }
+    return CGSize(width: width, height: tall + CGFloat(max(0, lines.count - 1)) * gap)
   }
 
   func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
-    let lines = rows(bounds.width)
-    let tall = (bounds.height - gap * CGFloat(lines.count - 1)) / CGFloat(max(1, lines.count))
+    let each = fit(bounds.width).each
     var y = bounds.minY
-    for line in lines {
+    for (line, tall) in rows(bounds.width, subviews) {
       var x = bounds.minX
-      for (index, width) in zip(line, widths(line, bounds.width)) where index < subviews.count {
-        subviews[index].place(
-          at: CGPoint(x: x, y: y), proposal: .init(width: width, height: tall))
-        x += width + gap
+      for index in line {
+        subviews[index].place(at: CGPoint(x: x, y: y), proposal: .init(width: each, height: tall))
+        x += each + gap
       }
       y += tall + gap
     }
@@ -203,6 +219,7 @@ struct EnvironmentsScreen: View {
           ? (folder == NSHomeDirectory() ? "Home folder" : short(folder)) : name
       },
       note: { ($0.path as NSString).lastPathComponent },
+      amount: { size($0.size) },  // a missing one would move the rest of its row
       icon: { ($0.path as NSString).deletingLastPathComponent })
   }
 
@@ -358,7 +375,8 @@ struct ProjectsScreen: View {
 
   private var style: RowStyle {
     RowStyle(
-      title: { $0.name }, note: { sentence($0.detail) }, warns: { !Self.fine($0.detail) })
+      title: { $0.name }, note: { sentence($0.detail) }, warns: { !Self.fine($0.detail) },
+      amount: { size($0.size) })
   }
 
   var body: some View {

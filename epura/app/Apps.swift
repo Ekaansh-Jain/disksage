@@ -54,8 +54,9 @@ struct AppsScreen: View {
             }
             HStack(spacing: 16) {
               key("The app", Kind.apps.color)
-              key("What it keeps", .safe)
-              key("Caches", Kind.documents.color)
+              // As everywhere: green can go, amber can't be downloaded again.
+              key("What it keeps", Kind.documents.color)
+              key("Caches", .safe)
             }
             LazyVStack(spacing: 2) { ForEach(apps) { row($0, peak: peak) } }
               .padding(.horizontal, -10)
@@ -121,10 +122,14 @@ struct AppsScreen: View {
 
   private func note(_ row: Finding) -> String {
     guard row.group == "App" else { return "Removed " + used(row).lowercased() }
-    // Two copies of one app look the same without their folders.
-    let twin = list.rows.filter { $0.group == "App" && $0.name == row.name }.count > 1
-    let folder = twin ? "in " + short((row.path as NSString).deletingLastPathComponent) : ""
-    return [used(row), folder].filter { !$0.isEmpty }.joined(separator: ", ")
+    // Two copies of one app look the same without their folders. When each was
+    // used is in its details.
+    if twin(row) { return "In " + short((row.path as NSString).deletingLastPathComponent) }
+    return row.date == nil ? "" : "Used " + used(row).lowercased()
+  }
+
+  private func twin(_ row: Finding) -> Bool {
+    list.rows.filter { $0.group == "App" && $0.name == row.name }.count > 1
   }
 
   private static func face(_ row: Finding) -> String {
@@ -135,7 +140,7 @@ struct AppsScreen: View {
     let old = (row.date ?? Date()) < Date().addingTimeInterval(-120 * 86400)
     let lead: CGFloat = room.width > 1000 && current == nil ? 240 : 150
     let style = RowStyle(
-      title: { $0.name }, note: note, warns: { old && $0.group == "App" }, lead: lead,
+      title: { $0.name }, note: note, warns: { old && $0.group == "App" && !twin($0) }, lead: lead,
       icon: Self.face)
     return Row(row: row, list: list, style: style, ticks: false) { bar(row, peak) }
   }
@@ -143,8 +148,8 @@ struct AppsScreen: View {
   private func bar(_ row: Finding, _ peak: Double) -> some View {
     let caches = total(pieces(row, Self.caches).filter(\.canSelect))
     let parts: [(Int64, Color)] = [
-      (row.part, Kind.apps.color), (row.size - row.part - caches, Color.safe),
-      (caches, Kind.documents.color),
+      (row.part, Kind.apps.color), (row.size - row.part - caches, Kind.documents.color),
+      (caches, Color.safe),
     ].filter { $0.0 > 0 }
     let all = Double(max(row.size, 1))
     return GeometryReader { geo in

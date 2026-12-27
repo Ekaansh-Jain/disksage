@@ -102,7 +102,7 @@ struct HistoryScreen: View {
               : show == .archived ? "No archived projects" : "Nothing in the Trash to put back")
         } else {
           HStack(spacing: 0) {
-            past(runs, current).frame(width: room.width < 800 ? 270 : 330)
+            past(runs, current).frame(width: min(400, max(282, room.width * 0.4)))
             Divider()
             if let current { contents(current).id(current.id) }
           }
@@ -315,25 +315,32 @@ private struct RunRow: View {
     HStack(spacing: 10) {
       RowIcon(path: run.rows[0].path, side: 26)
       VStack(alignment: .leading, spacing: 2) {
-        Text(run.title).fontWeight(.medium)
+        // How many more there were is in the line below.
+        Text(HistoryScreen.name(run.rows.max { $0.size < $1.size } ?? run.rows[0]))
+          .fontWeight(.medium).truncationMode(.middle)
         if archived {
           Text(short(run.rows[0].path)).foregroundStyle(.secondary).font(.callout)
         } else {
           HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 2).fill(event?.1 ?? .kept).frame(width: 8, height: 8)
-            Text(
-              [
-                event?.0 ?? run.step, run.rows.count > 1 ? plural(run.rows.count, "item") : "",
-                run.date.formatted(date: .omitted, time: .shortened),
-              ].filter { !$0.isEmpty }.joined(separator: ", ")
-            ).foregroundStyle(.secondary)
+            // Where both don't fit, the color still says what happened.
+            let items = run.rows.count > 1 ? plural(run.rows.count, "item") : ""
+            let done = event?.0 ?? run.step
+            ViewThatFits(in: .horizontal) {
+              Text(items.isEmpty ? done : done + ", " + items)
+              Text(items.isEmpty ? done : items)
+            }.foregroundStyle(.secondary)
           }.font(.callout)
         }
       }.lineLimit(1)
       Spacer(minLength: 6)
-      if run.saved > 0 {
-        Text(size(run.saved)).fontWeight(.semibold).monospacedDigit().fixedSize()
-      }
+      VStack(alignment: .trailing, spacing: 2) {
+        Text(run.saved > 0 ? size(run.saved) : " ").fontWeight(.semibold)
+        if !archived {
+          Text(run.date.formatted(date: .omitted, time: .shortened)).font(.callout)
+            .foregroundStyle(.secondary)
+        }
+      }.monospacedDigit().fixedSize()
     }
     .padding(.horizontal, 12).padding(.vertical, 8)
     .background(

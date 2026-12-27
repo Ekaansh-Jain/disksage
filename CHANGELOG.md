@@ -25,6 +25,10 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 - Apps counts data that two apps use, and lists it with both. It used to be missing from the size.
 - Choosing a folder where there's nothing to clean or compress leaves a way back to the whole disk.
 - Clean Up still lists everything when the AI can't be reached, and looks again after its sizes or your exclusions change.
+- In Apps, green is what can go (caches) and amber what can't be downloaded again (saves and settings), as on every other screen. They were the other way around.
+- AI Models draws every model the same width: a small one could look bigger than a large one.
+- The Overview's main button leads to whatever makes the most room safely.
+- History always shows how many items and when, and long names keep their ending. Tick boxes in Downloads can be seen on white previews.
 - In a small window the Overview no longer cuts its words off. Names on the disk map stay inside their pieces and can be read in a light window.
 - The old monthly reminder from disksage is replaced by epura's.
 

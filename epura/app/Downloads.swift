@@ -218,7 +218,15 @@ private struct FileTile: View {
         .strokeBorder(on ? Color.accentColor : .clear, lineWidth: 1.5)
     )
     .overlay(alignment: .topLeading) {
-      if row.canSelect { Check(ids: [row.id], list: list, label: row.name).padding(9) }
+      if row.canSelect {
+        // On a base of its own: over a white page the box alone can't be seen.
+        Check(ids: [row.id], list: list, label: row.name).padding(3)
+          .background(Color.page, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+          .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+              .strokeBorder(Color.primary.opacity(0.4))
+          ).padding(7)
+      }
     }
     .opacity(list.moving.contains(row.id) ? 0.45 : 1).contentShape(Rectangle())
     .onHover { over = $0 }

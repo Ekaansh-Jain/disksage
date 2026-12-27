@@ -1493,7 +1493,7 @@ def test_downloads_groups_copies_installers_and_unfinished_and_leaves_folders(mo
     old = time.time() - 3 * 86400
     for f in files:
         if f.name.endswith(".crdownload"):
-            f.added = old
+            f.added = f.changed = old
     files = {f.name: f for f in downloads.classify(files, apps={"docker": "Docker"})}
     assert folders == 1 and ".DS_Store" not in files
     assert files["slides (1).pptx"].group == downloads.COPY

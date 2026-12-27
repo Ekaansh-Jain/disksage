@@ -55,12 +55,7 @@ struct GeneralSettings: View {
     }
     .formStyle(.grouped).fixedSize(horizontal: false, vertical: true)
     .task {
-      guard let report = try? await Engine.report(Request("reminders")) else { return }
-      every =
-        report.summary.contains("week")
-        ? "week" : report.summary.contains("month") ? "month" : "off"
-      // Let the picker take that value before its changes mean anything.
-      DispatchQueue.main.async { known = true }
+      await load()
     }
     .onChange(of: every) { value in
       guard known else { return }
@@ -68,9 +63,23 @@ struct GeneralSettings: View {
         do {
           try await Engine.change(Request("reminders", ["value": value]))
           problem = ""
-        } catch { problem = error.localizedDescription }
+        } catch {
+          // Show what's really set, not what was asked for.
+          await load()
+          problem = error.localizedDescription
+        }
       }
     }
+  }
+
+  private func load() async {
+    known = false
+    do {
+      let summary = try await Engine.report(Request("reminders")).summary
+      every = summary.contains("week") ? "week" : summary.contains("month") ? "month" : "off"
+      // Let the picker take that value before its changes mean anything.
+      DispatchQueue.main.async { known = true }
+    } catch { problem = error.localizedDescription }
   }
 
   private func sizes(_ values: [Int]) -> some View {
@@ -167,7 +176,10 @@ struct AutomaticSettings: View {
   }
 
   private func change(_ values: [String: Any]) {
-    if !values.values.contains(where: { $0 as? Bool == false || $0 as? Int == 0 }) { Notices.ask() }
+    // Something was turned on, so there will be something to tell.
+    let on = ["sort", "leftovers", "tell"].contains { values[$0] as? Bool == true }
+      || (values["keep_free"] as? Int64 ?? 0) > 0 || (values["trash_days"] as? Int ?? 0) > 0
+    if on { Notices.ask() }
     Task {
       do {
         try await Engine.change(Request("automatic", ["set": values]))
@@ -186,7 +198,8 @@ struct ExclusionSettings: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Epura never lists or touches these.").foregroundStyle(.secondary)
+      Text("Epura never touches these, or a folder that holds one of them.")
+        .foregroundStyle(.secondary)
       List(rules, selection: $chosen) { rule in
         Text(rule.name).lineLimit(1).truncationMode(.middle).tag(rule.id)
       }
@@ -195,7 +208,8 @@ struct ExclusionSettings: View {
       HStack {
         TextField("Path or pattern, like ~/Projects/*/data", text: $pattern)
           .textFieldStyle(.roundedBorder).onSubmit { add(pattern) }
-        Button("Add") { add(pattern) }.disabled(pattern.isEmpty)
+        Button("Add") { add(pattern) }
+          .disabled(pattern.trimmingCharacters(in: .whitespaces).isEmpty)
         Button("Choose") {
           let panel = NSOpenPanel()
           panel.canChooseDirectories = true
@@ -216,9 +230,9 @@ struct ExclusionSettings: View {
   }
 
   private func add(_ path: String) {
+    let path = path.trimmingCharacters(in: .whitespaces)
     guard !path.isEmpty else { return }
     change(Request("ignore", ["value": path]), path)
-    pattern = ""
   }
 
   private func change(_ request: Request, _ path: String) {
@@ -226,6 +240,8 @@ struct ExclusionSettings: View {
       do {
         try await Engine.change(request, only: path)
         problem = ""
+        NotificationCenter.default.post(name: .exclusions, object: nil)
+        if pattern.trimmingCharacters(in: .whitespaces) == path { pattern = "" }
       } catch { problem = error.localizedDescription }
       await load()
     }
@@ -238,8 +254,30 @@ struct AISettings: View {
   @State private var url = "http://localhost:11434/v1"
   @State private var model = ""
   @State private var key = ""
-  @State private var current = ""
+  @State private var saved: Choice?
   @State private var problem = ""
+
+  /// What's saved now, as the engine tells it. Never the key itself.
+  private struct Choice: Decodable {
+    let provider, url, model: String
+    let saved, works: Bool
+  }
+  private static let names = ["local": "A server on this Mac", "groq": "Groq", "gemini": "Google Gemini"]
+
+  private var title: String {
+    guard let saved, let name = Self.names[saved.provider] else { return "Provider: not set up" }
+    guard saved.works else {
+      return "Provider: \(name), " + (saved.provider == "local" ? "not answering" : "no key")
+    }
+    return "Provider: \(name)" + (saved.model.isEmpty ? "" : ", \(saved.model)")
+  }
+
+  /// Saving what's there already could only lose something.
+  private var changed: Bool {
+    guard let saved else { return false }
+    if provider != saved.provider { return provider == "off" || provider == "local" || !key.isEmpty }
+    return provider == "local" ? url != saved.url || model != saved.model : !key.isEmpty
+  }
 
   var body: some View {
     Form {
@@ -252,10 +290,7 @@ struct AISettings: View {
         .foregroundStyle(.secondary).multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, alignment: .leading)
       }
-      Section(
-        current.isEmpty || current.contains("knowledge base only")
-          ? "Provider: not set up" : current
-      ) {
+      Section(title) {
         Picker("Use", selection: $provider) {
           Text("None").tag("off")
           Text("A server on this Mac").tag("local")
@@ -266,12 +301,14 @@ struct AISettings: View {
           TextField("Server", text: $url)
           TextField("Model", text: $model)
         } else if provider != "off" {
-          SecureField("API key", text: $key)
+          SecureField(
+            "API key", text: $key,
+            prompt: Text(saved?.provider == provider && saved?.saved == true ? "Saved" : ""))
         }
         HStack {
           if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
           Spacer()
-          Button("Save") { save() }
+          Button("Save") { save() }.disabled(!changed)
         }
       }
     }
@@ -280,7 +317,14 @@ struct AISettings: View {
   }
 
   private func load() async {
-    current = (try? await Engine.report(Request("setup", ["value": "off"])).summary) ?? ""
+    do {
+      let summary = try await Engine.report(Request("setup", ["value": "off"])).summary
+      let now = try JSONDecoder().decode(Choice.self, from: Data(summary.utf8))
+      provider = now.provider
+      if !now.url.isEmpty { url = now.url }
+      if now.provider == "local" { model = now.model }
+      saved = now
+    } catch { problem = error.localizedDescription }
   }
 
   private func save() {
@@ -290,8 +334,8 @@ struct AISettings: View {
         try await Engine.change(Request("setup", values))
         problem = ""
         key = ""
+        await load()
       } catch { problem = error.localizedDescription }
-      await load()
     }
   }
 }

@@ -51,8 +51,8 @@ def care(monkeypatch, tmp_path):
                            home=base + "/home", names=lambda: sorted(os.listdir(root)))
 
 
-def on(since=0.0, **values):
-    automatic._write(automatic.CONFIG, {"since": since, **values})
+def on(since=0.0, trash_since=1.0, **values):
+    automatic._write(automatic.CONFIG, {"since": since, "trash_since": trash_since, **values})
 
 
 # ---- settings and the agent ----

@@ -46,6 +46,7 @@ def environments(roots: list[str] | None = None) -> list[str]:
 def package_files(envs: list[str], min_size: int = MIN_FILE) -> list[PackageFile]:
     from .safety import in_synced_folder
     out = []
+    excluded = ignore.is_ignored if ignore.patterns() else lambda path: False
     for env in envs:
         if in_synced_folder(env) or ignore.is_ignored(env):
             continue
@@ -53,6 +54,8 @@ def package_files(envs: list[str], min_size: int = MIN_FILE) -> list[PackageFile
             dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
             for name in filenames:
                 path = os.path.join(dirpath, name)
+                if excluded(path):
+                    continue
                 try:
                     st = os.lstat(path)
                 except OSError:

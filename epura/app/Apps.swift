@@ -5,7 +5,24 @@ struct AppsScreen: View {
   @ObservedObject var list: ListModel
   @State private var ticked: Set<String> = []
   @State private var confirming: [Finding] = []
+  @AppStorage("appsOrder") private var order = Order.size
   @Environment(\.room) private var room
+
+  enum Order: String, CaseIterable {
+    case size = "Size"
+    case used = "Last Used"
+    case name = "Name"
+  }
+
+  private func sorted(_ rows: [Finding]) -> [Finding] {
+    switch order {
+    case .size: return rows.sorted { $0.size > $1.size }
+    // Longest ago first: those are the ones to look at. No date says nothing.
+    case .used:
+      return rows.sorted { ($0.date ?? .distantFuture, $1.size) < ($1.date ?? .distantFuture, $0.size) }
+    case .name: return rows.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+  }
 
   private static let caches = "Caches and logs"
   private static let saves = "Saves and settings"
@@ -18,9 +35,9 @@ struct AppsScreen: View {
 
   var body: some View {
     let shown = list.rows.filter { list.query.isEmpty || $0.name.localizedCaseInsensitiveContains(list.query) }
-    let apps = shown.filter { $0.group == "App" }.sorted { $0.size > $1.size }
+    let apps = sorted(shown.filter { $0.group == "App" })
     let behind = shown.filter { $0.group == "Left behind" }
-    let peak = Double(apps.first?.size ?? 1)
+    let peak = Double(apps.map(\.size).max() ?? 1)
     Filled(
       list: list, scanning: "Measuring your apps",
       empty: Nothing(symbol: "square.grid.2x2", title: "No apps found"),
@@ -49,7 +66,14 @@ struct AppsScreen: View {
       }
     }
     .overlay(alignment: .bottom) { ActionBar(list: list, items: [], verb: "") { _ in } }
-    .toolbar { Checking(list: list) }
+    .toolbar {
+      Checking(list: list)
+      ToolbarItem {
+        Picker("Sort by", selection: $order.animation(.settle)) {
+          ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).help("Sort by")
+      }
+    }
     .onChange(of: list.focus) { _ in tick() }
     .onChange(of: list.rows.count) { _ in tick() }
     .asks($confirming) { items in

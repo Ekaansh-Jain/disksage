@@ -18,7 +18,7 @@ import os
 import re
 from dataclasses import dataclass
 
-from . import contents, dedup, knowledge, leftovers, llm, safety
+from . import contents, dedup, knowledge, leftovers, llm, safety, xattrs
 from .scan import FileInfo, Item, dir_size
 
 # The only tiers the AI may assign. "safe" is deliberately missing.
@@ -278,6 +278,12 @@ def classify(items: list[Item], use_ai: bool = True) -> list[Item]:
     return items
 
 
+def _frees(path: str, size: int) -> int:
+    """What removing a file gives back. iCloud keeps a copy of its own of every
+    file it syncs, sharing its bytes: that one goes with yours."""
+    return size if safety.in_synced_folder(path) else xattrs.frees(path, size)
+
+
 def build_file_items(files: list[FileInfo], big_min: int,
                      hashes: dict | None = None) -> list[Item]:
     """Turn the raw file list into duplicate items + big loose-file items.
@@ -297,8 +303,11 @@ def build_file_items(files: list[FileInfo], big_min: int,
         keep_dir = os.path.dirname(keep)
         for extra in group[1:]:
             dup_paths.add(extra)
+            frees = _frees(extra, on_disk.get(extra, 0))
+            if frees * 10 < on_disk.get(extra, 0):
+                continue    # macOS already stores the two once (a copy made in Finder)
             items.append(Item(
-                path=extra, size=on_disk.get(extra, 0), kind="duplicate", tier="duplicate",
+                path=extra, size=frees, kind="duplicate", tier="duplicate",
                 label="Duplicate copy",
                 why=f"identical to {os.path.basename(keep)}; original kept in {keep_dir}",
                 source="hash", original=keep))
@@ -307,7 +316,7 @@ def build_file_items(files: list[FileInfo], big_min: int,
     for f in files:
         if f.on_disk >= big_min and f.path not in dup_paths:
             hit = knowledge.file_kind(f.path)
-            items.append(Item(path=f.path, size=f.on_disk, kind="file",
+            items.append(Item(path=f.path, size=_frees(f.path, f.on_disk), kind="file",
                               tier=hit.tier, label=hit.label, why=hit.why,
                               source=hit.source))
     return items

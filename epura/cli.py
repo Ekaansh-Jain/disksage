@@ -84,6 +84,7 @@ from .scan import (
     project_last_touched,
     project_roots,
     scan_dirs,
+    used_versions,
     walk_projects,
 )
 
@@ -680,8 +681,11 @@ def _scan_local(args, progress):
         dirs = scan_dirs(min_size=args.min_size * MB, root=args.root,
                          cruft=walk.cruft, progress=progress,
                          only=getattr(args, "only", None),
-                         measure=getattr(args, "measure", None))
-        pinned = pinned_versions(walk.pins)
+                         measure=getattr(args, "measure", None),
+                         shared=getattr(args, "shared", None))
+        # A virtualenv stops working without the very Python it was made with.
+        envs = [p for p in walk.cruft if kinds.is_env(p)]
+        pinned = {**used_versions([*envs, *projects.tool_envs()]), **pinned_versions(walk.pins)}
     for it in dirs:
         it.pinned = pinned.get(it.path, "")
     return walk, dirs

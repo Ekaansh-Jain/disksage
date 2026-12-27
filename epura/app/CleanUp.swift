@@ -8,6 +8,9 @@ struct CleanUpScreen: View {
   @State private var asking = false
   @State private var group = "Caches"
   @AppStorage(Defaults.ai) private var ai = false
+  @AppStorage(Defaults.minimum) private var minimum = 20
+  @AppStorage(Defaults.large) private var large = 200
+  @AppStorage(Defaults.duplicate) private var duplicate = 50
 
   static let left = "Left alone"
   private static let unknown = "not in knowledge base"
@@ -83,6 +86,7 @@ struct CleanUpScreen: View {
         if list.query.isEmpty { amount }
         if !list.root.isEmpty { only }
         if !list.problem.isEmpty { trouble }
+        if !list.notice.isEmpty { notice }
         Divider()
         WithPane(shows: list.focused != nil) {
           if list.query.isEmpty {
@@ -114,6 +118,7 @@ struct CleanUpScreen: View {
       ) { items, direct in list.apply(items, direct: direct) }
     }
     .sheet(isPresented: $asking) { AskSheet { list.load() } }
+    .onChange(of: [minimum, large, duplicate]) { _ in list.load() }
   }
 
   // MARK: The amount
@@ -144,8 +149,7 @@ struct CleanUpScreen: View {
       Text("Only looking in " + short(list.root)).lineLimit(1).truncationMode(.middle)
       Spacer()
       Button("Show Whole Disk") {
-        list.root = ""
-        list.load()
+        list.look(in: "")
       }.buttonStyle(Raised())
     }.padding(.horizontal, Room.edge).padding(.bottom, 12)
   }
@@ -155,6 +159,14 @@ struct CleanUpScreen: View {
       list.load()
     } icon: {
       Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.look)
+    }.padding(.horizontal, Room.edge).padding(.bottom, 12)
+  }
+
+  private var notice: some View {
+    Banner(title: "AI didn’t answer", note: list.notice, button: "AI Settings") {
+      asking = true
+    } icon: {
+      Image(systemName: "sparkle.magnifyingglass").foregroundStyle(Color.look)
     }.padding(.horizontal, Room.edge).padding(.bottom, 12)
   }
 
@@ -202,6 +214,9 @@ struct CleanUpScreen: View {
                 .buttonStyle(Raised())
             } else if heading.id == "AI models" {
               Button("See Each Model") { app.go(.models) }.buttonStyle(Raised())
+            } else if heading.id == "Project build files" {
+              // The same folders, so nobody counts them twice.
+              Button("See by Project") { app.go(.environments) }.buttonStyle(Raised())
             }
           }.padding(.horizontal, 14).padding(.top, 16).padding(.bottom, 8)
           ForEach(heading.rows) { row in

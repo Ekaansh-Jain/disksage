@@ -272,7 +272,7 @@ def test_reports(home, monkeypatch):
     monkeypatch.setattr(
         space,
         "report",
-        lambda: space.Report(space.Capacity(100, 50), None, space.TrashInfo(0, 0), None, [], False),
+        lambda places=None: space.Report(space.Capacity(100, 50), None, space.TrashInfo(0, 0), None, [], False),
     )
     assert preview("why")[0]["name"] == "Trash"
     monkeypatch.setattr(watch, "save", lambda now: None)
@@ -361,7 +361,7 @@ def caches(home, monkeypatch):
     items = [safe_cache(home, name) for name in ("one", "two")]
     asked = []
 
-    def findings(options, progress=None, only=None):
+    def findings(options, progress=None, only=None, trouble=None):
         asked.append(only)
         return [i for i in items if os.path.exists(i.path)], 2
 
@@ -527,7 +527,11 @@ def test_each_model_is_listed_once_and_can_go_alone(home, monkeypatch):
     put(dirs["ollama"] / "blobs" / ("sha256-" + "c" * 64))
 
     rows = {r["name"]: r for r in preview("library")}
-    assert set(rows) == {"Llama-8B", "Other", "tiny", "linked", "Not used by any model"}
+    assert set(rows) == {"Llama-8B", "Other", "tiny", "linked", "Not used by any model",
+                         "All Hugging Face models", "All Ollama models"}
+    # What can't go one by one can go together, as in Clean Up.
+    assert rows["All Hugging Face models"]["path"] == str(dirs["hub"])
+    assert rows["All Hugging Face models"]["action"] == "Move to Trash"
     assert rows["Llama-8B"]["path"] == str(folder) and rows["Llama-8B"]["detail"] == "2 files"
     assert rows["tiny"]["path"] == str(repo) and rows["tiny"]["action"]
     assert not rows["linked"]["action"] and "shares" in rows["linked"]["blocked"]
@@ -614,7 +618,7 @@ def test_native_scanner_agrees_with_python(tmp_path):
         b.mkdir()
         for n, path in enumerate((a / "1", a / "in/2", a / "in/deep/3", b / "4")):
             path.write_bytes(os.urandom(5000 * (n + 1)))
-        os.link(a / "1", b / "link")
+        os.link(a / "1", a / "link")
         os.symlink(a, b / "loop")
         (a / "é ü").write_bytes(b"x" * 9000)
         paths = [str(a), str(a / "in"), str(b), str(a / "1"), str(b / "loop"), str(b / "gone")]

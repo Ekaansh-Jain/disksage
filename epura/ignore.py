@@ -68,6 +68,29 @@ def is_ignored(path: str) -> bool:
     return False
 
 
+def holds(path: str) -> bool:
+    """True when something you excluded is inside `path`: removing the whole
+    folder would take that with it."""
+    pats = patterns()
+    if not pats:
+        return False
+    folders = {p.rstrip(os.sep) + os.sep for p in (path, os.path.realpath(path))}
+    globs = []
+    for p in pats:
+        wild = next((i for i, ch in enumerate(p) if ch in "*?["), None)
+        if wild is None:
+            if os.path.lexists(p) and any(
+                    q.startswith(f) for f in folders for q in (p, os.path.realpath(p))):
+                return True
+        elif any(p[:wild].startswith(f) or f.startswith(p[:wild]) for f in folders):
+            globs.append(p)
+    if not globs:
+        return False
+    return any(fnmatch(os.path.join(folder, name), g)
+               for folder, dirs, files in os.walk(path)
+               for name in (*dirs, *files) for g in globs)
+
+
 def listed() -> list[str]:
     """The lines as you wrote them (with ~), for showing back."""
     return [_tilde(p) for p in patterns()]

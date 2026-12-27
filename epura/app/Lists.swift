@@ -139,6 +139,7 @@ struct RowMenu: View {
     ForEach(style.actions(row)) { Button($0.id, action: $0.run) }
     if row.path.hasPrefix("/") {
       Button("Show in Finder") { reveal(row.path) }
+      Button("Show in Disk Map") { app.show(row.path) }
       Button("Quick Look") { preview = URL(fileURLWithPath: row.path) }
       Button("Copy Path") { copy(row.path) }
     }
@@ -356,10 +357,15 @@ struct Filled<Content: View>: View {
       } else if !list.problem.isEmpty && list.rows.isEmpty {
         Nothing(
           symbol: "exclamationmark.triangle", title: "Epura couldn’t look", note: list.problem,
-          button: "Try Again"
-        ) { list.load() }
+          button: list.root.isEmpty ? "Try Again" : "Look Everywhere"
+        ) { if list.root.isEmpty { list.load() } else { list.look(in: "") } }
       } else if isEmpty ?? list.rows.isEmpty {
-        if list.query.isEmpty {
+        if list.query.isEmpty && !list.root.isEmpty {
+          Nothing(
+            symbol: empty.symbol, title: empty.title,
+            note: "Epura only looked in \(short(list.root)).", button: "Look Everywhere"
+          ) { list.look(in: "") }
+        } else if list.query.isEmpty {
           empty
         } else {
           Nothing(symbol: "magnifyingglass", title: "Nothing called “\(list.query)”")
@@ -570,7 +576,7 @@ struct Done: View {
         }
         if let undo { Button("Undo", action: undo).buttonStyle(Raised()) }
         if list.trashed > 0 {
-          Button("Empty Trash") { app.emptying = true }.buttonStyle(Raised())
+          Button("Empty Trash") { app.askToEmpty() }.buttonStyle(Raised())
         }
         if list.outcome?.done.isEmpty == false && !["history", "sorting", "sort", "downloads"].contains(list.name) {
           Button("Show in History") {

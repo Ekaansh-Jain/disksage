@@ -29,11 +29,14 @@ struct OverviewScreen: View {
         RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.6)).frame(height: 28)
       } else {
         StorageBar(sizes: map.sizes, disk: app.disk, hover: $hover) { kind in
-          app.place = .map
-          if let node = map.map?.kinds[kind] { map.enter(node) }
+          app.show(kind)
         }
       }
-      HStack(alignment: .top, spacing: 18) {
+      // Side by side, or below each other before any words are cut off.
+      let columns =
+        room.width < 860
+        ? AnyLayout(VStackLayout(spacing: 18)) : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+      columns {
         makeRoom
         VStack(spacing: 18) {
           trend
@@ -139,7 +142,8 @@ struct OverviewScreen: View {
       }, by: \.tag
     ).compactMap { run, rows -> Marker? in
       guard let date = rows.compactMap(\.date).min() else { return nil }
-      let bytes = rows.reduce(Int64(0)) { $0 + $1.size }
+      // What's still in the Trash made no room yet.
+      let bytes = rows.reduce(Int64(0)) { $0 + ($1.part > 0 ? 0 : $1.size) }
       return bytes > 50_000_000 ? Marker(id: run, date: date, bytes: bytes) : nil
     }
     return Block("Free Space") {
@@ -176,20 +180,30 @@ struct OverviewScreen: View {
           Text(
             app.growth == nil
               ? "Epura compares each scan with the last ones."
+              : app.growth?.notice?.isEmpty == false ? app.growth!.notice!
               : grew ? "Nothing grew much." : "Nothing shrank much."
-          ).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 60)
+          ).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, minHeight: 60)
         }
         ForEach(rows) { row in
-          HStack(spacing: 10) {
-            RowIcon(path: row.path, side: 18)
-            Text((row.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
-              .frame(width: 104, alignment: .leading)
-            Meter(value: Double(row.size), of: peak, color: grew ? .grew : .safe, height: 5)
-            Text((grew ? "+" : "−") + size(row.size)).monospacedDigit().fontWeight(.medium)
-              .frame(width: 74, alignment: .trailing)
+          Button {
+            app.show(row.path)
+          } label: {
+            HStack(spacing: 10) {
+              RowIcon(path: row.path, side: 18)
+              Text((row.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                .frame(width: room.width < 860 ? 190 : 104, alignment: .leading)
+              Meter(value: Double(row.size), of: peak, color: grew ? .grew : .safe, height: 5)
+              Text((grew ? "+" : "−") + size(row.size)).monospacedDigit().fontWeight(.medium)
+                .frame(width: 74, alignment: .trailing)
+            }
+            .contentShape(Rectangle())
+          }.buttonStyle(.plain).help(short(row.path) + "\n" + row.detail)
+          .contextMenu {
+            Button("Show in Disk Map") { app.show(row.path) }
+            Button("Show in Finder") { reveal(row.path) }
+            Button("Copy Path") { copy(row.path) }
           }
-          .contentShape(Rectangle()).help(short(row.path) + "\n" + row.detail)
-          .onTapGesture { reveal(row.path) }
         }
       }
     }
@@ -228,12 +242,13 @@ struct Way: Identifiable {
   let bytes: Int64
   let safe: Bool
   let icons: [String]
+  var looking = false  // no answer yet, so 0 isn't one
   var id: Place { place }
 
   @MainActor static func safe(_ list: ListModel) -> Int64 { sum(list) { $0.safe } }
 
   @MainActor private static func sum(_ list: ListModel, _ wanted: (Finding) -> Bool) -> Int64 {
-    list.rows.reduce(0) { $1.canSelect && wanted($1) ? $0 + $1.size : $0 }
+    list.everything.reduce(0) { $1.canSelect && wanted($1) ? $0 + $1.size : $0 }
   }
 
   /// What a screen can free: the number beside it in the sidebar too.
@@ -243,9 +258,10 @@ struct Way: Identifiable {
     case .compress: return sum(list) { _ in true }
     // Not models that belong to another app or a project.
     case .models:
-      return list.rows.reduce(0) {
-        $1.mode == "library" && $1.canSelect ? $0 + $1.size : $0
-      }
+      let rows = list.rows.filter { $0.mode == "library" && $0.canSelect }
+      // One that goes whole holds the ones that can go alone.
+      let whole = Set(rows.filter { $0.tag == "store" }.map(\.group))
+      return rows.reduce(0) { $1.tag == "store" || !whole.contains($1.group) ? $0 + $1.size : $0 }
     case .environments: return sum(list) { $0.group == "Build files" }
     case .tools: return sum(list) { $0.mode != "tools" }
     default: return 0
@@ -254,7 +270,7 @@ struct Way: Identifiable {
 
   @MainActor private static func faces(_ list: ListModel, _ wanted: (Finding) -> Bool) -> [String] {
     var seen: [String] = []
-    for row in list.rows.filter({ $0.canSelect && wanted($0) }).sorted(by: { $0.size > $1.size }) {
+    for row in list.everything.filter({ $0.canSelect && wanted($0) }).sorted(by: { $0.size > $1.size }) {
       let face =
         Icons.app(row.group) ?? Icons.owner(row.path)
         ?? (Icons.tool(row.path) ? Icons.terminal : row.path)
@@ -266,28 +282,41 @@ struct Way: Identifiable {
     return seen
   }
 
+  /// What the amount is made of: only what's ticked for you, by name.
+  @MainActor private static func easy(_ list: ListModel) -> String {
+    let groups = Set(list.everything.filter { $0.safe && $0.canSelect }.map(\.group))
+    let words = [
+      ("Caches", "caches"), ("Project build files", "old build files"),
+      ("Duplicate files", "extra copies"),
+    ].filter { groups.contains($0.0) }.map(\.1)
+    guard !words.isEmpty else { return "Caches, build files and extra copies" }
+    return words == ["caches"] ? "Caches that apps make again" : sentence(words.formatted(.list(type: .and)))
+  }
+
   @MainActor static func all(
     cleanup: ListModel, compress: ListModel, downloads: ListModel, models: ListModel,
     projects: ListModel
   ) -> [Way] {
     [
       Way(
-        place: .cleanup, title: "Clean up", note: "Caches, build files and extra copies",
-        bytes: bytes(.cleanup, cleanup), safe: true, icons: faces(cleanup) { $0.safe }),
+        place: .cleanup, title: "Clean up", note: easy(cleanup),
+        bytes: bytes(.cleanup, cleanup), safe: true, icons: faces(cleanup) { $0.safe }, looking: cleanup.first),
       Way(
         place: .compress, title: "Compress apps and tools", note: "Same files, less space",
-        bytes: bytes(.compress, compress), safe: true, icons: faces(compress) { _ in true }),
+        bytes: bytes(.compress, compress), safe: true, icons: faces(compress) { _ in true },
+        looking: compress.first),
       Way(
         place: .downloads, title: "Clear used downloads", note: "Extra copies and old installers",
-        bytes: bytes(.downloads, downloads), safe: true, icons: faces(downloads) { $0.safe }),
+        bytes: bytes(.downloads, downloads), safe: true, icons: faces(downloads) { $0.safe },
+        looking: downloads.first),
       Way(
         place: .models, title: "AI models", note: "You’d download them again",
         bytes: bytes(.models, models), safe: false,
-        icons: faces(models) { $0.mode == "library" }),
+        icons: faces(models) { $0.mode == "library" }, looking: models.first),
       Way(
         place: .environments, title: "Venvs and packages", note: "From projects you’re done with",
         bytes: bytes(.environments, projects), safe: false,
-        icons: faces(projects) { $0.group == "Build files" }),
+        icons: faces(projects) { $0.group == "Build files" }, looking: projects.first),
     ]
   }
 }
@@ -316,6 +345,10 @@ struct WayRow: View {
         } else if way.bytes > 0 {
           Text(size(way.bytes)).font(.title3.weight(.semibold)).monospacedDigit().fixedSize()
             .foregroundStyle(way.safe ? Color.safe : .look)
+        } else if way.looking {
+          SwiftUI.ProgressView().controlSize(.small)
+        } else {
+          Text("Nothing now").foregroundStyle(.secondary).fixedSize()
         }
         Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
       }
@@ -332,6 +365,7 @@ struct WhySheet: View {
   @State private var held: [Finding]?
   @State private var places: [Finding]?
   @State private var problem = ""
+  @State private var unheld = ""  // why the quick answers couldn't be had
 
   private static let words: [String: (String, String)] = [
     "trash": ("Still takes space until you empty it", "trash"),
@@ -349,7 +383,10 @@ struct WhySheet: View {
         VStack(alignment: .leading, spacing: 0) {
           if let held {
             ForEach(held) { row in line(row) }
-            if held.isEmpty { Text("Nothing is holding space back.").padding(.vertical, 10) }
+            if held.isEmpty {
+              Text(unheld.isEmpty ? "Nothing is holding space back." : unheld)
+                .foregroundStyle(unheld.isEmpty ? .primary : Color.red).padding(.vertical, 10)
+            }
           } else {
             SwiftUI.ProgressView().progressViewStyle(.linear).padding(.vertical, 20)
           }
@@ -359,14 +396,12 @@ struct WhySheet: View {
           }.padding(.top, 20).padding(.bottom, 4)
           let rows = (places ?? []).filter { ["Folder", "Volume"].contains($0.group) && $0.size > 0 }
             .sorted { $0.size > $1.size }
+          let peak = Double(rows.first?.size ?? 1)
           ForEach(rows.prefix(14)) { row in
-            HStack(spacing: 12) {
-              Text(sentence(row.name)).lineLimit(1).frame(width: 170, alignment: .leading)
-              Meter(
-                value: Double(row.size), of: Double(rows.first?.size ?? 1), color: Kind.apps.color,
-                height: 5)
-              Text(size(row.size)).monospacedDigit().frame(width: 74, alignment: .trailing)
-            }.padding(.vertical, 6).help(row.detail)
+            share(sentence(row.name), row.size, peak).help(row.detail)
+          }
+          if rows.count > 14 {
+            share("Everything else", rows.dropFirst(14).reduce(0) { $0 + $1.size }, peak)
           }
           if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
         }
@@ -377,11 +412,27 @@ struct WhySheet: View {
       }
     }
     .padding(22).frame(width: 480)
-    .task { held = (try? await Engine.report(Request("held")).rows) ?? [] }
     .task {
-      do { places = try await Engine.report(Request("why")).rows } catch is CancellationError {
+      do { held = try await Engine.report(Request("held")).rows } catch {
+        unheld = error.localizedDescription
+        held = []
+      }
+    }
+    .task {
+      // The map has measured every folder already, unless it's still at it.
+      let known = app.map.scanning ? nil : app.map.map?.snapshot(shared: true)
+      let request = Request("why", known.map { ["snapshot": $0] } ?? [:])
+      do { places = try await Engine.report(request).rows } catch is CancellationError {
       } catch { problem = error.localizedDescription }
     }
+  }
+
+  private func share(_ name: String, _ bytes: Int64, _ peak: Double) -> some View {
+    HStack(spacing: 12) {
+      Text(name).lineLimit(1).frame(width: 170, alignment: .leading)
+      Meter(value: Double(bytes), of: peak, color: Kind.apps.color, height: 5)
+      Text(size(bytes)).monospacedDigit().frame(width: 74, alignment: .trailing)
+    }.padding(.vertical, 6)
   }
 
   private func line(_ row: Finding) -> some View {

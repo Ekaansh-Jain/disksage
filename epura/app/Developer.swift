@@ -17,7 +17,9 @@ struct ModelsScreen: View {
 
   var body: some View {
     let shelves = Self.stores.compactMap { group, title, note -> (String, String, [Finding])? in
-      let rows = list.rows.filter { $0.mode == "library" && $0.group == group && list.matches($0) }
+      let rows = list.rows.filter {
+        $0.mode == "library" && $0.group == group && $0.tag != "store" && list.matches($0)
+      }
         .sorted { $0.size > $1.size }
       return rows.isEmpty ? nil : (title, rows.contains(where: \.canSelect) ? "" : note, rows)
     }
@@ -61,7 +63,10 @@ struct ModelsScreen: View {
     .toolbar { Checking(list: list) }
     .asks($confirming) { items in
       Confirm(
-        items: items, title: "Move \(plural(items.count, "model")) to the Trash?",
+        items: items,
+        title: items[0].tag == "store"
+          ? "Move \(items[0].name.prefix(1).lowercased() + items[0].name.dropFirst()) to the Trash?"
+          : "Move \(plural(items.count, "model")) to the Trash?",
         button: "Move to Trash",
         note: "Quit apps that are using them first. You can put them back from History.",
         name: { $0.name }, icon: { Icons.app($0.group) ?? $0.path }
@@ -79,8 +84,16 @@ struct ModelsScreen: View {
     VStack(alignment: .leading, spacing: 12) {
       HStack(spacing: 10) {
         RowIcon(path: Icons.app(rows[0].group) ?? (rows[0].group == "Ollama" ? "" : rows[0].path))
-        Title(title, note: note) {
-          Text(size(rows.reduce(0) { $0 + $1.size })).font(.headline).monospacedDigit()
+        let store = list.rows.first {
+          $0.tag == "store" && $0.group == rows[0].group && $0.canSelect
+        }
+        Title(title, note: store == nil ? note : "These share files, so they go together") {
+          if let store {
+            Button("Remove All") { confirming = [store] }.buttonStyle(Raised())
+              .disabled(list.isMoving([store]))
+          }
+          Text(size(store?.size ?? rows.reduce(0) { $0 + $1.size })).font(.headline)
+            .monospacedDigit()
         }
       }
       Shelf(sizes: rows.map { Double($0.size) }) {
@@ -282,7 +295,7 @@ struct EnvironmentsScreen: View {
           Row(row: row, list: list, style: style) {
             if row.detail.hasPrefix("nothing here lists") {
               Label("No requirements file", systemImage: "exclamationmark.triangle").font(.callout)
-                .foregroundStyle(Color.look).lineLimit(1)
+                .foregroundStyle(Color.look).lineLimit(1).fixedSize()
             }
             if !row.blocked.isEmpty {
               Label(
@@ -408,7 +421,7 @@ struct ProjectsScreen: View {
         LazyVStack(spacing: 2) {
           ForEach(rows) { row in
             Row(row: row, list: list, style: style, ticks: false) {
-              if parts(row, "Build files").contains(where: { $0.blocked == "Synced across devices" }) {
+              if row.tag == "icloud" {
                 Image(systemName: "cloud").foregroundStyle(.secondary).help("In iCloud")
               }
               if !row.blocked.isEmpty {
@@ -584,7 +597,8 @@ struct ToolsScreen: View {
   }
 
   private func dockerCard(_ rows: [Finding]) -> some View {
-    let off = !(list.summaries["docker"] ?? "").isEmpty
+    // Empty words mean it answered. None at all: it couldn't be asked.
+    let off = list.summaries["docker"] != ""
     let here = FileManager.default.fileExists(atPath: "/Applications/Docker.app")
     let sorts = Self.sorts.enumerated().map { index, sort in
       (sort, rows.filter { Self.sort($0) == index })
@@ -655,7 +669,8 @@ struct ToolsScreen: View {
             HStack(alignment: .top) {
               VStack(alignment: .leading, spacing: 2) {
                 Text(title(row)).fontWeight(.semibold)
-                Text(sentence(row.detail)).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text(sentence(row.detail, after: title(row))).font(.callout)
+                  .foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
               }
               Spacer(minLength: 6)
               Button("Run") { confirming = [row] }.buttonStyle(Raised())

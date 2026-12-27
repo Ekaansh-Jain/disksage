@@ -59,6 +59,7 @@ _FSOPT_NOFOLLOW = 0x1
 _FSOPT_ATTR_CMN_EXTENDED = 0x20
 _ATTR_CMNEXT_PRIVATESIZE = 0x8     # bytes only this file uses (not shared by clones)
 _ATTR_CMNEXT_CLONEID = 0x100       # the same for a file and its clones
+_ATTR_CMNEXT_CLONE_REFCNT = 0x1000  # how many files share its bytes
 _ATTR_CMN_ADDEDTIME = 0x10000000   # when the file arrived in its folder
 _getattrlist = None
 
@@ -97,6 +98,17 @@ def added_time(path: str) -> float | None:
         return None
     length, seconds, nanos = struct.unpack_from("<Iqq", raw)
     return seconds + nanos / 1e9 if length >= 20 and seconds > 0 else None
+
+
+def frees(path: str, size: int) -> int:
+    """What removing one file gives back: `size`, its space on disk, unless
+    other files share its bytes (APFS clones)."""
+    raw = _attrs(path, 0, _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_CLONE_REFCNT,
+                 _FSOPT_ATTR_CMN_EXTENDED)
+    if raw is None:
+        return size
+    length, private, sharing = struct.unpack_from("<IqI", raw)
+    return min(size, max(0, private)) if length >= 16 and sharing > 1 else size
 
 
 def clone_info(path: str) -> tuple[int, int] | None:

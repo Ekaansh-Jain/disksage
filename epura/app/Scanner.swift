@@ -106,6 +106,21 @@ final class Scanner {
   private var active = 0
   private var stopped = false
   private var links: [Link: (Node, String)] = [:]
+  /// Asked what removing a folder frees, files that share their bytes with
+  /// others (APFS clones, hard links) are counted apart, for each folder.
+  private struct Shared: Hashable {
+    let root: Int
+    let id: UInt64
+    let link: Bool
+  }
+  private struct Tally {
+    var here = 0  // of its names or clones, how many are in this folder
+    var alone: Int64 = 0  // what goes with them even when others stay
+    var size: Int64 = 0  // what goes once all of them do
+    let of: Int
+  }
+  private var tallies: [Shared: Tally] = [:]
+  private var frees = false
   private(set) var files = 0
   private(set) var bytes: Int64 = 0
   private var stop: Set<String> = []
@@ -127,10 +142,11 @@ final class Scanner {
   }
 
   func run(
-    _ roots: [Node], stop: Set<String> = [], keepsFiles: Bool = true,
+    _ roots: [Node], stop: Set<String> = [], keepsFiles: Bool = true, frees: Bool = false,
     quality: QualityOfService = .userInitiated
   ) {
     self.stop = stop
+    self.frees = frees
     self.keepsFiles = keepsFiles
     queue = roots.reversed().compactMap { node in
       guard let path = node.base else { return nil }
@@ -175,6 +191,13 @@ final class Scanner {
       node.kids.append(contentsOf: found.big)
       add(found.bytes, to: node)
       for (link, name, allocated) in found.links { count(link, node, path + "/" + name, allocated) }
+      for (shared, alone, size, of) in found.shared {
+        var tally = tallies[shared] ?? Tally(of: of)
+        tally.here += 1
+        tally.alone += alone
+        tally.size = max(tally.size, size)
+        tallies[shared] = tally
+      }
       files += found.files
       bytes += found.bytes
       for kid in found.kids { queue.append((kid, path + "/" + kid.name)) }
@@ -182,6 +205,25 @@ final class Scanner {
       if !found.kids.isEmpty || active == 0 { state.broadcast() }
       state.unlock()
     }
+  }
+
+  /// What each folder shares with files elsewhere, after adding what it doesn't
+  /// share to its size.
+  func settle(_ roots: [Node]) -> [Int64] {
+    var kept = [Int64](repeating: 0, count: roots.count)
+    // One file under two names is still one file: the first folder has it.
+    var first: [UInt64: Int] = [:]
+    for shared in tallies.keys where shared.link {
+      first[shared.id] = min(first[shared.id] ?? shared.root, shared.root)
+    }
+    for (shared, tally) in tallies {
+      let goes = tally.here >= tally.of ? tally.size : min(tally.alone, tally.size)
+      roots[shared.root].total += goes
+      if !shared.link || first[shared.id] == shared.root {
+        kept[shared.root] += tally.size - goes
+      }
+    }
+    return kept
   }
 
   private func add(_ size: Int64, to node: Node) {
@@ -212,6 +254,7 @@ final class Scanner {
     var kids: [Node] = []
     var big: [Node] = []
     var links: [(Link, String, Int64)] = []
+    var shared: [(Shared, Int64, Int64, Int)] = []
     var files = 0
     var bytes: Int64 = 0
   }
@@ -237,8 +280,21 @@ final class Scanner {
       attrgroup_t(ATTR_CMN_RETURNED_ATTRS) | attrgroup_t(bitPattern: ATTR_CMN_NAME)
       | attrgroup_t(ATTR_CMN_DEVID) | attrgroup_t(ATTR_CMN_OBJTYPE) | attrgroup_t(ATTR_CMN_FILEID)
     wanted.fileattr = attrgroup_t(ATTR_FILE_LINKCOUNT) | attrgroup_t(ATTR_FILE_ALLOCSIZE)
+    let clones = [ATTR_CMNEXT_PRIVATESIZE, ATTR_CMNEXT_CLONEID, ATTR_CMNEXT_CLONE_REFCNT]
+      .map { attrgroup_t($0) }
+    var options: UInt64 = 0
+    if frees {
+      wanted.forkattr = clones.reduce(0, |)
+      options = UInt64(FSOPT_ATTR_CMN_EXTENDED)
+    }
     while !stopped {
-      let entries = getattrlistbulk(fd, &wanted, buffer, size, 0)
+      let entries = getattrlistbulk(fd, &wanted, buffer, size, options)
+      if entries < 0 && options != 0 {
+        // A disk that can't say. Its files count in full.
+        wanted.forkattr = 0
+        options = 0
+        continue
+      }
       if entries <= 0 { break }
       var entry = buffer
       for _ in 0..<entries {
@@ -268,7 +324,24 @@ final class Scanner {
           let names = at.loadUnaligned(as: UInt32.self)
           let allocated = (at + 4).loadUnaligned(as: Int64.self)
           found.files += 1
-          if names > 1 {
+          if frees {
+            at += 12
+            let has = clones.map { returned.forkattr & $0 != 0 }
+            let alone = has[0] ? at.loadUnaligned(as: Int64.self) : allocated
+            if has[0] { at += 8 }
+            let id = has[1] ? at.loadUnaligned(as: UInt64.self) : 0
+            if has[1] { at += 8 }
+            let sharing = has[2] ? Int(at.loadUnaligned(as: UInt32.self)) : 1
+            if names > 1 {
+              found.shared.append(
+                (Shared(root: node.root, id: inode, link: true), 0, allocated, Int(names)))
+            } else if sharing > 1 && has[0] && has[1] {
+              found.shared.append(
+                (Shared(root: node.root, id: id, link: false), max(0, alone), allocated, sharing))
+            } else {
+              found.bytes += allocated
+            }
+          } else if names > 1 {
             found.links.append((Link(device: device, inode: inode), name(), allocated))
           } else {
             found.bytes += allocated
@@ -293,7 +366,10 @@ final class Scanner {
     }
     let allocated = Int64(info.st_blocks) * 512
     found.files = 1
-    if info.st_nlink > 1 {
+    if info.st_nlink > 1 && frees {
+      let shared = Shared(root: node.root, id: UInt64(info.st_ino), link: true)
+      found.shared.append((shared, 0, allocated, Int(info.st_nlink)))
+    } else if info.st_nlink > 1 {
       let link = Link(device: info.st_dev, inode: UInt64(info.st_ino))
       found.links.append((link, "", allocated))
     } else {
@@ -321,7 +397,7 @@ final class DiskMap {
   private(set) var kinds: [Kind: Node] = [:]
 
   init() {
-    top = Node("Macintosh HD", parent: nil, root: 0)
+    top = Node(FileManager.default.displayName(atPath: "/"), parent: nil, root: 0)
     for kind in Kind.allCases {
       let node = Node(kind.title, parent: top, root: 0)
       node.kind = kind
@@ -387,11 +463,13 @@ final class DiskMap {
   var sizes: [Kind: Int64] { kinds.mapValues(\.total) }
 
   /// The same places, one level deep, that `epura grew` compares.
-  func snapshot() -> [String: Any] {
+  /// `shared` adds /Library, for what the whole disk is used for.
+  func snapshot(shared: Bool = false) -> [String: Any] {
     var places: [String: Int64] = [:]
     var children: [String: [String: Int64]] = [:]
     scanner.locked {
-      for root in roots where root.base != "/Library" {
+      // Not `roots`: a map opened from disk has none.
+      for root in top.kids.flatMap(\.kids) where shared || root.base != "/Library" {
         guard let path = root.base else { continue }
         places[path] = root.total
         let kids = root.kids.filter { $0.total >= 10_000_000 }
@@ -502,20 +580,54 @@ extension DiskMap {
     self.init(top)
   }
 
-  /// The same place in this map, or the closest folder around it that's still there.
-  func same(as node: Node) -> Node {
+  /// The way to a place from the top, which holds in the next map too.
+  static func trail(to node: Node?) -> [Int] {
     var trail: [Int] = []
-    var next: Node? = node
+    var next = node
     while let current = next, current.parent != nil {
       trail.append(current.identity)
       next = current.parent
     }
+    return trail.reversed()
+  }
+
+  /// The same place in this map, or the closest folder around it that's still there.
+  func same(as node: Node) -> Node { place(at: Self.trail(to: node)) }
+
+  func place(at trail: [Int]) -> Node {
     var found = top
-    for identity in trail.reversed() {
+    for identity in trail {
       guard let kid = found.kids.first(where: { $0.identity == identity }) else { break }
       found = kid
     }
     return found
+  }
+
+  /// The item at a path, or the closest folder around it that the map has.
+  func node(at path: String) -> Node? {
+    let starts = top.kids.flatMap(\.kids).filter { start in
+      start.base.map { path == $0 || path.hasPrefix($0 + "/") } ?? false
+    }
+    guard var found = starts.max(by: { $0.base!.count < $1.base!.count }) else { return nil }
+    for name in path.dropFirst(found.base!.count).split(separator: "/") {
+      guard let kid = found.kids.first(where: { $0.name == name }) else { break }
+      found = kid
+    }
+    return found
+  }
+
+  /// Something went to the Trash: it's off the map, and still on the disk.
+  func drop(_ node: Node) {
+    scanner.locked {
+      guard let parent = node.parent else { return }
+      parent.kids.removeAll { $0 === node }
+      var next: Node? = parent
+      while let current = next, current.parent != nil {
+        current.total -= node.total
+        next = current.parent
+      }
+      kinds[.hidden]?.total += node.total
+    }
   }
 }
 
@@ -562,7 +674,7 @@ enum Measure {
     }
     let done = DispatchSemaphore(value: 0)
     Thread.detachNewThread {
-      scanner.run(roots, stop: Set(job.stop), keepsFiles: false)
+      scanner.run(roots, stop: Set(job.stop), keepsFiles: false, frees: true)
       done.signal()
     }
     while done.wait(timeout: .now() + 0.15) == .timedOut {
@@ -570,6 +682,7 @@ enum Measure {
       send(["files": files, "bytes": bytes])
     }
     send(["files": scanner.files, "bytes": scanner.bytes])
-    send(["sizes": roots.map(\.total)])
+    let shared = scanner.settle(roots)
+    send(["sizes": roots.map(\.total), "shared": shared])
   }
 }

@@ -7,6 +7,7 @@ struct HistoryScreen: View {
   @ObservedObject var trash: ListModel
   @State private var show = Show.all
   @State private var chosen = ""
+  @Environment(\.room) private var room
 
   enum Show: String, CaseIterable {
     case all = "All"
@@ -24,15 +25,15 @@ struct HistoryScreen: View {
     "archived": ("Archived", Color(light: 0x9A45D0, dark: 0xB060E0)),
     "ran": ("Cleaned by the tool", Kind.documents.color),
     "expanded": ("Stored the normal way", .kept), "restored": ("Put back", .kept),
-    "undone": ("Put back", .kept),
+    "undone": ("Put back", .kept), "plain": ("Stored the normal way since", .kept),
   ]
   /// Neighbors in the legend and the stacks, checked for color blindness.
   private static let kinds: [(String, Set<String>, String)] = [
-    ("Moved to Trash", ["trashed"], "trashed"), ("Deleted", ["deleted"], "deleted"),
+    ("Trashed and emptied", ["trashed"], "trashed"), ("Deleted", ["deleted"], "deleted"),
     ("Compressed or shared", ["compressed", "cloned", "offloaded"], "compressed"),
     ("Archived", ["archived"], "archived"), ("Cleaned by tools", ["ran"], "ran"),
   ]
-  static let back: Set<String> = ["restored", "undone", "expanded"]
+  static let back: Set<String> = ["restored", "undone", "expanded", "plain"]
 
   /// "Homebrew" for its command, and an app's name for its cache.
   @MainActor static func name(_ row: Finding) -> String {
@@ -101,7 +102,7 @@ struct HistoryScreen: View {
               : show == .archived ? "No archived projects" : "Nothing in the Trash to put back")
         } else {
           HStack(spacing: 0) {
-            past(runs, current).frame(width: 330)
+            past(runs, current).frame(width: room.width < 800 ? 270 : 330)
             Divider()
             if let current { contents(current).id(current.id) }
           }
@@ -130,16 +131,19 @@ struct HistoryScreen: View {
   }
 
   private var summary: some View {
-    let done = list.rows.filter { $0.mode == "history" && !Self.back.contains($0.step) }
+    let all = list.rows.filter { $0.mode == "history" && !Self.back.contains($0.step) }
+    // What's in the Trash still takes its space: it isn't saved yet.
+    let waiting = all.reduce(Int64(0)) { $0 + $1.part }
+    let done = all.filter { $0.part == 0 }
     let totals = Self.kinds.map { name, steps, key in
       (name, key, done.filter { steps.contains($0.step) }.reduce(Int64(0)) { $0 + $1.size })
     }.filter { $0.2 > 0 }
-    let all = totals.reduce(Int64(0)) { $0 + $1.2 }
+    let saved = totals.reduce(Int64(0)) { $0 + $1.2 }
     return HStack(alignment: .bottom, spacing: 32) {
       VStack(alignment: .leading, spacing: 12) {
         VStack(alignment: .leading, spacing: 1) {
-          Rolling(text: size(all), value: Double(all)).font(.system(size: 28, weight: .bold))
-          if let first = done.compactMap(\.date).min() {
+          Rolling(text: size(saved), value: Double(saved)).font(.system(size: 28, weight: .bold))
+          if let first = all.compactMap(\.date).min() {
             Text("saved since \(first.formatted(.dateTime.day().month(.wide)))")
               .foregroundStyle(.secondary)
           }
@@ -152,6 +156,14 @@ struct HistoryScreen: View {
               Spacer()
               Text(size(bytes)).foregroundStyle(.secondary).monospacedDigit()
             }
+          }
+          if waiting > 0 {
+            HStack(spacing: 8) {
+              Swatch(color: .kept)
+              Text("Still in the Trash")
+              Spacer()
+              Text(size(waiting)).foregroundStyle(.secondary).monospacedDigit()
+            }.help("Not counted above: it takes up space until you empty the Trash")
           }
         }.font(.callout)
       }.frame(width: 236)
@@ -191,7 +203,7 @@ struct HistoryScreen: View {
         PointMark(x: .value("Week", words[week]!), y: .value("GB", Double(sums[week]!) / 1e9))
           .symbolSize(0)
           .annotation(position: .top, spacing: 3) {
-            Text((Double(sums[week]!) / 1e9).formatted(.number.precision(.fractionLength(0...1))))
+            Text(size(sums[week]!))
               .font(.caption.weight(.semibold)).monospacedDigit()
           }
       }
@@ -285,7 +297,7 @@ struct HistoryScreen: View {
             Text(size(bin.size)).fontWeight(.semibold).monospacedDigit()
             Text(" in the Trash")
           }
-          Button("Empty Trash") { app.emptying = true }.buttonStyle(Raised())
+          Button("Empty Trash") { app.askToEmpty() }.buttonStyle(Raised())
         }.padding(.bottom, 18)
       }
     }

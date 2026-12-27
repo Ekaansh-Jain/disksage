@@ -14,6 +14,8 @@ struct CompressScreen: View {
     return history.rows.filter { $0.mode == "history" && ["compressed", "expanded"].contains($0.step) }
       .sorted { $0.when > $1.when }
       .filter { seen.insert($0.path).inserted && $0.step == "compressed" }
+      // A tool that's gone since can't be stored any other way.
+      .filter { FileManager.default.fileExists(atPath: $0.path) }
   }
 
   var body: some View {
@@ -37,8 +39,7 @@ struct CompressScreen: View {
         }
         if !list.root.isEmpty {
           Banner(title: "Only looking in " + short(list.root), button: "Show Everything") {
-            list.root = ""
-            list.load()
+            list.look(in: "")
           } icon: {
             RowIcon(path: list.root)
           }
@@ -115,8 +116,7 @@ struct CompressScreen: View {
     panel.canChooseFiles = false
     panel.message = "Choose a tool’s or an app’s folder to compress"
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    list.root = url.path
-    list.load()
+    list.look(in: url.path)
   }
 
   private func total(_ places: [Finding]) -> some View {
@@ -171,12 +171,16 @@ struct CompressScreen: View {
           Row(
             row: row, list: history,
             style: RowStyle(
-              title: { $0.name },
+              title: { row in
+                // Before the two Applications folders had names of their own.
+                already.filter { $0.name == row.name }.count > 1
+                  ? "\(row.name) in \(short(row.path))" : row.name
+              },
               note: { "Saves \(size($0.size)) since " + ($0.date?.formatted(.dateTime.day().month(.wide)) ?? "") },
               amount: { _ in "" }), ticks: false, press: {}
           ) {
             Button("Make Normal Again") { expanding = row }.buttonStyle(Raised())
-              .disabled(list.isMoving([row]))
+              .disabled(app.expanding.contains(row.path) || list.applying)
           }
         }
       }.card()

@@ -201,5 +201,6 @@ new IntersectionObserver(l => inView = l[0].isIntersecting, {threshold: .7}).obs
 once(desk, () => { setTimeout(() => { if (!touched) file(true); }, 1300); if (!calm) setInterval(() => { if (!touched && inView && !document.hidden) file(!part.classList.contains('sorted')); }, 6400); }, .7);
 once($('.trio'), () => { $('.models').classList.add('on'); setTimeout(() => count($('#models'), 0, 26, 900), calm ? 0 : 1300); }, .8);
 for (const p of $$('.squash,.old,.goner')) once(p, () => p.classList.add('on'), .6);
+if (location.protocol === 'https:') $('#line').textContent = `curl -fsSL ${new URL('install.sh', location.href).href} | sh`;   // whatever address the site is at
 const copy = $('#copy'); copy.onclick = async () => { await navigator.clipboard.writeText($('#line').textContent); copy.textContent = 'Copied'; setTimeout(() => copy.textContent = 'Copy', 1600); };
 }

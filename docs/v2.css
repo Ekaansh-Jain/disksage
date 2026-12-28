@@ -151,3 +151,6 @@ footer{position:relative;background:var(--back);display:flex;flex-wrap:wrap;gap:
   .cell,.cell.models{padding:24px 20px;border-radius:26px}.cell.models{display:block}.trio{gap:7px;margin-top:26px}.dial{margin-inline:-20px}.fills{grid-template-columns:1fr}.app{padding:13px 8px;border-radius:16px}.app b{font-size:12.5px;white-space:nowrap;letter-spacing:-.03em}.slot{height:80px;margin-top:11px}.copy{font-size:16px}.on .app:first-child .copy{transform:translateX(calc(100% + 23px))}.on .app:last-child .copy{transform:translateX(calc(-100% - 23px))}.locks{grid-template-columns:minmax(0,1fr)}.locks li{min-height:58px}.where p{font-size:19px}
   .line{flex-direction:column;align-items:stretch;padding:16px}.desk{min-height:390px}.named{font-size:15.5px}
 }
+/* The icon: a feather that drifts down onto its tile, once, when you see it */
+.icon{position:relative}.icon img{position:absolute;display:block}.icon .tile{inset:0;width:100%;height:100%;filter:drop-shadow(0 14px 26px rgb(0 0 0/.55))}.icon .feather{height:66%;width:auto;left:50%;top:50%;margin:0;translate:-50% -50%;transform-origin:50% 60%;filter:drop-shadow(0 4px 6px rgb(0 0 0/.45))}
+.icon .air{position:absolute;z-index:90;left:50%;top:50%;width:300px;height:330px;margin:-260px 0 0 -150px;pointer-events:none;filter:drop-shadow(0 6px 8px rgb(0 0 0/.4))}

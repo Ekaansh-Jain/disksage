@@ -1,12 +1,12 @@
 #!/bin/sh
 # Installs Epura for Mac: downloads it from GitHub, checks it, and puts it in Applications.
-# https://github.com/Ekaansh-Jain/disksage
+# https://github.com/Ekaansh-Jain/epura
 set -eu
 
 main() {
-  version=0.7.0
-  sum=9bf29bcb103baf779d9fd3c84828ab5340018c729492c7c55ab799e64e6929fb
-  url=https://github.com/Ekaansh-Jain/disksage/releases/download/macos-$version/Epura-$version-arm64.dmg
+  version=0.8.0
+  sum=4bc93794e56d6a41c6abbf41ab744ef7c395c87d37c738eedfc3e6afddcc39d4
+  url=https://github.com/Ekaansh-Jain/epura/releases/download/macos-$version/Epura-$version-arm64.dmg
   folder=${EPURA_FOLDER:-/Applications}
 
   stop() { echo "Epura wasn't installed: $1" >&2; exit 1; }

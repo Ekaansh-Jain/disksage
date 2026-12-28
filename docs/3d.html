@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Epura for Mac</title>
+<meta name="description" content="Epura is a free Mac app that shows what fills your disk, marks what’s safe to remove, and sorts your Downloads.">
+<meta name="theme-color" content="#111214">
+<meta name="robots" content="noindex">
+<meta property="og:title" content="Epura for Mac">
+<meta property="og:description" content="Your disk is full. Of what? Epura shows you, and gets the space back. Free and open source.">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css?v=ff901b41bc">
+</head>
+<body>
+<canvas id="scene" aria-hidden="true"></canvas>
+<div id="tags" aria-hidden="true"></div>
+
+<nav><div class="bar">
+  <a class="name" href="#top">Epura</a>
+  <a href="https://github.com/Ekaansh-Jain/epura">GitHub</a>
+  <a class="get small" href="https://github.com/Ekaansh-Jain/epura/releases/download/macos-0.8.0/Epura-0.8.0-arm64.dmg"><span>Download</span></a>
+</div></nav>
+
+<main id="top">
+<section class="act hero top" data-scene="0"><div class="say">
+  <h1>What’s filling up your&nbsp;Mac?</h1>
+  <p>Epura shows you, then clears what you don’t need. Free and open&nbsp;source.</p>
+  <div class="row"><a class="get" href="https://github.com/Ekaansh-Jain/epura/releases/download/macos-0.8.0/Epura-0.8.0-arm64.dmg"><i class="chip"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9M6 8.8l4 4 4-4M4.5 16.5h11"/></svg></i><span>Download for Mac</span></a><a class="get clear" href="https://github.com/Ekaansh-Jain/epura"><span>View on GitHub</span></a></div>
+</div></section>
+
+<section class="act right" data-scene="1"><div class="say">
+  <h2>See where it all&nbsp;went</h2>
+  <p>Every app, project and hidden folder, drawn to size. Click any of them to look inside.</p>
+</div></section>
+
+<section class="act" data-scene="2"><div class="say">
+  <h2>How much do you need&nbsp;back?</h2>
+  <div class="target" id="target"><p class="goal"><output id="back" for="amount" aria-live="off">20</output><i>GB</i></p><div class="ruler" id="ruler" aria-hidden="true"></div>
+  <input id="amount" type="range" min="0" max="31" value="20" aria-label="Gigabytes to free up"></div>
+  <p class="what">Epura picks <b id="what">caches</b></p>
+  <div class="hold"><button class="get" id="free" type="button"><i class="chip"><b class="roll"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5.8h12M8 5.6V4.2h4v1.4M5.4 6l.8 9.6c0 .6.5 1 1.1 1h5.4c.6 0 1.1-.4 1.1-1l.8-9.6"/></svg><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.4 4 3.8 7.6l3.6 3.6M4.2 7.6h7.6a4.2 4.2 0 0 1 0 8.4H8.4"/></svg></b></i><span class="roll"><b id="freeing">Free Up 20 GB</b><b>Start Over</b></span></button><svg class="hand" viewBox="0 0 28 34" aria-hidden="true"><path d="M4 2.6v23.2l5.6-5.2 3.7 8.6 4.6-2-3.7-8.4h7.9z"/></svg></div>
+</div></section>
+
+<section class="act right" data-scene="3"><div class="say">
+  <h2>Downloads, in&nbsp;order</h2>
+  <p>Documents, pictures, videos and installers, each in its own place. Undo puts every file back where it was.</p>
+  <div class="hold"><button class="get" id="sort" type="button"><i class="chip"><b class="roll"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.8 5.6c0-.8.6-1.4 1.4-1.4h3.3l1.7 2h6.6c.8 0 1.4.6 1.4 1.4v6.8c0 .8-.6 1.4-1.4 1.4H4.2c-.8 0-1.4-.6-1.4-1.4z"/></svg><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.4 4 3.8 7.6l3.6 3.6M4.2 7.6h7.6a4.2 4.2 0 0 1 0 8.4H8.4"/></svg></b></i><span class="roll"><b>Sort 24 Files</b><b>Undo</b></span></button>
+  <svg class="hand" viewBox="0 0 28 34" aria-hidden="true"><path d="M4 2.6v23.2l5.6-5.2 3.7 8.6 4.6-2-3.7-8.4h7.9z"/></svg></div>
+</div></section>
+
+<section class="act" data-scene="8"><div class="say">
+  <h2>Old projects, minus the&nbsp;bulk</h2>
+  <p>Epura finds packages, environments and build folders in projects you haven’t touched for a month. Your code stays where it&nbsp;is.</p>
+</div></section>
+
+<section class="act top" data-scene="4"><div class="say">
+  <h2>One AI&nbsp;model, not&nbsp;three</h2>
+  <p>Ollama, LM Studio and Hugging Face often keep a copy each. Epura stores it once, and all three go on using&nbsp;it.</p>
+  <p class="big"><span id="model">26</span><i>GB back</i></p>
+</div></section>
+
+<section class="act" data-scene="5"><div class="say">
+  <h2>The same&nbsp;files, only&nbsp;smaller</h2>
+  <p>Epura compresses apps and developer tools where they are. They open and run exactly as before.</p>
+</div></section>
+
+<section class="act top day" data-scene="6"><div class="say">
+  <h2>It can’t touch your&nbsp;photos</h2>
+  <p>Photos, Mail, Messages and passwords are locked out of every clean-up. Nothing else goes until you say&nbsp;so.</p>
+</div></section>
+
+<section class="solid app">
+  <h2>Made for the&nbsp;Mac</h2>
+  <div class="wins">
+    <figure class="win one"><img src="img/downloads.png" width="1868" height="1490" decoding="async" alt="Downloads: 55 files ready to sort into 12 folders"></figure>
+    <figure class="win two"><img src="img/clean-up.png" width="1868" height="1350" decoding="async" alt="Clean Up: a slider set to 21 GB, with nine caches ticked"></figure>
+  </div>
+</section>
+
+<section class="solid more">
+  <h2>Then it looks after&nbsp;itself</h2>
+  <div class="cards">
+    <article class="wide auto"><div><h3>Keeps space free</h3><p>Choose a limit. When your Mac drops below it, Epura clears caches that rebuild themselves.</p></div>
+      <figure aria-hidden="true"><svg viewBox="0 0 620 220" preserveAspectRatio="none"><path class="area" d="M0 40C60 52 120 78 180 104S262 150 290 164L300 60C360 72 420 96 480 124S560 156 578 164L588 70L620 76V220H0Z"/><path class="line" pathLength="1" d="M0 40C60 52 120 78 180 104S262 150 290 164L300 60C360 72 420 96 480 124S560 156 578 164L588 70L620 76"/><path class="limit" d="M0 164H620"/></svg><b class="mark">20 GB</b></figure></article>
+    <article class="grew"><div><h3>Shows what grew</h3><p>See which folders took your space since last time.</p></div>
+      <figure aria-hidden="true"><ul><li style="--w:100%"><span>DerivedData</span><b>+6.2 GB</b></li><li style="--w:72%"><span>AI models</span><b>+4.7 GB</b></li><li style="--w:34%"><span>Downloads</span><b>+1.9 GB</b></li></ul></figure></article>
+    <article><div><h3>Removes the whole app</h3><p>Its caches, settings and support files too, even for apps you deleted long ago.</p></div>
+      <figure aria-hidden="true"><ul class="ticks"><li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg><span>Caches</span><b>1.2 GB</b></li><li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg><span>Support files</span><b>820 MB</b></li><li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg><span>Settings</span><b>4 MB</b></li></ul></figure></article>
+    <article><div><h3>Clears Docker and Xcode</h3><p>Old images, simulators and build data, one by one.</p></div>
+      <figure aria-hidden="true"><ul class="ticks"><li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg><span>iOS 17 simulator</span><b>7.8 GB</b></li><li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg><span>Unused images</span><b>5.1 GB</b></li><li><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8.4l3 3 6-6.6"/></svg><span>Device support</span><b>3.4 GB</b></li></ul></figure></article>
+    <article><div><h3>Remembers everything</h3><p>What each clean-up removed. Anything in the Trash can go back.</p></div>
+      <figure aria-hidden="true"><ul class="past"><li><span>Today</span><b>12.4 GB</b></li><li><span>Friday</span><b>3.9 GB</b></li><li><span>2 December</span><b>21 GB</b></li></ul></figure></article>
+    <article class="full"><h3>Stays on your Mac</h3><p>No account and no tracking. AI help is off until you turn it on, and then it sees folder names and sizes, never what’s inside your files.</p></article>
+  </div>
+</section>
+
+<section class="solid install" id="install">
+  <h2>Two ways to install</h2>
+  <div class="ways">
+    <div class="way">
+      <h3>In Terminal</h3>
+      <p>One line, and Epura opens. macOS doesn’t stop it, because that check is for files from a browser.</p>
+      <div class="line"><code id="line">curl -fsSL https://ekaansh-jain.github.io/epura/install.sh | sh</code><button type="button" id="copy">Copy</button></div>
+      <p class="fine">It checks the download before installing it. <a href="install.sh">Read the script</a></p>
+    </div>
+    <div class="way">
+      <h3>With the download</h3>
+      <ol>
+        <li>Open the file. macOS says it can’t verify it, because Epura isn’t registered with Apple yet. Click Done.</li>
+        <li>In System Settings, open Privacy &amp; Security and click Open Anyway.</li>
+        <li>Drag Epura to Applications and open it. If macOS asks again, do step 2 once more.</li>
+      </ol>
+      <p class="fine"><a href="https://support.apple.com/en-us/102445">Apple’s guide</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="act end day" data-scene="7" id="download"><div class="say">
+  <h2>Make some&nbsp;room</h2>
+  <a class="get" href="https://github.com/Ekaansh-Jain/epura/releases/download/macos-0.8.0/Epura-0.8.0-arm64.dmg"><i class="chip"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3.5v9M6 8.8l4 4 4-4M4.5 16.5h11"/></svg></i><span>Download for Mac</span></a>
+  <small>Version 0.8.0, 18 MB. Apple silicon, macOS 13 or later. <a href="#install">How to install</a></small>
+</div>
+<footer>
+  <span>Epura, by Ekaansh Jain</span>
+  <a href="https://github.com/Ekaansh-Jain/epura">Source code</a>
+  <a href="https://github.com/Ekaansh-Jain/epura/releases/tag/macos-0.8.0">What’s new</a>
+  <a href="https://github.com/Ekaansh-Jain/epura#command-line">Use it in Terminal</a>
+  <a href="https://github.com/Ekaansh-Jain/epura/issues">Report a problem</a>
+</footer>
+</section>
+</main>
+<script src="scene.js?v=dd3be19596"></script>
+</body>
+</html>

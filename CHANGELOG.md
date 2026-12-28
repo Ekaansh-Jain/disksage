@@ -6,6 +6,7 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ### Added
 
+- A new icon: a mint feather on black.
 - Back and Forward on every screen of the Mac app (⌘[ and ⌘]). In the disk map each folder is a stop, and a button on the map itself leads out one folder.
 - Move something to the Trash right from the disk map, with a way back in History. What apps, tools, iCloud or Git still need is refused, with the reason.
 - Show in Disk Map, from any list and from what grew on the Overview.

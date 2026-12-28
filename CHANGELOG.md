@@ -31,6 +31,14 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 - History always shows how many items and when, and long names keep their ending. Tick boxes in Downloads can be seen on white previews.
 - In a small window the Overview no longer cuts its words off. Names on the disk map stay inside their pieces and can be read in a light window.
 - The old monthly reminder from disksage is replaced by epura's.
+- A folder on the disk map stays when a Git project anywhere in it has work that's only there, also in a linked worktree, a bare repository or a stash. So do the folders your Python, Node, Rust and other tools run from, and epura's own history.
+- An exclusion works however it's typed: in other capitals, with accents, with brackets in the name, with `..` or through a link.
+- An installer such as "Firefox 151.dmg" isn't called used while 150 is installed.
+- Put Back and emptying old items still work after macOS gives the disk another number.
+- Copying a big file in Finder no longer hides both from Large files. Copies that have changed since count only what's their own.
+- The disk map and Overview look again after something is put back or the Trash is emptied, also while they're open. A scan that was stopped to remove something is picked up again.
+- Scanning again and again no longer makes the app use more and more memory.
+- Back skips folders that are gone. Accents in exported spreadsheets open right in Excel.
 
 ## [0.7.0] - 2026-12-27
 

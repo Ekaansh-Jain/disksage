@@ -7,6 +7,7 @@ ctypes. Every function returns None (or False) off macOS or on any error.
 from __future__ import annotations
 
 import os
+import stat
 import struct
 import sys
 
@@ -102,13 +103,24 @@ def added_time(path: str) -> float | None:
 
 def frees(path: str, size: int) -> int:
     """What removing one file gives back: `size`, its space on disk, unless
-    other files share its bytes (APFS clones)."""
+    other files share its bytes (APFS clones). A copy that was changed since
+    only shares the rest, and macOS no longer counts who with."""
     raw = _attrs(path, 0, _ATTR_CMNEXT_PRIVATESIZE | _ATTR_CMNEXT_CLONE_REFCNT,
                  _FSOPT_ATTR_CMN_EXTENDED)
     if raw is None:
         return size
     length, private, sharing = struct.unpack_from("<IqI", raw)
-    return min(size, max(0, private)) if length >= 16 and sharing > 1 else size
+    if length < 16 or (sharing <= 1 and _compressed(path)):
+        return size
+    return min(size, max(0, private))
+
+
+def _compressed(path: str) -> bool:
+    """macOS says a compressed file has no bytes of its own, shared or not."""
+    try:
+        return bool(getattr(os.lstat(path), "st_flags", 0) & stat.UF_COMPRESSED)
+    except OSError:
+        return True
 
 
 def clone_info(path: str) -> tuple[int, int] | None:

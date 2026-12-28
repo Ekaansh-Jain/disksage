@@ -167,7 +167,8 @@ struct HistoryScreen: View {
           }
         }.font(.callout)
       }.frame(width: 236)
-      weeks(done).frame(height: 150)
+      // Without anything saved there's nothing to draw but the dates.
+      if saved > 0 { weeks(done).frame(height: 150) } else { Spacer() }
     }.padding(.horizontal, Room.edge).padding(.top, 8).padding(.bottom, 16)
   }
 

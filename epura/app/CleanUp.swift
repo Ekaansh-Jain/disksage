@@ -138,7 +138,8 @@ struct CleanUpScreen: View {
           }), in: 0...Double(max(1, most)), onEditingChanged: { if !$0 { goal = nil } }
       ).accessibilityLabel("Make room for")
         .help("Ticks what you’d miss least first")
-      Rolling(text: size(goal.map { Int64($0) } ?? picked), value: goal ?? Double(picked))
+      Rolling(text: size(goal.map { Int64($0) } ?? picked), value: goal ?? Double(picked),
+        rolls: goal == nil)
         .font(.title2.weight(.bold)).frame(minWidth: 96, alignment: .trailing)
     }.padding(.horizontal, Room.edge).padding(.top, 6).padding(.bottom, 14)
   }

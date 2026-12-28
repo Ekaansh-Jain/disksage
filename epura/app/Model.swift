@@ -204,11 +204,14 @@ enum Ladder {
   @Published var root = ""
   var onChange: () -> Void = {}
   var onApply: () -> Void = {}  // once, right after something was done
+  var onDone: () -> Void = {}  // the same, for what the whole window shows
   private var touched = false
   private var fresh = false
   private var sized = ""  // the size settings it was last asked with
   var extra: [String: Any] = [:]  // what else its requests say
   private var task: Task<Void, Never>?
+  private var turn = 0  // which look this is: the last one's rows may still be on their way
+  private var cutShort = false  // a look was stopped to do something first
 
   /// What one confirmation covered.
   struct Batch {
@@ -312,8 +315,12 @@ enum Ladder {
   }
 
   func load() {
-    guard !applying else { return }
+    // Not now, then right after.
+    guard !applying else { return cutShort = true }
     task?.cancel()
+    turn += 1
+    let turn = turn
+    cutShort = false
     busy = true
     fresh = true
     sized = Defaults.sizes
@@ -332,7 +339,7 @@ enum Ladder {
             group.addTask {
               do {
                 let report = try await Engine.report(request) { event in
-                  Task { @MainActor in self.hear(event, streaming) }
+                  Task { @MainActor in if self.turn == turn { self.hear(event, streaming) } }
                 }
                 return (mode, report)
               } catch {
@@ -412,6 +419,7 @@ enum Ladder {
       trashed = 0
       outcome = Outcome(result: "1", done: [], problems: [], freed: 0)
     }
+    onDone()
   }
 
   /// Remove, compress, put back… Only what's named here is looked at again, so
@@ -430,6 +438,7 @@ enum Ladder {
       return
     }
     task?.cancel()
+    if busy { cutShort = true }
     busy = false
     applying = true
     problem = ""
@@ -488,8 +497,9 @@ enum Ladder {
     }
     onChange()
     onApply()
+    if !gone.isEmpty { onDone() }
     // Everything here is quick to list again; a whole scan can wait for ⌘R.
-    if !scans || gone.isEmpty { load() }
+    if !scans || gone.isEmpty || cutShort { load() }
   }
 
   private func run(_ batch: Batch) async -> (Set<String>, [String], Int64) {
@@ -732,6 +742,7 @@ enum Ladder {
   let item = ListModel("item", ["item"])  // the one thing picked on the map
   @Published var picked: [Finding] = []  // the same, waiting for a yes
   @Published var refused: Finding?  // or why it can't go
+  @Published private(set) var checking = ""  // the name of what's being asked about
   @Published private(set) var expanding: Set<String> = []  // on their way to the usual way
   @Published var sortingShown = true  // which half of Downloads is open
   @Published var emptying = false  // the "Empty the Trash?" question
@@ -746,7 +757,6 @@ enum Ladder {
       guard let self, self.item.outcome?.done.isEmpty == false,
         let path = self.item.extra["value"] as? String
       else { return }
-      self.stale = false
       self.map.took(path)
       self.cleanup.load()
     }
@@ -758,11 +768,15 @@ enum Ladder {
       list.onChange = { [weak self, weak list] in
         self?.disk = Disk.now()
         if list?.outcome != nil {
-          self?.stale = true
           self?.history.load()
           self?.trash.load()
         }
       }
+    }
+    for list in [
+      cleanup, downloads, sorting, moves, apps, projects, compress, models, tools, history, trash,
+    ] {
+      list.onDone = { [weak self] in self?.changed() }
     }
     // The two halves of Downloads show the same files.
     let look = { [weak self] (lists: [ListModel?]) in
@@ -775,10 +789,7 @@ enum Ladder {
     history.onApply = { [weak self] in look([self?.moves, self?.sorting, self?.downloads]) }
     history.onChange = { [weak self] in
       self?.disk = Disk.now()
-      if self?.history.outcome != nil {
-        self?.stale = true
-        self?.trash.load()
-      }
+      if self?.history.outcome != nil { self?.trash.load() }
     }
     trash.onChange = { [weak self] in
       self?.disk = Disk.now()
@@ -826,6 +837,13 @@ enum Ladder {
     list(place)?.outcome = nil
     moves.outcome = nil
     trash.apply(trash.rows.filter(\.canSelect))
+  }
+
+  /// The disk isn't what the map and Overview show. If one of them is open,
+  /// they're looked at again now, and otherwise on the way there.
+  private func changed() {
+    stale = true
+    if let place, [.overview, .map].contains(place) { arrive(place) }
   }
 
   func arrive(_ place: Place) {
@@ -891,16 +909,23 @@ enum Ladder {
     travelling = false
   }
 
-  func back() {
-    guard let stop = past.popLast() else { return }
-    ahead.append(here(place ?? .overview))
-    travel(to: stop)
-  }
+  func back() { step(\.past, \.ahead) }
+  func forward() { step(\.ahead, \.past) }
 
-  func forward() {
-    guard let stop = ahead.popLast() else { return }
-    past.append(here(place ?? .overview))
-    travel(to: stop)
+  /// A folder on the map may be gone since. A stop that leads to where you are
+  /// already is passed over, or the button would seem to do nothing.
+  private func step(
+    _ from: ReferenceWritableKeyPath<AppModel, [Stop]>, _ to: ReferenceWritableKeyPath<AppModel, [Stop]>
+  ) {
+    let now = here(place ?? .overview)
+    while var stop = self[keyPath: from].popLast() {
+      if stop.place == .map, let disk = map.map {
+        stop.trail = DiskMap.trail(to: disk.place(at: stop.trail))
+      }
+      guard stop != now else { continue }
+      self[keyPath: to].append(now)
+      return travel(to: stop)
+    }
   }
 
   /// One place on the map, from another screen. One Back returns there.
@@ -927,15 +952,19 @@ enum Ladder {
 
   /// Asks the engine about it first: it knows what must stay.
   func pick(_ node: Node) {
-    guard let path = node.path, !item.applying, !item.busy else { return }
+    guard let path = node.path, !item.applying, checking.isEmpty else { return }
     item.outcome = nil
     item.extra = ["value": path, "size": node.total]
+    checking = node.name
     Task {
+      defer { checking = "" }
       do {
         let row = try await Engine.report(Request("item", item.extra)).rows.first
+        // You've gone somewhere else meanwhile: don't bring it up out of nowhere.
+        guard place == .map else { return }
         guard let row else { throw EngineError("“\(node.name)” isn’t there any more.") }
         if row.canSelect { picked = [row] } else { refused = row }
-      } catch { item.problem = error.localizedDescription }
+      } catch { if place == .map { item.problem = error.localizedDescription } }
     }
   }
 
@@ -1017,8 +1046,9 @@ enum Ladder {
     panel.allowedContentTypes = [.commaSeparatedText, .json]
     panel.message = "Opens in Numbers or Excel. End the name with .json for JSON."
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    guard url.pathExtension == "json" else {
-      do { try Data(Self.table(list.rows).utf8).write(to: url, options: .atomic) } catch {
+    guard url.pathExtension.lowercased() == "json" else {
+      // Excel takes an é for two letters unless the file starts by saying how it's written.
+      do { try Data(("\u{FEFF}" + Self.table(list.rows)).utf8).write(to: url, options: .atomic) } catch {
         list.problem = error.localizedDescription
       }
       return

@@ -63,7 +63,7 @@ struct OverviewScreen: View {
       Spacer()
       if map.scanning || map.asked {
         HStack(spacing: 10) {
-          Rolling(text: "\(map.files.formatted()) files", value: Double(map.files))
+          Rolling(text: "\(map.files.formatted()) files", value: Double(map.files), rolls: false)
             .font(.callout).foregroundStyle(.secondary)
           SwiftUI.ProgressView(value: map.fraction).frame(width: 90)
         }.transition(.opacity)
@@ -430,7 +430,7 @@ struct WhySheet: View {
 
   private func share(_ name: String, _ bytes: Int64, _ peak: Double) -> some View {
     HStack(spacing: 12) {
-      Text(name).lineLimit(1).frame(width: 170, alignment: .leading)
+      Text(name).lineLimit(1).frame(width: 226, alignment: .leading)
       Meter(value: Double(bytes), of: peak, color: Kind.apps.color, height: 5)
       Text(size(bytes)).monospacedDigit().frame(width: 74, alignment: .trailing)
     }.padding(.vertical, 6)

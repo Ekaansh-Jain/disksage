@@ -57,10 +57,18 @@ class Entry:
         if not self.trash_path or not os.path.lexists(self.trash_path):
             return False
         if self.trash_id:
-            return file_id(self.trash_path) == self.trash_id
+            return self.same_file()
         # Written before ids were kept: what got there later is something else.
         added = xattrs.added_time(self.trash_path)
         return added is None or not self.time or added <= self.time + 60
+
+
+    def same_file(self) -> bool:
+        """What's at its place in the Trash is the very file that was put there.
+        Only its number on the disk says so: macOS can give the disk itself
+        another one after a restart."""
+        return bool(self.trash_id) and (
+            file_id(self.trash_path).partition(":")[2] == self.trash_id.partition(":")[2])
 
 
 _count = itertools.count()

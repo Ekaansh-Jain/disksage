@@ -233,8 +233,13 @@ def installer_for(name: str, apps: dict[str, str]) -> str:
 
 
 def _version(text: str) -> tuple[int, ...]:
-    found = re.search(r"\d+(?:\.\d+)+", text)
-    return tuple(int(n) for n in found.group().split(".")) if found else ()
+    """The version in a file's name. "Firefox 151" has one too, but the 64 of
+    arm64 or x86_64 isn't one, and neither is a second copy's (2)."""
+    if found := re.search(r"\d+(?:\.\d+)+", text):
+        return tuple(int(n) for n in found.group().split("."))
+    text = _COPY_NAME.sub("", os.path.splitext(text)[0])
+    alone = [int(n) for n in re.findall(r"(?:^|[ _-])v?(\d{1,4})(?=$|[ _-])", text)]
+    return next(((n,) for n in alone if n not in (32, 64, 86)), ())
 
 
 def installed_version(app: str, folders=APP_FOLDERS) -> str:

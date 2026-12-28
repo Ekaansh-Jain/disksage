@@ -4,6 +4,8 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
 ### Added
 
 - A new icon: a mint feather on black.

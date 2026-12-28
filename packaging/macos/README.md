@@ -13,7 +13,7 @@ The build uses the current architecture. Build separately on Apple silicon and I
 The builder mounts the image read-only, copies Epura into a temporary directory, ejects the image, verifies signatures and library paths, and exercises both the command line and the Swift bridge in a disposable home. It checks confirmation, sorting and undo using a fixture. It writes the verified image and SHA-256 file to `dist/`. On a Mac with an active desktop, also test the main window (replace the filename as appropriate).
 
 ```sh
-.venv/bin/python packaging/macos/verify_dmg.py dist/Epura-0.7.0-arm64.dmg --window
+.venv/bin/python packaging/macos/verify_dmg.py dist/Epura-0.8.0-arm64.dmg --window
 ```
 
 ## Distribution

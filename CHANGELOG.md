@@ -4,6 +4,12 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+### Changed
+
+- The Mac app's screens are laid out like the window on the website. AI Models, Venvs & Packages, Projects and Docker & Tools open with one big line that says what's there, as Overview, Compress and History already did. With one AI model to share, Share One Copy sits beside that line.
+- Overview's Make Room is one list, safe ways first. Green amounts are safe and amber ones need a look, as everywhere else. The disk icon beside the free space is gone.
+- Projects are listed in cards, like every other list.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added

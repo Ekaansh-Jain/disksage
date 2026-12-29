@@ -33,7 +33,9 @@ struct ModelsScreen: View {
     ) {
       WithPane(shows: list.focused != nil) {
         Page(spacing: 14) {
-          ForEach(copies) { row in
+          headline(shelves.flatMap { $0.2 }, copies)
+          // One copy to share fits beside the headline. Several each get a line.
+          ForEach(copies.count == 1 && copies[0].canSelect ? [] : copies) { row in
             Banner(
               title: "\(row.name) is stored twice",
               note: row.canSelect ? sentence(row.detail) : row.blocked, amount: size(row.size),
@@ -78,6 +80,24 @@ struct ModelsScreen: View {
         note: "Both apps keep a working file in the same place. macOS stores the data once."
       ) { items, _ in list.apply(items) }
     }
+  }
+
+  private func headline(_ models: [Finding], _ copies: [Finding]) -> some View {
+    let total = models.reduce(Int64(0)) { $0 + $1.size }
+    let note: String
+    if copies.count == 1 && copies[0].canSelect {
+      note = "\(copies[0].name) is stored twice. One copy saves \(size(copies[0].size))."
+    } else if copies.count > 1 {
+      note = "\(copies.count.formatted()) of them are stored more than once."
+    } else {
+      note = "Ollama, LM Studio, Hugging Face, other apps and your folders."
+    }
+    return Headline("\(size(total)) of AI models", note: note) {
+      if copies.count == 1 && copies[0].canSelect {
+        Button("Share One Copy") { sharing = copies }.buttonStyle(Prominent())
+          .help(sentence(copies[0].detail)).disabled(list.isMoving(copies))
+      }
+    }.padding(.bottom, 4)
   }
 
   private func shelf(_ title: String, _ note: String, _ rows: [Finding]) -> some View {
@@ -239,6 +259,10 @@ struct EnvironmentsScreen: View {
     ) {
       WithPane(shows: list.focused?.group == "Build files") {
         Page(spacing: 22) {
+          let can = all.filter(\.canSelect).reduce(Int64(0)) { $0 + $1.size }
+          Headline(
+            can > 0 ? "\(size(can)) of venvs and packages" : "Venvs and packages",
+            note: "From projects you’re done with. Your next install or build makes them again.")
           HStack(spacing: 10) {
             ForEach(Self.kinds, id: \.0) { id, name, _ in
               tile(id, name, all.filter { $0.tag == id })
@@ -398,6 +422,11 @@ struct ProjectsScreen: View {
     ) {
       WithPane(shows: current != nil) {
         Page(spacing: 22) {
+          Headline(
+            mine.isEmpty
+              ? "Projects"
+              : "\(size(mine.reduce(Int64(0)) { $0 + $1.size })) in \(plural(mine.count, "project"))",
+            note: "Click one to see its build files and Git status. Your code stays where it is.")
           if !closed.isEmpty {
             Banner(
               title: "Epura can’t look in \(closed.formatted(.list(type: .and)))",
@@ -435,10 +464,11 @@ struct ProjectsScreen: View {
     @ViewBuilder trailing: () -> some View = { EmptyView() }
   ) -> some View {
     if !rows.isEmpty {
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 10) {
         Title(title, note: note, trailing: trailing)
-        LazyVStack(spacing: 2) {
+        LazyVStack(spacing: 0) {
           ForEach(rows) { row in
+            if row.id != rows.first?.id { Divider().padding(.horizontal, 14) }
             Row(row: row, list: list, style: style, ticks: false) {
               if row.tag == "icloud" {
                 Image(systemName: "cloud").foregroundStyle(.secondary).help("In iCloud")
@@ -452,7 +482,7 @@ struct ProjectsScreen: View {
               }
             }
           }
-        }.padding(.horizontal, -14)
+        }.card()
       }
     }
   }
@@ -567,6 +597,10 @@ struct ToolsScreen: View {
     ) {
       WithPane(shows: list.focused != nil && tab != .all) {
         Page(spacing: 22) {
+          let can = (docker + xcode).filter(\.canSelect).reduce(Int64(0)) { $0 + $1.size }
+          Headline(
+            can > 0 ? "\(size(can)) in Docker and Xcode" : "Docker and tools",
+            note: "Old images, builds and simulators, and tools that clean up after themselves.")
           if tab != .xcode { dockerCard(docker) }
           if tab == .docker { items(docker) }
           if tab == .all && !tools.isEmpty { cards(tools) }

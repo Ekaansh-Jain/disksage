@@ -50,10 +50,9 @@ struct OverviewScreen: View {
   private var drive: some View {
     let best = best
     return HStack(spacing: 16) {
-      Image(nsImage: NSWorkspace.shared.icon(forFile: "/")).resizable().frame(width: 60, height: 60)
-      VStack(alignment: .leading, spacing: 1) {
+      VStack(alignment: .leading, spacing: 2) {
         Rolling(text: size(app.disk.free) + " free", value: Double(app.disk.free))
-          .font(.system(size: 28, weight: .bold))
+          .font(.system(size: 26, weight: .bold))
         HStack(spacing: 4) {
           Text("\(FileManager.default.displayName(atPath: "/")), \(size(app.disk.total)) ·")
             .foregroundStyle(.secondary)
@@ -99,21 +98,26 @@ struct OverviewScreen: View {
     let ways = Way.all(
       cleanup: cleanup, compress: compress, downloads: downloads, models: models,
       projects: projects)
+    // One list, safe ways first. The amount's color says which need a look.
+    let ordered = ways.filter(\.safe) + ways.filter { !$0.safe }
     return VStack(alignment: .leading, spacing: 0) {
       Text("Make Room").font(.headline).padding(.horizontal, 18).padding(.top, 16)
-      part("Safe: nothing you’d miss", .safe, ways.filter(\.safe))
-      Divider().padding(.horizontal, 18)
-      part("Check first", .look, ways.filter { !$0.safe })
+        .padding(.bottom, 6)
+      ForEach(ordered) { way in
+        if way.id != ordered.first?.id { Divider().padding(.horizontal, 18) }
+        WayRow(way: way) {
+          if way.place == .downloads { app.sortingShown = false }  // to what can go
+          app.go(way.place)
+        }
+      }
       sorting
-    }.padding(.bottom, 8).frame(maxWidth: .infinity, alignment: .topLeading).card()
+    }.padding(.bottom, 6).frame(maxWidth: .infinity, alignment: .topLeading).card()
   }
 
   /// Sorting frees nothing, so it has its own line instead of a size.
   @ViewBuilder private var sorting: some View {
     if let info = SortingInfo.read(app.sorting.summaries["sorting"]), info.waiting > 0 {
       Divider().padding(.horizontal, 18)
-      Text("Tidy").font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
       WayRow(
         way: Way(
           place: .downloads, title: "Sort Downloads into folders",
@@ -124,18 +128,6 @@ struct OverviewScreen: View {
         app.sortingShown = true
         app.go(.downloads)
       }
-    }
-  }
-
-  @ViewBuilder private func part(_ title: String, _ color: Color, _ ways: [Way]) -> some View {
-    Text(title).font(.callout.weight(.medium)).foregroundStyle(color)
-      .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
-    ForEach(ways) { way in
-      WayRow(way: way) {
-        if way.place == .downloads { app.sortingShown = false }  // to what can go
-        app.go(way.place)
-      }
-      if way.id != ways.last?.id { Divider().padding(.leading, 60).padding(.trailing, 18) }
     }
   }
 
@@ -335,7 +327,6 @@ struct WayRow: View {
   var body: some View {
     Button(action: go) {
       HStack(spacing: 14) {
-        RowIcon(path: way.icon ?? "/System/Library/CoreServices/Finder.app", side: 28)
         VStack(alignment: .leading, spacing: 2) {
           Text(way.title).fontWeight(.semibold)
           Text(way.note).font(.callout).foregroundStyle(.secondary)
@@ -346,6 +337,7 @@ struct WayRow: View {
         } else if way.bytes > 0 {
           Text(size(way.bytes)).font(.title3.weight(.semibold)).monospacedDigit().fixedSize()
             .foregroundStyle(way.safe ? Color.safe : .look)
+            .help(way.safe ? "Safe: nothing you’d miss" : "Check first")
         } else if way.looking {
           SwiftUI.ProgressView().controlSize(.small)
         } else {

@@ -328,6 +328,48 @@ extension Title where Trailing == EmptyView {
   }
 }
 
+/// The big line a screen opens with: what it's about, in one number, and a
+/// sentence under it. Every screen starts the same way, so they read alike.
+struct Headline<Trailing: View>: View {
+  let title: String
+  var note = ""
+  @ViewBuilder var trailing: Trailing
+  init(_ title: String, note: String = "", @ViewBuilder trailing: () -> Trailing) {
+    self.title = title
+    self.note = note
+    self.trailing = trailing()
+  }
+  var body: some View {
+    HStack(alignment: .center, spacing: 16) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.system(size: 26, weight: .bold)).monospacedDigit().lineLimit(1)
+        if !note.isEmpty {
+          Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+      Spacer(minLength: 12)
+      trailing
+    }
+  }
+}
+
+extension Headline where Trailing == EmptyView {
+  init(_ title: String, note: String = "") {
+    self.init(title, note: note) { EmptyView() }
+  }
+}
+
+/// The one blue button beside a headline.
+struct Prominent: ButtonStyle {
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.fontWeight(.semibold).lineLimit(1).fixedSize()
+      .padding(.horizontal, 18).padding(.vertical, 9).foregroundStyle(.white)
+      .background(Color.accentColor.opacity(configuration.isPressed ? 0.8 : 1), in: Capsule())
+      .contentShape(Capsule()).opacity(enabled ? 1 : 0.4)
+  }
+}
+
 /// A screen that scrolls, with room at the end for the floating bar.
 struct Page<Content: View>: View {
   var spacing: CGFloat = 26

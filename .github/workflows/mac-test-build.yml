@@ -16,7 +16,8 @@ permissions:
 
 jobs:
   mac-app:
-    runs-on: macos-15
+    # Intel: GitHub often has no Apple silicon Macs free. It runs on both, through Rosetta on Apple silicon.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

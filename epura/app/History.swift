@@ -6,8 +6,8 @@ struct HistoryScreen: View {
   @ObservedObject var list: ListModel
   @ObservedObject var trash: ListModel
   @State private var show = Show.all
-  @State private var chosen = ""
-  @Environment(\.room) private var room
+  @State private var open: Set<String> = []
+  @State private var weekly = false
 
   enum Show: String, CaseIterable {
     case all = "All"
@@ -33,7 +33,7 @@ struct HistoryScreen: View {
     ("Compressed or shared", ["compressed", "cloned", "offloaded"], "compressed"),
     ("Archived", ["archived"], "archived"), ("Cleaned by tools", ["ran"], "ran"),
   ]
-  static let back: Set<String> = ["restored", "undone", "expanded", "plain"]
+  static let back = Past.back
 
   /// "Homebrew" for its command, and an app's name for its cache.
   @MainActor static func name(_ row: Finding) -> String {
@@ -41,84 +41,75 @@ struct HistoryScreen: View {
     return ToolsScreen.names[row.name.split(separator: " ").first.map(String.init) ?? ""] ?? row.name
   }
 
-  /// One clean-up: everything done with one click.
-  struct Run: Identifiable {
-    let id: String
-    let date: Date
-    let rows: [Finding]
-    var saved: Int64 { rows.reduce(0) { HistoryScreen.back.contains($1.step) ? $0 : $0 + $1.size } }
-    /// What most of it was, by size.
-    var step: String {
-      var weight: [String: Int64] = [:]
-      for row in rows { weight[row.step, default: 0] += row.size + 1 }
-      return weight.max { $0.value < $1.value }?.key ?? ""
-    }
-    var able: [Finding] { rows.filter(\.canSelect) }
-    @MainActor var title: String {
-      let big = rows.max { $0.size < $1.size } ?? rows[0]
-      let name = HistoryScreen.name(big)
-      return rows.count == 1 ? name : "\(name) and \((rows.count - 1).formatted()) more"
-    }
-  }
-
-  private var runs: [Run] {
+  private var runs: [Past] {
     if show == .archived {
       return list.rows.filter { $0.mode == "restore" && list.matches($0) }.map {
-        Run(id: $0.id, date: $0.date ?? .distantPast, rows: [$0])
+        Past(id: $0.id, date: $0.date ?? .distantPast, rows: [$0], downloads: false)
       }
     }
-    let rows = list.rows.filter {
-      $0.mode == "history" && list.matches($0) && (show == .all || $0.canSelect)
-    }
-    return Dictionary(grouping: rows, by: \.tag).map { id, rows in
-      Run(
-        id: id, date: rows.compactMap(\.date).min() ?? .distantPast,
-        rows: rows.sorted { $0.size > $1.size })
-    }.sorted { $0.date > $1.date }
+    return Past.gather(
+      list.rows.filter {
+        $0.mode == "history" && list.matches($0) && (show == .all || $0.canSelect)
+      }, home: NSHomeDirectory())
+  }
+
+  /// Archived Projects is only a choice for someone who has archived one.
+  private var shows: [Show] {
+    Show.allCases.filter { $0 != .archived || list.rows.contains { $0.mode == "restore" } }
   }
 
   var body: some View {
-    let runs = runs
-    let current = runs.first { $0.id == chosen } ?? runs.first
+    let days = Dictionary(grouping: runs) { Calendar.current.startOfDay(for: $0.date) }
+      .sorted { $0.key > $1.key }
     Filled(
       list: list, scanning: "Reading your history",
       empty: Nothing(
         symbol: "clock", title: "Nothing here yet",
         note: "Everything Epura cleans is listed here, with a way back.")
     ) {
-      VStack(spacing: 0) {
+      Page {
         if !list.problem.isEmpty {
           Banner(title: "That didn’t work", note: list.problem) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.look)
-          }.padding(.horizontal, Room.edge).padding(.bottom, 10)
+          }
         }
-        if show != .archived && list.query.isEmpty { summary }
-        Divider()
-        if runs.isEmpty {
+        if list.query.isEmpty { summary }
+        if days.isEmpty {
           Nothing(
             symbol: "clock",
             title: !list.query.isEmpty
               ? "Nothing called “\(list.query)”"
-              : show == .archived ? "No archived projects" : "Nothing in the Trash to put back")
-        } else {
-          HStack(spacing: 0) {
-            past(runs, current).frame(width: min(400, max(282, room.width * 0.4)))
-            Divider()
-            if let current { contents(current).id(current.id) }
+              : show == .archived ? "No archived projects" : "Nothing in the Trash to put back"
+          ).frame(minHeight: 260)
+        }
+        ForEach(days, id: \.key) { day, runs in
+          VStack(alignment: .leading, spacing: 10) {
+            Text(day == Calendar.current.startOfDay(for: .distantPast) ? "Earlier" : Day.name(day))
+              .font(.heading).accessibilityAddTraits(.isHeader)
+            Rows(runs) { run in
+              PastRow(
+                run: run, list: list, open: open.contains(run.id) || !list.query.isEmpty,
+                archived: show == .archived
+              ) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                  if open.remove(run.id) == nil { open.insert(run.id) }
+                }
+              }
+            }
           }
         }
       }
     }
     .overlay(alignment: .bottom) { bin }
     .toolbar {
-      Checking(list: list)
       ToolbarItem {
         Picker("Show", selection: $show) {
-          ForEach(Show.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          ForEach(shows, id: \.self) { Text($0.rawValue).tag($0) }
         }.pickerStyle(.segmented)
       }
     }
     .onAppear { trash.load() }
+    .onChange(of: shows) { if !$0.contains(show) { show = .all } }
   }
 
   // MARK: What was saved
@@ -139,37 +130,41 @@ struct HistoryScreen: View {
       (name, key, done.filter { steps.contains($0.step) }.reduce(Int64(0)) { $0 + $1.size })
     }.filter { $0.2 > 0 }
     let saved = totals.reduce(Int64(0)) { $0 + $1.2 }
-    return HStack(alignment: .bottom, spacing: 32) {
-      VStack(alignment: .leading, spacing: 12) {
-        VStack(alignment: .leading, spacing: 1) {
-          Rolling(text: size(saved), value: Double(saved)).font(.system(size: 28, weight: .bold))
-          if let first = all.compactMap(\.date).min() {
-            Text("saved since \(first.formatted(.dateTime.day().month(.wide)))")
-              .foregroundStyle(.secondary)
+    let since = all.compactMap(\.date).min().map {
+      "Since " + $0.formatted(.dateTime.day().month(.wide))
+    }
+    return Headline(
+      saved > 0 ? size(saved) + " saved" : waiting > 0 ? size(waiting) + " in the Trash" : "History",
+      note: saved > 0
+        ? since ?? "" : waiting > 0 ? "Empty the Trash to get the space back." : "What Epura did, newest first."
+    ) {
+      if saved > 0 {
+        Button("By Week") { weekly = true }.buttonStyle(Raised())
+          .popover(isPresented: $weekly, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 18) {
+              weeks(done).frame(height: 160)
+              VStack(spacing: 7) {
+                ForEach(totals, id: \.0) { name, key, bytes in
+                  part(name, Self.events[key]!.1, bytes)
+                }
+                if waiting > 0 {
+                  part("Still in the Trash", .kept, waiting)
+                    .help("Not counted above: it takes up space until you empty the Trash")
+                }
+              }
+            }.font(.words).padding(22).frame(width: 520)
           }
-        }
-        VStack(spacing: 5) {
-          ForEach(totals, id: \.0) { name, key, bytes in
-            HStack(spacing: 8) {
-              Swatch(color: Self.events[key]!.1)
-              Text(name)
-              Spacer()
-              Text(size(bytes)).foregroundStyle(.secondary).monospacedDigit()
-            }
-          }
-          if waiting > 0 {
-            HStack(spacing: 8) {
-              Swatch(color: .kept)
-              Text("Still in the Trash")
-              Spacer()
-              Text(size(waiting)).foregroundStyle(.secondary).monospacedDigit()
-            }.help("Not counted above: it takes up space until you empty the Trash")
-          }
-        }.font(.callout)
-      }.frame(width: 236)
-      // Without anything saved there's nothing to draw but the dates.
-      if saved > 0 { weeks(done).frame(height: 150) } else { Spacer() }
-    }.padding(.horizontal, Room.edge).padding(.top, 8).padding(.bottom, 16)
+      }
+    }
+  }
+
+  private func part(_ name: String, _ color: Color, _ bytes: Int64) -> some View {
+    HStack(spacing: 8) {
+      Swatch(color: color)
+      Text(name)
+      Spacer()
+      Text(size(bytes)).foregroundStyle(.secondary).monospacedDigit()
+    }
   }
 
   private func weeks(_ done: [Finding]) -> some View {
@@ -217,72 +212,6 @@ struct HistoryScreen: View {
     .accessibilityLabel("Gigabytes saved each week")
   }
 
-  // MARK: Each clean-up
-
-  private func past(_ runs: [Run], _ current: Run?) -> some View {
-    let days = Dictionary(grouping: runs) { Calendar.current.startOfDay(for: $0.date) }
-      .sorted { $0.key > $1.key }
-    return ScrollView {
-      LazyVStack(alignment: .leading, spacing: 2) {
-        ForEach(days, id: \.key) { day, runs in
-          if show != .archived {
-            Text(Day.name(day)).font(.callout.weight(.medium)).foregroundStyle(.secondary)
-              .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 3)
-          }
-          ForEach(runs) { run in
-            RunRow(run: run, chosen: run.id == current?.id, archived: show == .archived) {
-              chosen = run.id
-            }
-          }
-        }
-      }.padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 96)
-    }
-  }
-
-  private func contents(_ run: Run) -> some View {
-    let able = run.able
-    return ScrollView {
-      LazyVStack(alignment: .leading, spacing: 0) {
-        HStack(spacing: 14) {
-          RowIcon(path: run.rows[0].path, side: 44)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(run.title).font(.title3.weight(.semibold)).lineLimit(2)
-            Text(
-              show == .archived
-                ? "Restores it from the Trash, or from Git"
-                : able.isEmpty ? Self.events[run.step]?.0 ?? "" : "Still in the Trash"
-            ).foregroundStyle(.secondary)
-          }
-          Spacer()
-          if able.count > 1 {
-            Button("Put Back All \(able.count)") { list.apply(able) }.buttonStyle(Raised())
-              .disabled(list.isMoving(able))
-          }
-        }.padding(.horizontal, 14).padding(.vertical, 18)
-        ForEach(run.rows) { row in
-          Divider().padding(.horizontal, 14)
-          Row(
-            row: row, list: list,
-            style: RowStyle(
-              title: { Self.name($0) },
-              note: { row in
-                if row.step == "ran" { return row.name }
-                let done = Self.events[row.step]?.0 ?? ""
-                let place = row.path.hasPrefix("/")
-                  ? "From " + short((row.path as NSString).deletingLastPathComponent) : ""
-                return Self.back.contains(row.step) || place.isEmpty ? done : place
-              }), ticks: false, press: {}
-          ) {
-            if row.canSelect {
-              Button(row.mode == "restore" ? "Restore" : "Put Back") { list.apply([row]) }
-                .buttonStyle(Raised()).disabled(list.isMoving([row]))
-            }
-          }
-        }
-      }.padding(.horizontal, 10).padding(.bottom, 96)
-    }
-  }
-
   // MARK: The Trash
 
   private var bin: some View {
@@ -305,51 +234,106 @@ struct HistoryScreen: View {
   }
 }
 
-private struct RunRow: View {
-  let run: HistoryScreen.Run
-  let chosen: Bool
+/// One clean-up in a line. A click opens what was in it, right below.
+private struct PastRow: View {
+  let run: Past
+  @ObservedObject var list: ListModel
+  let open: Bool
   let archived: Bool
-  let open: () -> Void
+  let toggle: () -> Void
   @State private var over = false
+  @State private var whole = false
+  @State private var preview: URL?
+  private static let few = 8
+
+  private var single: Bool { run.rows.count == 1 }
+
+  private var note: String {
+    let first = run.rows[0]
+    if archived { return "Comes back from the Trash or from Git" }
+    let done = HistoryScreen.events[run.step]?.0 ?? run.step
+    return done + " at " + run.date.formatted(date: .omitted, time: .shortened)
+      + (single && first.step == "ran" ? ", with " + first.name : "")
+  }
+
   var body: some View {
-    let event = HistoryScreen.events[run.step]
-    HStack(spacing: 10) {
-      RowIcon(path: run.rows[0].path, side: 26)
-      VStack(alignment: .leading, spacing: 2) {
-        // How many more there were is in the line below.
-        Text(HistoryScreen.name(run.rows.max { $0.size < $1.size } ?? run.rows[0]))
-          .fontWeight(.medium).truncationMode(.middle)
-        if archived {
-          Text(short(run.rows[0].path)).foregroundStyle(.secondary).font(.callout)
+    VStack(spacing: 0) {
+      HStack(spacing: 12) {
+        // A real button, so the keyboard opens it too.
+        if single {
+          label
         } else {
-          HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 2).fill(event?.1 ?? .kept).frame(width: 8, height: 8)
-            // Where both don't fit, the color still says what happened.
-            let items = run.rows.count > 1 ? plural(run.rows.count, "item") : ""
-            let done = event?.0 ?? run.step
-            ViewThatFits(in: .horizontal) {
-              Text(items.isEmpty ? done : done + ", " + items)
-              Text(items.isEmpty ? done : items)
-            }.foregroundStyle(.secondary)
-          }.font(.callout)
+          Button(action: toggle) { label.contentShape(Rectangle()) }.buttonStyle(.plain)
+            .accessibilityHint(open ? "Closes what was in it" : "Shows what was in it")
         }
-      }.lineLimit(1)
-      Spacer(minLength: 6)
-      VStack(alignment: .trailing, spacing: 2) {
-        Text(run.saved > 0 ? size(run.saved) : " ").fontWeight(.semibold)
-        if !archived {
-          Text(run.date.formatted(date: .omitted, time: .shortened)).font(.callout)
-            .foregroundStyle(.secondary)
+        let able = run.able
+        if !able.isEmpty {
+          Button(
+            archived ? "Restore" : single ? "Put Back" : able.count == run.rows.count
+              ? "Put Back All" : "Put Back \(able.count.formatted())"
+          ) { list.apply(able) }.buttonStyle(Raised()).disabled(list.isMoving(able))
         }
-      }.monospacedDigit().fixedSize()
+        Text(run.saved > 0 ? size(run.saved) : "").fontWeight(.semibold).monospacedDigit()
+          .frame(minWidth: 66, alignment: .trailing)
+      }
+      .inRow().lit(over: over)
+      .onHover { over = $0 }
+      .onTapGesture { if !single { toggle() } }
+      .help(single ? short(run.rows[0].path) : "")
+      .contextMenu {
+        if single { RowMenu(row: run.rows[0], list: list, ticks: false, preview: $preview) }
+      }
+      .quickLookPreview($preview)
+      .accessibilityElement(children: .contain)
+      if open && !single { items }
     }
-    .padding(.horizontal, 12).padding(.vertical, 8)
-    .background(
-      chosen ? Color.primary.opacity(0.13) : over ? Color.primary.opacity(0.05) : .clear,
-      in: RoundedRectangle(cornerRadius: 9)
-    )
-    .contentShape(Rectangle()).onHover { over = $0 }.onTapGesture(perform: open)
-    .accessibilityElement(children: .combine).accessibilityAddTraits(chosen ? .isSelected : [])
-    .accessibilityAction(named: "Open", open)
+  }
+
+  private var label: some View {
+    HStack(spacing: 12) {
+      RowIcon(path: run.downloads && !single ? NSHomeDirectory() + "/Downloads" : run.rows[0].path, side: 26)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 7) {
+          Text(run.title { HistoryScreen.name($0) }).truncationMode(.middle)
+          if !single {
+            Image(systemName: "chevron.right").font(.caption.weight(.bold))
+              .foregroundStyle(.secondary).rotationEffect(.degrees(open ? 90 : 0))
+          }
+        }
+        Text(note).font(.note).foregroundStyle(.secondary)
+      }.lineLimit(1)
+      Spacer(minLength: 12)
+    }
+  }
+
+  /// Every item, with its own way back.
+  private var items: some View {
+    let folders = Set(run.rows.map { ($0.path as NSString).deletingLastPathComponent })
+    return LazyVStack(spacing: 0) {
+      ForEach(whole ? run.rows : Array(run.rows.prefix(Self.few))) { row in
+        Row(
+          row: row, list: list,
+          style: RowStyle(
+            title: { HistoryScreen.name($0) },
+            note: { row in
+              if row.step == "ran" { return row.name }
+              // Said once above, unless this one is different.
+              if row.step != run.step { return HistoryScreen.events[row.step]?.0 ?? "" }
+              return folders.count > 1 && row.path.hasPrefix("/")
+                ? short((row.path as NSString).deletingLastPathComponent) : ""
+            }), ticks: false, press: {}
+        ) {
+          if row.canSelect {
+            Button("Put Back") { list.apply([row]) }.buttonStyle(Raised())
+              .disabled(list.isMoving([row]))
+          }
+        }
+      }
+      if !whole && run.rows.count > Self.few {
+        Button("Show All \(run.rows.count.formatted())") { whole = true }.buttonStyle(Raised())
+          .padding(.vertical, 10).frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.leading, 52)
+      }
+    }.padding(.leading, 38).padding(.bottom, 8)
   }
 }

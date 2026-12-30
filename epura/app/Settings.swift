@@ -220,6 +220,7 @@ struct ExclusionSettings: View {
           change(Request("ignore"), rule.name)
         }.disabled(chosen == nil)
       }
+      .buttonStyle(Raised())
       if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
     }
     .padding(20).task { await load() }
@@ -308,7 +309,7 @@ struct AISettings: View {
         HStack {
           if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
           Spacer()
-          Button("Save") { save() }.disabled(!changed)
+          Button("Save") { save() }.buttonStyle(Raised()).disabled(!changed)
         }
       }
     }

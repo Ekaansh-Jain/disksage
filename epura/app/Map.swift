@@ -28,11 +28,19 @@ struct MapScreen: View {
       "“\(app.refused?.name ?? "")” stays",
       isPresented: Binding(get: { app.refused != nil }, set: { if !$0 { app.refused = nil } }),
       presenting: app.refused
-    ) { _ in Button("OK") {} } message: { Text(sentence($0.blocked) + ".") }
+    ) { _ in
+      Button("OK") {}
+    } message: {
+      Text(sentence($0.blocked) + ".")
+    }
     .alert(
       "That didn’t work",
       isPresented: Binding(get: { !item.problem.isEmpty }, set: { if !$0 { item.problem = "" } })
-    ) { Button("OK") {} } message: { Text(item.problem) }
+    ) {
+      Button("OK") {}
+    } message: {
+      Text(item.problem)
+    }
   }
 
   @ViewBuilder private func drawn(_ map: DiskMap) -> some View {
@@ -49,8 +57,10 @@ struct MapScreen: View {
           if model.scanning || model.asked {
             HStack(spacing: 10) {
               SwiftUI.ProgressView(value: model.fraction).frame(width: 160)
-              Rolling(text: "\(model.files.formatted()) files", value: Double(model.files), rolls: false)
-                .foregroundStyle(.secondary)
+              Rolling(
+                text: "\(model.files.formatted()) files", value: Double(model.files), rolls: false
+              )
+              .foregroundStyle(.secondary)
             }
           } else if !app.checking.isEmpty {
             // Looking for Git projects in a big folder takes a moment.
@@ -84,72 +94,81 @@ struct MapScreen: View {
 
   private func contents(_ items: [Node], of focus: Node) -> some View {
     let rest = focus.total - items.prefix(Self.most).reduce(0) { $0 + $1.total }
-    return ScrollView {
-      LazyVStack(spacing: 0) {
-        let peak = Double(items.first?.total ?? 1)
-        ForEach(items.prefix(Self.most), id: \.self.identity) { node in
-          let kind = Rings.kind(of: node)
-          let lit = model.hover == node.identity
-          Button {
-            // Nothing in it to draw: Finder shows it better.
-            if node.isFile || node.kids.isEmpty, let path = node.path {
-              reveal(path)
-            } else {
-              model.enter(node)
-            }
-          } label: {
-            HStack(spacing: 11) {
-              if let path = node.path {
-                FileIcon(path: path, side: 22)
-              } else {
-                RoundedRectangle(cornerRadius: 4).fill(kind.color).frame(width: 14, height: 14)
-                  .frame(width: 22)
-              }
-              VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                  Text(node.name).lineLimit(1).truncationMode(.middle)
-                  Spacer(minLength: 6)
-                  Text(size(node.total)).monospacedDigit().foregroundStyle(.secondary)
+    return GeometryReader { geo in
+      ScrollView {
+        VStack(spacing: 0) {
+          LazyVStack(spacing: 0) {
+            let peak = Double(items.first?.total ?? 1)
+            ForEach(items.prefix(Self.most), id: \.self.identity) { node in
+              let kind = Rings.kind(of: node)
+              let lit = model.hover == node.identity
+              if node !== items.first { Rule() }
+              Button {
+                // Nothing in it to draw: Finder shows it better.
+                if node.isFile || node.kids.isEmpty, let path = node.path {
+                  reveal(path)
+                } else {
+                  model.enter(node)
                 }
-                Meter(value: Double(node.total), of: peak, color: kind.color)
+              } label: {
+                HStack(spacing: 11) {
+                  if let path = node.path {
+                    FileIcon(path: path, side: 22)
+                  } else {
+                    RoundedRectangle(cornerRadius: 4).fill(kind.color).frame(width: 14, height: 14)
+                      .frame(width: 22)
+                  }
+                  VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                      Text(node.name).lineLimit(1).truncationMode(.middle)
+                      Spacer(minLength: 6)
+                      Text(size(node.total)).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                    Meter(
+                      value: Double(node.total), of: peak, color: kind.color, height: 2,
+                      track: false)
+                  }
+                  Image(systemName: "chevron.right").font(.caption2.weight(.bold))
+                    .foregroundStyle(.tertiary).opacity(node.kids.isEmpty ? 0 : 1)
+                }
+                .inRow().lit(over: lit)
               }
-              Image(systemName: "chevron.right").font(.caption2.weight(.bold))
-                .foregroundStyle(.tertiary).opacity(node.kids.isEmpty ? 0 : 1)
+              .buttonStyle(.plain).help(node.kind?.note ?? node.path.map(short) ?? node.name)
+              .onHover { inside in
+                guard !model.scanning else { return }
+                model.hover = inside ? node.identity : lit ? nil : model.hover
+              }
+              .contextMenu {
+                if let path = node.path {
+                  Button("Show in Finder") { reveal(path) }
+                  Button("Copy Path") { copy(path) }
+                  Divider()
+                  Button("Move to Trash…") { app.pick(node) }
+                    .disabled(item.applying || !app.checking.isEmpty)
+                }
+              }
             }
-            .padding(.horizontal, 12).padding(.vertical, 9).contentShape(Rectangle())
-            .background(.quaternary.opacity(lit ? 0.7 : 0), in: RoundedRectangle(cornerRadius: 7))
-          }
-          .buttonStyle(.plain).help(node.kind?.note ?? node.path.map(short) ?? node.name)
-          .onHover { inside in
-            guard !model.scanning else { return }
-            model.hover = inside ? node.identity : lit ? nil : model.hover
-          }
-          .contextMenu {
-            if let path = node.path {
-              Button("Show in Finder") { reveal(path) }
-              Button("Copy Path") { copy(path) }
-              Divider()
-              Button("Move to Trash…") { app.pick(node) }
-                .disabled(item.applying || !app.checking.isEmpty)
+            // Otherwise the list doesn't add up to the number in the middle.
+            if rest > 1_000_000 && !items.isEmpty && !model.scanning {
+              Rule()
+              HStack {
+                Text(items.count > Self.most ? "Smaller items" : "Smaller files here")
+                Spacer(minLength: 6)
+                Text(size(rest)).monospacedDigit()
+              }.foregroundStyle(.secondary).padding(.leading, 33).padding(.trailing, 17).inRow()
             }
-          }
-        }
-        // Otherwise the list doesn't add up to the number in the middle.
-        if rest > 1_000_000 && !items.isEmpty && !model.scanning {
-          HStack {
-            Text(items.count > Self.most ? "Smaller items" : "Smaller files here")
-            Spacer(minLength: 6)
-            Text(size(rest)).monospacedDigit()
-          }.foregroundStyle(.secondary).padding(.leading, 45).padding(.trailing, 27)
-            .padding(.vertical, 9)
-        }
-        if items.isEmpty {
-          Text(
-            focus.kind?.note
-              ?? (focus.total > 0 ? "Only small files, \(size(focus.total)) in all." : "Nothing in here."))
-            .foregroundStyle(.secondary).padding()
-        }
-      }.padding(8)
+            if items.isEmpty {
+              Text(
+                focus.kind?.note
+                  ?? (focus.total > 0
+                    ? "Only small files, \(size(focus.total)) in all." : "Nothing in here.")
+              )
+              .foregroundStyle(.secondary).padding()
+            }
+          }.listed()
+        }.padding(.vertical, 14).padding(.trailing, Room.edge)
+          .frame(minHeight: geo.size.height)  // a short list sits beside the ring's middle
+      }
     }
   }
 
@@ -172,11 +191,10 @@ struct MapScreen: View {
           if node.parent != nil {
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
           }
-          Button(node.name) { model.zoom(node) }.buttonStyle(.plain)
+          Button(node.name) { model.zoom(node) }.buttonStyle(Words())
             .foregroundStyle(node === trail.last ? .primary : .secondary)
         }
-      }.font(.callout).padding(.horizontal, 20)
+      }.font(.note).padding(.horizontal, 20)
     }.frame(height: 30)
   }
 }
-

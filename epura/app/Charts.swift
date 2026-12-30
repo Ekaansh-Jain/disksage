@@ -36,7 +36,7 @@ struct StorageBar: View {
         "Storage. " + parts.map { "\($0.0.title) \(size($0.1))" }.joined(separator: ", ")
           + ", \(size(disk.free)) available")
       LazyVGrid(
-        columns: [GridItem(.adaptive(minimum: 158), spacing: 14, alignment: .leading)],
+        columns: [GridItem(.adaptive(minimum: 172), spacing: 14, alignment: .leading)],
         alignment: .leading, spacing: 9
       ) {
         ForEach(named, id: \.0) { kind, bytes in
@@ -46,7 +46,7 @@ struct StorageBar: View {
             entry(kind.color, kind.title, bytes)
               .opacity(hover == nil || hover == kind ? 1 : 0.45)
           }
-          .buttonStyle(.plain).help(kind.note)
+          .buttonStyle(Lit(radius: 6, inset: 4)).help(kind.note)
           .onHover { inside in hover = inside ? kind : (hover == kind ? nil : hover) }
         }
         let rest = parts.reduce(0) { $0 + $1.1 } - named.reduce(0) { $0 + $1.1 }
@@ -68,7 +68,7 @@ struct StorageBar: View {
       Text(name).lineLimit(1)
       Text(size(bytes)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
       Spacer(minLength: 0)
-    }.font(.callout).contentShape(Rectangle())
+    }.font(.note).contentShape(Rectangle())
   }
 
   private func share(_ bytes: Int64) -> Double {
@@ -559,10 +559,11 @@ struct Meter: View {
   var of: Double = 1
   var color: Color = .accentColor
   var height: CGFloat = 4
+  var track = true  // the empty rest of it
   var body: some View {
     GeometryReader { geo in
       ZStack(alignment: .leading) {
-        Capsule().fill(.quaternary)
+        if track { Capsule().fill(.quaternary) }
         Capsule().fill(color).frame(
           width: value > 0 ? max(3, geo.size.width * min(1, value / max(of, 1e-9))) : 0)
       }

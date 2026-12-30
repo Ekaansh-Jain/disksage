@@ -9,6 +9,9 @@ struct OverviewScreen: View {
   @ObservedObject var downloads: ListModel
   @ObservedObject var models: ListModel
   @ObservedObject var projects: ListModel
+  let health: Health  // each part watches it by itself; it changes every few seconds
+  @ObservedObject var memory: ListModel
+  @State private var parking: [Finding] = []
   @State private var hover: Kind?
   @State private var asking = false
   @State private var span = Span.month
@@ -24,47 +27,67 @@ struct OverviewScreen: View {
 
   var body: some View {
     Page(spacing: 24) {
-      drive
-      if map.sizes.isEmpty {
-        RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.6)).frame(height: 28)
-      } else {
-        StorageBar(sizes: map.sizes, disk: app.disk, hover: $hover) { kind in
-          app.show(kind)
-        }
-      }
-      // Side by side, or below each other before any words are cut off.
-      let columns =
-        room.width < 860
-        ? AnyLayout(VStackLayout(spacing: 18)) : AnyLayout(HStackLayout(alignment: .top, spacing: 18))
-      columns {
-        makeRoom
-        VStack(spacing: 18) {
-          trend
-          changes
-        }
+      VitalStrip(
+        chosen: $app.vital, disk: app.disk, health: health)
+      switch app.vital {
+      case .storage: storage
+      case .memory: MemoryView(health: health, list: memory, asking: $parking)
+      case .heat, .battery: HealthView(vital: app.vital, health: health).id(app.vital)
       }
     }
+    .overlay(alignment: .bottom) {
+      if app.vital == .memory { ActionBar(list: memory, items: [], verb: "") { _ in } }
+    }
     .sheet(isPresented: $asking) { WhySheet() }
+    .parks($parking, with: memory)
+    .keepsLooking(at: memory, unless: app.vital != .memory || !parking.isEmpty)
+  }
+
+  @ViewBuilder private var storage: some View {
+    drive
+    if map.sizes.isEmpty {
+      RoundedRectangle(cornerRadius: 7).fill(.quaternary.opacity(0.6)).frame(height: 28)
+    } else {
+      StorageBar(sizes: map.sizes, disk: app.disk, hover: $hover) { kind in
+        app.show(kind)
+      }
+    }
+    // Side by side, or below each other before any words are cut off.
+    let columns =
+      room.width < 860
+      ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+    columns {
+      makeRoom
+      VStack(spacing: 14) {
+        trend
+        changes
+      }
+    }.fixedSize(horizontal: false, vertical: true)  // both sides end level
   }
 
   private var drive: some View {
     let best = best
+    // How much is free is said right above. This says what you can do about it.
+    let safe = [(Place.cleanup, cleanup), (.compress, compress), (.downloads, downloads)]
+      .reduce(Int64(0)) { $0 + Way.bytes($1.0, $1.1) }
+    let looking = cleanup.first
     return HStack(spacing: 16) {
-      Image(nsImage: NSWorkspace.shared.icon(forFile: "/")).resizable().frame(width: 60, height: 60)
-      VStack(alignment: .leading, spacing: 1) {
-        Rolling(text: size(app.disk.free) + " free", value: Double(app.disk.free))
-          .font(.system(size: 28, weight: .bold))
+      VStack(alignment: .leading, spacing: 3) {
+        Rolling(
+          text: safe > 0 ? "\(size(safe)) can go safely" : looking ? "Looking for what can go" : "Nothing to clear right now",
+          value: Double(safe)
+        ).font(.lead).accessibilityAddTraits(.isHeader)
         HStack(spacing: 4) {
           Text("\(FileManager.default.displayName(atPath: "/")), \(size(app.disk.total)) ·")
             .foregroundStyle(.secondary)
-          Button("Why isn’t more free?") { asking = true }.buttonStyle(.link)
+          Button("Why isn’t more free?") { asking = true }.buttonStyle(Words()).foregroundStyle(Color.accentColor)
         }
       }
       Spacer()
       if map.scanning || map.asked {
         HStack(spacing: 10) {
           Rolling(text: "\(map.files.formatted()) files", value: Double(map.files), rolls: false)
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.note).foregroundStyle(.secondary)
           SwiftUI.ProgressView(value: map.fraction).frame(width: 90)
         }.transition(.opacity)
       }
@@ -73,10 +96,8 @@ struct OverviewScreen: View {
           if place == .downloads { app.sortingShown = false }
           app.go(place)
         } label: {
-          Text(label).fontWeight(.semibold).padding(.horizontal, 18)
-            .padding(.vertical, 9).foregroundStyle(.white)
-            .background(Color.accentColor, in: Capsule())
-        }.buttonStyle(.plain)
+          Text(label)
+        }.buttonStyle(Prominent())
       }
     }
   }
@@ -100,42 +121,32 @@ struct OverviewScreen: View {
       cleanup: cleanup, compress: compress, downloads: downloads, models: models,
       projects: projects)
     return VStack(alignment: .leading, spacing: 0) {
-      Text("Make Room").font(.headline).padding(.horizontal, 18).padding(.top, 16)
-      part("Safe: nothing you’d miss", .safe, ways.filter(\.safe))
-      Divider().padding(.horizontal, 18)
-      part("Check first", .look, ways.filter { !$0.safe })
+      Text("Make Room").font(.heading).padding(.horizontal, 18).padding(.top, 17)
+        .padding(.bottom, 5)
+      // One list: what's safe first, and what has nothing now last.
+      ForEach(ways.filter(\.has) + ways.filter { !$0.has }) { way in
+        WayRow(way: way) {
+          if way.place == .downloads { app.sortingShown = false }  // to what can go
+          app.go(way.place)
+        }
+      }
       sorting
-    }.padding(.bottom, 8).frame(maxWidth: .infinity, alignment: .topLeading).card()
+    }.padding(.bottom, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .card()
   }
 
   /// Sorting frees nothing, so it has its own line instead of a size.
   @ViewBuilder private var sorting: some View {
     if let info = SortingInfo.read(app.sorting.summaries["sorting"]), info.waiting > 0 {
-      Divider().padding(.horizontal, 18)
-      Text("Tidy").font(.callout.weight(.medium)).foregroundStyle(Color.accentColor)
-        .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
       WayRow(
         way: Way(
           place: .downloads, title: "Sort Downloads into folders",
-          note: "With a way back for every file", bytes: 0, safe: true,
-          icon: NSHomeDirectory() + "/Downloads"),
+          note: "With a way back for every file", bytes: 0, safe: true),
         amount: info.waiting.formatted() + (info.waiting == 1 ? " file" : " files")
       ) {
         app.sortingShown = true
         app.go(.downloads)
       }
-    }
-  }
-
-  @ViewBuilder private func part(_ title: String, _ color: Color, _ ways: [Way]) -> some View {
-    Text(title).font(.callout.weight(.medium)).foregroundStyle(color)
-      .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 4)
-    ForEach(ways) { way in
-      WayRow(way: way) {
-        if way.place == .downloads { app.sortingShown = false }  // to what can go
-        app.go(way.place)
-      }
-      if way.id != ways.last?.id { Divider().padding(.leading, 60).padding(.trailing, 18) }
     }
   }
 
@@ -171,14 +182,21 @@ struct OverviewScreen: View {
           Text("The line starts with your next few scans.").foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-      }.frame(height: 170)
+      }.frame(minHeight: 170, idealHeight: 170, maxHeight: .infinity)
     }
+  }
+
+  /// Two folders called "models" are told apart by the folder they're in.
+  private func name(_ row: Finding, among rows: [Finding]) -> String {
+    let path = row.path as NSString
+    let same = rows.filter { ($0.path as NSString).lastPathComponent == path.lastPathComponent }
+    let above = (path.deletingLastPathComponent as NSString).lastPathComponent
+    return same.count > 1 ? above + "/" + path.lastPathComponent : path.lastPathComponent
   }
 
   private var changes: some View {
     let all = app.growth?.rows ?? []
     let rows = Array(all.filter { $0.group == (grew ? "Grew" : "Shrank") }.prefix(5))
-    let peak = Double(rows.map(\.size).max() ?? 1)
     let since = all.first?.date
     return Block(
       since.map { "Changed Since " + $0.formatted(.dateTime.day().month(.wide)) } ?? "Changed Lately"
@@ -188,7 +206,7 @@ struct OverviewScreen: View {
         Text("Shrank").tag(false)
       }.pickerStyle(.segmented).labelsHidden().fixedSize()
     } content: {
-      VStack(spacing: 11) {
+      VStack(spacing: 0) {
         if rows.isEmpty {
           Text(
             app.growth == nil
@@ -199,19 +217,18 @@ struct OverviewScreen: View {
             .frame(maxWidth: .infinity, minHeight: 60)
         }
         ForEach(rows) { row in
+          if row.id != rows.first?.id { Divider() }
           Button {
             app.show(row.path)
           } label: {
             HStack(spacing: 10) {
-              RowIcon(path: row.path, side: 18)
-              Text((row.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
-                .frame(width: room.width < 860 ? 190 : 104, alignment: .leading)
-              Meter(value: Double(row.size), of: peak, color: grew ? .grew : .safe, height: 5)
-              Text((grew ? "+" : "−") + size(row.size)).monospacedDigit().fontWeight(.medium)
-                .frame(width: 74, alignment: .trailing)
+              Text(name(row, among: rows)).lineLimit(1).truncationMode(.middle)
+              Spacer(minLength: 8)
+              Text((grew ? "+" : "−") + size(row.size)).monospacedDigit().fontWeight(.semibold)
+                .foregroundStyle(grew ? Color.grew : .safe).fixedSize()
             }
-            .contentShape(Rectangle())
-          }.buttonStyle(.plain).help(short(row.path) + "\n" + row.detail)
+            .frame(height: 38).contentShape(Rectangle())
+          }.buttonStyle(Lit(radius: 8, inset: 8)).help(short(row.path) + "\n" + row.detail)
           .contextMenu {
             Button("Show in Disk Map") { app.show(row.path) }
             Button("Show in Finder") { reveal(row.path) }
@@ -238,12 +255,12 @@ struct Block<Control: View, Content: View>: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text(title).font(.headline).lineLimit(1)
+        Text(title).font(.heading).lineLimit(1)
         Spacer(minLength: 8)
         control
       }
       content
-    }.padding(18).frame(maxWidth: .infinity, alignment: .leading).card()
+    }.padding(18).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).card()
   }
 }
 
@@ -254,9 +271,9 @@ struct Way: Identifiable {
   let note: String
   let bytes: Int64
   let safe: Bool
-  let icon: String?  // what most of it belongs to
   var looking = false  // no answer yet, so 0 isn't one
   var id: Place { place }
+  var has: Bool { bytes > 0 || looking }
 
   @MainActor static func safe(_ list: ListModel) -> Int64 { sum(list) { $0.safe } }
 
@@ -281,13 +298,6 @@ struct Way: Identifiable {
     }
   }
 
-  @MainActor private static func face(_ list: ListModel, _ wanted: (Finding) -> Bool) -> String? {
-    list.everything.filter { $0.canSelect && wanted($0) }.max { $0.size < $1.size }.map {
-      Icons.app($0.group) ?? Icons.owner($0.path)
-        ?? (Icons.tool($0.path) ? Icons.terminal : $0.path)
-    }
-  }
-
   /// What the amount is made of: only what's ticked for you, by name.
   @MainActor private static func easy(_ list: ListModel) -> String {
     let groups = Set(list.everything.filter { $0.safe && $0.canSelect }.map(\.group))
@@ -306,23 +316,21 @@ struct Way: Identifiable {
     [
       Way(
         place: .cleanup, title: "Clean up", note: easy(cleanup),
-        bytes: bytes(.cleanup, cleanup), safe: true, icon: face(cleanup) { $0.safe }, looking: cleanup.first),
+        bytes: bytes(.cleanup, cleanup), safe: true, looking: cleanup.first),
       Way(
         place: .compress, title: "Compress apps and tools", note: "Same files, less space",
-        bytes: bytes(.compress, compress), safe: true, icon: face(compress) { _ in true },
+        bytes: bytes(.compress, compress), safe: true,
         looking: compress.first),
       Way(
         place: .downloads, title: "Clear used downloads", note: "Extra copies and old installers",
-        bytes: bytes(.downloads, downloads), safe: true, icon: face(downloads) { $0.safe },
+        bytes: bytes(.downloads, downloads), safe: true,
         looking: downloads.first),
       Way(
         place: .models, title: "AI models", note: "You’d download them again",
-        bytes: bytes(.models, models), safe: false,
-        icon: face(models) { $0.mode == "library" }, looking: models.first),
+        bytes: bytes(.models, models), safe: false, looking: models.first),
       Way(
         place: .environments, title: "Venvs and packages", note: "From projects you’re done with",
-        bytes: bytes(.environments, projects), safe: false,
-        icon: face(projects) { $0.group == "Build files" }, looking: projects.first),
+        bytes: bytes(.environments, projects), safe: false, looking: projects.first),
     ]
   }
 }
@@ -331,14 +339,13 @@ struct WayRow: View {
   let way: Way
   var amount = ""  // instead of a size
   let go: () -> Void
-  @State private var over = false
   var body: some View {
     Button(action: go) {
       HStack(spacing: 14) {
-        RowIcon(path: way.icon ?? "/System/Library/CoreServices/Finder.app", side: 28)
         VStack(alignment: .leading, spacing: 2) {
-          Text(way.title).fontWeight(.semibold)
-          Text(way.note).font(.callout).foregroundStyle(.secondary)
+          Text(way.title).fontWeight(.medium)
+            .foregroundStyle(way.has || !amount.isEmpty ? .primary : .secondary)
+          Text(way.note).font(.note).foregroundStyle(.secondary)
         }.lineLimit(1)
         Spacer(minLength: 8)
         if !amount.isEmpty {
@@ -346,6 +353,8 @@ struct WayRow: View {
         } else if way.bytes > 0 {
           Text(size(way.bytes)).font(.title3.weight(.semibold)).monospacedDigit().fixedSize()
             .foregroundStyle(way.safe ? Color.safe : .look)
+            .help(way.safe ? "Safe: nothing you’d miss" : "Check first")
+            .accessibilityLabel(size(way.bytes) + (way.safe ? ", safe" : ", check first"))
         } else if way.looking {
           SwiftUI.ProgressView().controlSize(.small)
         } else {
@@ -353,9 +362,9 @@ struct WayRow: View {
         }
         Image(systemName: "chevron.right").font(.caption.weight(.bold)).foregroundStyle(.secondary)
       }
-      .padding(.horizontal, 18).padding(.vertical, 12)
-      .background(over ? Color.primary.opacity(0.05) : .clear).contentShape(Rectangle())
-    }.buttonStyle(.plain).onHover { over = $0 }
+      .padding(.horizontal, 18).padding(.vertical, 10).frame(maxHeight: .infinity)
+      .contentShape(Rectangle())
+    }.buttonStyle(Lit(radius: 10, inset: -6))
   }
 }
 
@@ -392,7 +401,7 @@ struct WhySheet: View {
             SwiftUI.ProgressView().progressViewStyle(.linear).padding(.vertical, 20)
           }
           HStack(spacing: 10) {
-            Text("What the rest is").font(.headline)
+            Text("What the rest is").font(.heading)
             if places == nil && problem.isEmpty { SwiftUI.ProgressView().controlSize(.small) }
           }.padding(.top, 20).padding(.bottom, 4)
           let rows = (places ?? []).filter { ["Folder", "Volume"].contains($0.group) && $0.size > 0 }
@@ -409,7 +418,8 @@ struct WhySheet: View {
       }.frame(height: 400)
       HStack {
         Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).controlSize(.large)
+        Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+          .buttonStyle(Prominent(small: true))
       }
     }
     .padding(22).frame(width: 480)
@@ -443,7 +453,7 @@ struct WhySheet: View {
         Image(systemName: symbol).font(.title3).foregroundStyle(Color.accentColor).frame(width: 26)
         VStack(alignment: .leading, spacing: 2) {
           Text(row.name).fontWeight(.medium)
-          Text(words).font(.callout).foregroundStyle(.secondary)
+          Text(words).font(.note).foregroundStyle(.secondary)
         }
         Spacer()
         if row.size > 0 { Text(size(row.size)).fontWeight(.semibold).monospacedDigit() }

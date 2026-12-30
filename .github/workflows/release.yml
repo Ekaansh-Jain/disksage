@@ -1,7 +1,7 @@
 # Push a tag like v0.2.0 to publish to PyPI and create a GitHub release.
 # One-time setup:
 #   1. On pypi.org: Account -> Publishing -> add a pending publisher with
-#      project "epura", owner "Ekaansh-Jain", repository "disksage",
+#      project "epura", owner "Ekaansh-Jain", repository "epura",
 #      workflow "release.yml", environment "pypi". The project "disksage"
 #      (compat/disksage, a package that installs epura) already has one.
 #   2. On GitHub: Settings -> Environments -> New environment "pypi".
@@ -62,7 +62,10 @@ jobs:
         with:
           name: dist-disksage
           path: dist-disksage/
+      # The old name has its own publisher on PyPI. If that one refuses, epura
+      # is already out and the rest of its release still goes ahead.
       - uses: pypa/gh-action-pypi-publish@release/v1
+        continue-on-error: true
         with:
           packages-dir: dist-disksage/
           skip-existing: true

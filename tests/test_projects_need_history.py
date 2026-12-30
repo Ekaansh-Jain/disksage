@@ -303,7 +303,7 @@ def test_need_dry_run_end_to_end(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda *a: pytest.fail("dry run must not ask"))
     assert cli.main(["need", "12MB", "--dry-run", "--no-ai", "--min-size", "1"]) == 0
     out = capsys.readouterr().out
-    assert "caches that rebuild themselves" in out and "Dry run" in out
+    assert "Caches that rebuild themselves" in out and "Dry run" in out
     assert os.path.exists(os.path.join(HOME, "Library/Caches/pip"))
 
 
@@ -350,7 +350,7 @@ def test_grew_says_unmeasured_space_in_words(monkeypatch, capsys):
     monkeypatch.setattr(grew, "REPORT_MIN", MB)
     assert cli.main(["grew"]) == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "free space went up by 20.0 MB" in out
+    assert "Free space went up by 20.0 MB" in out
     assert "20.0 MB less used in places epura can't measure" in out
     assert "−20.0 MB in places" not in out
 
@@ -516,7 +516,7 @@ def test_clean_records_history_and_undo_puts_it_back(monkeypatch, capsys):
     assert cli.main(["history"]) == 0
     out = capsys.readouterr().out
     assert "epura clean" in out and "deleted" in out and "to Trash" in out
-    assert "can be put back" in out
+    assert "can come back" in out
 
     assert cli.main(["undo"]) == 0
     assert os.path.exists(os.path.join(nm, "big.bin"))            # back where it was

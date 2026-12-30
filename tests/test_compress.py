@@ -155,7 +155,7 @@ def test_the_estimate_is_close_to_what_compressing_saves(tmp_path):
 def test_dry_run_changes_nothing(tmp_path, capsys):
     p = _file(tmp_path / "tools" / "lib.py", TEXT * 400)
     assert cli.main(["compress", str(tmp_path / "tools"), "--dry-run"]) == 0
-    assert "nothing is deleted" in capsys.readouterr().out
+    assert "opens as before" in " ".join(capsys.readouterr().out.split())
     assert not _is_compressed(p)
 
 

@@ -38,6 +38,12 @@ def care(monkeypatch, tmp_path):
     monkeypatch.setattr(watch, "_launchctl", lambda *a: calls.append(a) or
                         subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(automatic, "_open_files", lambda paths: set())
+
+    def ours(path, *args, **kwargs):    # an Epura installed on this Mac isn't part of the test
+        if str(path).startswith("/Applications/"):
+            raise FileNotFoundError(path)
+        return open(path, *args, **kwargs)
+    monkeypatch.setattr(automatic, "open", ours, raising=False)
     came = {}
     monkeypatch.setattr(automatic, "arrived", lambda p: came.get(os.path.basename(p), 0))
 

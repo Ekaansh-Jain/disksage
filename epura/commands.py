@@ -30,12 +30,13 @@ from . import (
     roots,
     scan,
     space,
+    term,
 )
 from .classify import human
 from .safety import empty_trash, in_synced_folder, is_safe_to_trash, trash
 from .scan import Item
 
-_echo, _say, _n, _v, _ask = cli._echo, cli._say, cli._n, cli._v, cli._ask
+_echo, _line, _n, _v, _ask = cli._echo, cli._line, cli._n, cli._v, cli._ask
 _short = cli._short_path
 
 
@@ -51,20 +52,15 @@ def _fit(text: str, width: int) -> str:
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
-def _pick(title: str, rows: list[tuple[str, object, bool]]) -> list:
-    """A checklist of (title, value, ticked) rows; y/N prompts when there's no
-    terminal (scripts and tests)."""
-    if not rows:
+def _pick(title: str, hint: str, choices: list[term.Choice], tone: str = term.SAFE) -> list:
+    """The checklist, with one group. Without a terminal (scripts and tests),
+    a y/N question for each."""
+    if not choices:
         return []
     if cli._tui_available():
-        import questionary
-        from questionary import Choice
-        picked = questionary.checkbox(
-            title, choices=[Choice(title=t, value=v, checked=c) for t, v, c in rows],
-            pointer="❯", instruction="(space tick · a all · enter done)",
-            style=cli._checklist_style()).ask()
-        return picked or []
-    return [v for t, v, _ in rows if _ask(f"{t.strip()}\n  Include this? [y/N] ") == "y"]
+        return term.ask(term.Checklist(title, [term.Group(title, hint, choices, tone=tone)])) or []
+    return [c.value for c in choices
+            if _ask(f"{human(c.size):>9}  {c.name}  {c.note}\n  Include this? [y/N] ") == "y"]
 
 
 # ---- projects ----
@@ -130,9 +126,8 @@ def cmd_projects(args) -> int:
     total = sum(p.size for p in found)
     slim = sum(p.rebuildable_bytes for p in found)
     archivable = [p for p in found if p.archivable]
-    _say(con, f"\n[bold]{_n(len(found), 'project')} · {human(total)}[/bold] · "
-              f"{human(slim)} rebuilds itself",
-         f"\n{_n(len(found), 'project')} · {human(total)} · {human(slim)} rebuilds itself")
+    cli._title(con, f"{human(total)} in {_n(len(found), 'project')}",
+               f"{human(slim)} of it rebuilds itself")
     width = cli._columns()
     names = [p.name for p in found]
     # Two projects with one name (a fork, a copy): add the folder they're in.
@@ -140,7 +135,8 @@ def cmd_projects(args) -> int:
                       if names.count(p.name) > 1 else p.name) for p in found}
     name_w = max(12, min(28, max(map(len, title.values()))))
     git_w = max(12, width - name_w - 41)
-    _echo(f"\n  {'project':<{name_w}}  {'size':>9}  {'rebuilds':>9}  {'touched':<13}  git")
+    _line(con, f"\n  [dim]{'Project':<{name_w}}  {'Size':>9}  {'Rebuilds':>9}  {'Worked on':<13}  "
+               "Git[/dim]")
     shown = found if args.all else found[:25]
     for p in shown:
         mark = "  → can archive" if p.archivable else ""
@@ -149,19 +145,25 @@ def cmd_projects(args) -> int:
                 f"{cli._ago(p.touched) if p.touched else '?':<13}  ")
         git = _fit(_git_cell(p) + mark, git_w)
         style = "green" if p.archivable else ("yellow" if p.git and not p.git.safe else "dim")
-        _say(con, f"{line}[{style}]{git}[/{style}]", line + git)
+        _line(con, f"{term.esc(line)}[{style}]{term.esc(git)}[/{style}]")
     if len(found) > len(shown):
         _echo(f"  … and {len(found) - len(shown)} smaller (--all lists them)")
     if archivable:
-        _echo(f"\n{_n(len(archivable), 'project')} can be archived "
+        _echo(f"\n  {_n(len(archivable), 'project')} can be archived "
               f"({human(sum(p.size for p in archivable))}): git has all of "
               f"{_v(len(archivable), 'it', 'them')}, and nobody's touched "
               f"{_v(len(archivable), 'it', 'them')} for {projects.ARCHIVE_DAYS}+ days.")
 
     action = "slim" if args.slim else "archive" if args.archive else None
     if action is None and cli._is_interactive() and (slim or archivable):
-        options = "[s]lim" + (" · [a]rchive" if archivable else "")
-        answer = _ask(f"\nWhat next? {options} · Enter to stop: ")
+        _line(con)
+        if slim:
+            _line(con, f"  [bold]s[/bold]      remove what rebuilds itself, keep the code: {human(slim)}")
+        if archivable:
+            _line(con, "  [bold]a[/bold]      archive whole projects git has: "
+                       f"{human(sum(p.size for p in archivable))}")
+        _line(con, "  [bold]Enter[/bold]  stop here")
+        answer = _ask("\n  Nothing is removed until you type 'yes'. ")
         action = {"s": "slim", "a": "archive" if archivable else None}.get(answer[:1])
     if action is None:
         if not cli._is_interactive():
@@ -174,21 +176,23 @@ def cmd_projects(args) -> int:
 
 
 def _slim(found: list[projects.Project], args, con) -> int:
-    rows = [(f"{human(p.rebuildable_bytes):>9}  {_fit(p.name, 24):<24}  touched "
-             f"{cli._ago(p.touched) if p.touched else '?'}  · "
-             + ", ".join(sorted({os.path.basename(a) for a, _ in p.rebuildable}))[:40],
-             p, p.idle_days >= projects.SLIM_DAYS
+    rows = [term.Choice(
+        value=p, name=p.name, size=p.rebuildable_bytes, path=p.path,
+        note=", ".join(sorted({os.path.basename(a) for a, _ in p.rebuildable}))
+             + (f" · worked on {cli._ago(p.touched)}" if p.touched else ""),
+        why=(kinds.NO_LIST[:1].upper() + kinds.NO_LIST[1:] + ". "
+             if any(kinds.irreplaceable(a) for a, _ in p.rebuildable) else "")
+            + "Your code and data stay. The next install or build makes these again.",
+        ticked=p.idle_days >= projects.SLIM_DAYS
              and not any(kinds.irreplaceable(a) for a, _ in p.rebuildable))
             for p in found if p.rebuildable]
     if not rows:
-        _echo("Nothing in your projects rebuilds itself.")
+        _echo("  Nothing in your projects rebuilds itself.")
         return 0
-    _echo("\nSlimming removes only what rebuilds itself (npm install, a fresh venv, "
-          "the next build). Your code and data stay.")
-    picked = _pick("Slim which projects?", rows)
+    picked = _pick("Remove what rebuilds itself", "your code and data stay", rows)
     queue = [it for p in picked for it in _project_items(p)]
     if not queue:
-        _echo("Nothing selected. Nothing changed.")
+        _echo("  Nothing chosen. Nothing was changed.")
         return 0
     return cli._confirm_and_clean(queue, args, con, command="projects --slim")
 
@@ -196,17 +200,16 @@ def _slim(found: list[projects.Project], args, con) -> int:
 def _archive(found: list[projects.Project], args, con) -> int:
     candidates = [p for p in found if p.archivable]
     if not candidates:
-        _echo("No project can be archived: each has something git doesn't, or was worked "
+        _echo("  No project can be archived: each has something git doesn't, or was worked "
               f"on in the last {projects.ARCHIVE_DAYS} days.")
         return 0
-    _echo("\nArchiving moves a whole project to the Trash. It's only offered when git has "
-          "all of it, and epura keeps its remote so `epura projects --restore NAME` "
-          "clones it back.")
-    rows = [(f"{human(p.size):>9}  {_fit(p.name, 24):<24}  touched {cli._ago(p.touched)}  · "
-             f"{_fit(p.git.remote, 40)}", p, False) for p in candidates]
-    picked = _pick("Archive which projects?", rows)
+    rows = [term.Choice(value=p, name=p.name, size=p.size, path=p.path,
+                        note=f"{p.git.remote} · worked on {cli._ago(p.touched)}",
+                        why="Goes to the Trash. `epura projects --restore` brings it back, or "
+                            "clones it again.") for p in candidates]
+    picked = _pick("Archive whole projects", "git has all of each one", rows, tone=term.CHECK)
     if not picked:
-        _echo("Nothing selected. Nothing changed.")
+        _echo("  Nothing chosen. Nothing was changed.")
         return 0
     checked = []
     for p in picked:
@@ -215,38 +218,41 @@ def _archive(found: list[projects.Project], args, con) -> int:
         if ok:
             checked.append(p)
         else:
-            _echo(f"  left alone: {p.name} — {why}")
+            cli._did(con, None, "left alone", p.name, why)
     if not checked:
         return 0
-    _echo(f"\nAbout to archive {_n(len(checked), 'project')}, "
-          f"{human(sum(p.size for p in checked))}:")
+    cli._title(con, f"About to archive {_n(len(checked), 'project')}, "
+                    f"{human(sum(p.size for p in checked))}")
+    _line(con)
     for p in checked:
-        _echo(f"  {human(p.size):>9}  {_short(p.path)}\n             from {p.git.remote}"
-              f" ({p.git.branch})")
+        _line(con, f"    {human(p.size):>9}  {term.esc(_short(p.path))}", hang=15)
+        _line(con, f"               [dim]from {term.esc(p.git.remote)} ({term.esc(p.git.branch)})"
+                   "[/dim]", hang=15)
         if in_synced_folder(p.path):
-            _echo("             ☁  in iCloud Drive: removed from all your devices too")
+            _line(con, f"               [{term.CHECK}]in iCloud Drive: removed from all your "
+                       f"devices too[/{term.CHECK}]", hang=15)
     if getattr(args, "dry_run", False):
-        _echo("\nDry run: nothing was moved.")
+        _echo("\n  Dry run: nothing was moved.")
         return 0
-    if _ask(f"\nType 'yes' to move {_v(len(checked), 'it', 'them')} to the Trash: ") != "yes":
-        _echo("Aborted. Nothing was moved.")
+    if _ask(f"\n  Type 'yes' to move {_v(len(checked), 'it', 'them')} to the Trash: ") != "yes":
+        _echo("  Nothing was moved.")
         return 0
     run = history.Run("projects --archive")
     free_before, trashed = cli._free_bytes(), 0
     for p in checked:
         ok, reason = is_safe_to_trash(p.path)
         if not ok:
-            _echo(f"  skipped (protected): {_short(p.path)} — {reason}")
+            cli._did(con, None, "skipped (protected)", _short(p.path), reason)
             continue
         try:
             landed = cli._run_watched(trash, p.path, con, f"Archiving {p.name}…")
             run.record("archived", p.path, p.size, p.name, trash_path=landed or "",
                        remote=p.git.remote, branch=p.git.branch)
             trashed += p.size
-            _echo(f"  archived: {_short(p.path)}  (bring back: epura projects --restore "
-                  f"{p.name})")
+            cli._did(con, True, "archived", _short(p.path),
+                     f"bring back: epura projects --restore {p.name}")
         except Exception as e:
-            _echo(f"  FAILED: {_short(p.path)} — {e}")
+            cli._did(con, False, "FAILED", _short(p.path), str(e))
     cli._invalidate_scan()
     cli._report_freed(free_before, trashed)
     return 0
@@ -295,8 +301,8 @@ def cmd_need(args) -> int:
     if free >= target:
         _echo(f"You already have {human(free)} free, more than {human(target)}. Nothing to do.")
         return 0
-    _echo(f"You want {human(target)} free and have {human(free)}: "
-          f"{human(target - free)} to find.")
+    cli._title(con, f"{human(target - free)} to find", f"you have {human(free)} free and want "
+                                                       f"{human(target)}")
     result = None if args.rescan else cli._load_scan(args)
     if result is None:
         result = cli._scan(args, con)
@@ -307,23 +313,26 @@ def cmd_need(args) -> int:
         _echo("\nNothing epura can vouch for would help. `epura why` shows where the "
               "space is; `epura docker` and `epura xcode` look inside those tools.")
         return 1
-    _say(con, "\n[bold]The cheapest way there[/bold]", "\nThe cheapest way there")
+    _line(con, "\n  [bold]The cheapest way there[/bold]")
     got = 0
     for i, step in enumerate(plan.steps, 1):
         got += step.bytes
-        _say(con, f"  {i}. {human(step.bytes):>9}  {step.title}  [dim]· {step.cost}[/dim]",
-             f"  {i}. {human(step.bytes):>9}  {step.title}  · {step.cost}", hang=17)
+        title = step.title[:1].upper() + step.title[1:]
+        _line(con, f"  {i}. {human(step.bytes):>9}  {term.esc(title)}  "
+                   f"[dim]{term.esc(step.cost)}[/dim]", hang=16)
         for it in step.items[:3]:
-            _echo(f"               {human(it.size):>9}  {_short(it.path)}", hang=28)
+            _line(con, f"                [dim]{human(it.size):>9}  {term.esc(_short(it.path))}[/dim]",
+                  hang=27)
         if len(step.items) > 3:
-            _echo(f"               … and {_n(len(step.items) - 3, 'more item')}")
-    _echo(f"\nThat frees {human(plan.planned)}, for {human(free + plan.planned)} free.")
+            _line(con, f"                [dim]          and {_n(len(step.items) - 3, 'more item')}[/dim]")
+    _line(con, f"\n  That frees [bold {term.SAFE}]{human(plan.planned)}[/bold {term.SAFE}], for "
+               f"{human(free + plan.planned)} free.", hang=2)
     if not plan.reaches:
-        _echo(f"It's {human(plan.gap - plan.planned)} short of {human(target)}. "
+        _echo(f"  It's {human(plan.gap - plan.planned)} short of {human(target)}. "
               "For the rest, look at `epura why`, `epura docker`, `epura xcode` "
               "and `epura projects --archive`.")
     if getattr(args, "dry_run", False):
-        _echo("\nDry run: nothing was changed.")
+        _echo("\n  Dry run: nothing was changed.")
         return 0
     queue = plan.items
     trash_step = any(s.key == "trash" for s in plan.steps)
@@ -332,13 +341,13 @@ def cmd_need(args) -> int:
         if code:
             return code
     if trash_step:
-        if _ask(f"\nEmpty the Trash ({human(tinfo.size or 0)}, can't be undone)? [y/N] ") == "y":
+        if _ask(f"\n  Empty the Trash ({human(tinfo.size or 0)}, can't be undone)? [y/N] ") == "y":
             ok, err = empty_trash()
-            _echo("Trash emptied." if ok else f"Couldn't empty the Trash: {err}")
+            _echo("  Trash emptied." if ok else f"  Couldn't empty the Trash: {err}")
     now = cli._free_bytes()
-    _echo(f"\n{human(now)} free now" + (f" — you have the {human(target)} you wanted."
-                                         if now >= target else
-                                         f", {human(target - now)} short of {human(target)}."))
+    _echo(f"\n  {human(now)} free now" + (f": you have the {human(target)} you wanted."
+                                           if now >= target else
+                                           f", {human(target - now)} short of {human(target)}."))
     return 0
 
 
@@ -389,14 +398,15 @@ def _place_name(path: str, rest: bool = False) -> str:
 
 
 def cmd_grew(args) -> int:
-    con = cli._console()
+    con = None if args.json else cli._console()
     try:
         since = _since_days(args.since)
     except ValueError as e:
         _echo(str(e))
         return 2
     snaps = grew.load_all()
-    with cli._status(con, "Measuring your disk (about half a minute; only reads)…") as status:
+    quiet = contextlib.redirect_stdout(io.StringIO()) if args.json else contextlib.nullcontext()
+    with quiet, cli._status(con, "Measuring your disk (about half a minute; only reads)…") as status:
         def on_place(path):
             if status is not None:
                 status.update(f"Measuring {_short(path)}…")
@@ -404,6 +414,9 @@ def cmd_grew(args) -> int:
             now = grew.take(on_place)
     grew.save(now)
     base = grew.baseline(snaps, now.when, since)
+    if base is None and args.json:      # null: nothing to compare with yet
+        print("null")
+        return 0
     if base is None:
         _echo("Saved a first snapshot of where your space is. Run `epura grew` again "
               "later to see what changed; `epura watch --install` takes one each month "
@@ -418,24 +431,20 @@ def cmd_grew(args) -> int:
         return 0
     span = _span(now.when - base.when)
     verb = "went down" if report.free_delta < 0 else "went up"
-    _say(con, f"\n[bold]Since {_when(base.when)} ({span})[/bold]: free space {verb} by "
-              f"{human(abs(report.free_delta))}",
-         f"\nSince {_when(base.when)} ({span}): free space {verb} by "
-         f"{human(abs(report.free_delta))}")
+    cli._title(con, f"Free space {verb} by {human(abs(report.free_delta))}",
+               f"since {_when(base.when)} ({span})")
     grown = [c for c in report.changes if c.delta > 0][:args.top]
     shrunk = [c for c in report.changes if c.delta < 0][:5]
     if grown:
-        _say(con, "\n[bold]Grew[/bold]", "\nGrew")
+        _line(con, "\n  [bold]Grew[/bold]")
         for c in grown:
             name = _place_name(c.path, c.rest)
-            _say(con, f"  [yellow]{_signed(c.delta):>10}[/yellow]  {name}",
-                 f"  {_signed(c.delta):>10}  {name}", hang=14)
+            _line(con, f"  [yellow]{_signed(c.delta):>10}[/yellow]  {term.esc(name)}", hang=14)
     if shrunk:
-        _say(con, "\n[bold]Shrank[/bold]", "\nShrank")
+        _line(con, "\n  [bold]Shrank[/bold]")
         for c in shrunk:
             name = _place_name(c.path, c.rest)
-            _say(con, f"  [green]{_signed(c.delta):>10}[/green]  {name}",
-                 f"  {_signed(c.delta):>10}  {name}", hang=14)
+            _line(con, f"  [green]{_signed(c.delta):>10}[/green]  {term.esc(name)}", hang=14)
     if abs(report.unmeasured) >= grew.REPORT_MIN:
         # Unmeasured is a change in *used* space: more used means less free.
         what = "more used" if report.unmeasured > 0 else "less used"
@@ -443,10 +452,9 @@ def cmd_grew(args) -> int:
               "measure: other apps' private data, Docker's disk, snapshots and macOS itself",
               hang=14)
     if not grown and not shrunk:
-        _echo("\nNo folder changed by more than 50 MB.")
+        _echo("\n  No folder changed by more than 50 MB.")
     elif grown:
-        _echo("\nTo get space back: `epura` for caches and old project folders, "
-              "`epura need <size>` for a plan.")
+        _line(con, "\n  [dim]To get space back: `epura`, or `epura need 30GB` for a plan.[/dim]")
     return 0
 
 
@@ -465,18 +473,19 @@ def _tool_command(name: str, items: list | None, args, con, missing: str) -> int
     if not items:
         _echo(f"Nothing to clean in {name}.")
         return 0
-    _say(con, f"\n[bold]{name}: {_n(len(items), 'item')}, up to "
-              f"{human(sum(i.size for i in items))}[/bold]",
-         f"\n{name}: {_n(len(items), 'item')}, up to {human(sum(i.size for i in items))}")
-    for it in items[:args.top]:
-        _echo(f"  {human(it.size):>9}  {_fit(it.label, 44):<44}  {it.why}", hang=57)
-    if len(items) > args.top:
-        _echo(f"  … and {len(items) - args.top} more")
+    cli._title(con, f"{human(sum(i.size for i in items))} in {name}", _n(len(items), "item"))
+    if getattr(args, "list", False) or not cli._tui_available():     # the checklist lists them too
+        _line(con)
+        for it in items[:args.top]:
+            _line(con, f"  {human(it.size):>9}  {term.esc(term.pad(it.label, 40))}  "
+                       f"[dim]{term.esc(it.why)}[/dim]", hang=53)
+        if len(items) > args.top:
+            _echo(f"  … and {len(items) - args.top} more")
     if getattr(args, "list", False):
         return 0
     queue = cli._select_tui(items) if cli._tui_available() else cli._select_prompts(items)
     if not queue:
-        _echo("\nNothing selected. Nothing changed.")
+        _echo("\n  Nothing chosen. Nothing was changed.")
         return 0
     return cli._confirm_and_clean(queue, args, con, command=name.lower())
 
@@ -576,27 +585,33 @@ def cmd_compress(args) -> int:
               "or it's a kind of file that doesn't compress.")
         return 0
     total = sum(pl.saving for pl in worth)
-    _echo(f"Compressing these would free about {human(total)}, and nothing is deleted:")
-    for pl in worth:
-        _echo(f"  {human(pl.saving):>9}  of {human(pl.bytes):>9}  {pl.label:<24} "
-              f"{_short(pl.path)}", hang=13)
+    cli._title(con, f"About {human(total)} can go safely", "the same files, stored smaller")
+    if args.dry_run or args.yes or not cli._tui_available():     # the checklist lists them too
+        _line(con)
+        for pl in worth:
+            _line(con, f"  {human(pl.saving):>9}  {term.esc(term.pad(pl.label, 24))} [dim]of "
+                       f"{human(pl.bytes)}, {term.esc(_short(pl.path))}[/dim]", hang=37)
     skipped = [s for pl in places for s in pl.skipped]
     if skipped:
-        _echo(f"  Left out: {', '.join(skipped)}. Quit an app to include it.", hang=4)
+        _line(con, f"\n  [dim]Left out: {term.esc(', '.join(skipped))}. Quit an app to include "
+                   "it.[/dim]", hang=2)
     if rest:
-        _echo("  Little to gain in: " + ", ".join(_short(pl.path) for pl in rest), hang=4)
-    _echo("\nEvery file keeps its name, place and contents, and opens as before: macOS "
-          "unpacks it as it's read, as it does for its own apps. A file that's changed "
-          "later (an update, pip install) is stored plain again, so run this again now and "
-          "then. The figures are estimates from a sample.")
+        _line(con, "  [dim]Little to gain in: "
+                   + term.esc(", ".join(_short(pl.path) for pl in rest)) + "[/dim]", hang=2)
+    _line(con, "\n  [dim]Every file keeps its name, place and contents, and opens as before. One "
+               "that's changed later is stored the normal way again, so run this now and then. "
+               "The sizes are estimates.[/dim]", hang=2)
     if args.dry_run:
-        _echo("Nothing changed (--dry-run).")
+        _echo("\n  Nothing changed (--dry-run).")
         return 0
-    picked = worth if args.yes else _pick("Compress which folders?",
-                   [(f"{human(pl.saving):>9}  {pl.label} · {_short(pl.path)}", pl, True)
-                    for pl in worth])
+    picked = worth if args.yes else _pick(
+        "Store these smaller", "every file opens as before",
+        [term.Choice(value=pl, name=pl.label, size=pl.saving, path=pl.path, ticked=True,
+                     note=_short(pl.path), why=f"{human(pl.bytes)} becomes about "
+                                               f"{human(pl.bytes - pl.saving)}. Nothing is deleted.")
+         for pl in worth])
     if not picked:
-        _echo("Nothing changed.")
+        _echo("\n  Nothing chosen. Nothing was changed.")
         return 0
     if compress.free_space() < compress.MIN_FREE:
         _echo(f"Compressing needs {human(compress.MIN_FREE)} free to work in, and there's "
@@ -604,9 +619,9 @@ def cmd_compress(args) -> int:
         return 1
     about = human(sum(pl.saving for pl in picked))
     if not args.yes and _ask(
-            f"\nCompress {_n(len(picked), 'folder')}, about {about}? Time Machine will back "
-            "these files up once more. [y/N] ") != "y":
-        _echo("Nothing changed.")
+            f"\n  Compress {_n(len(picked), 'folder')} to free about {about}? Time Machine will "
+            "back these files up once more. [y/N] ") != "y":
+        _echo("  Nothing was changed.")
         return 0
 
     run = history.Run("compress")
@@ -619,17 +634,18 @@ def cmd_compress(args) -> int:
                               f"{human(r.saved)} saved")
             r = compress.compress(pl.path, skips[pl.path], progress=progress)
         saved += r.saved
-        left = f" ({r.left:,} changed while it ran, left as they were)" if r.left else ""
-        _echo(f"  {human(r.saved):>9} saved  {_short(pl.path)} · {r.files:,} files{left}")
+        left = f", {r.left:,} changed while it ran and were left as they were" if r.left else ""
+        cli._did(con, True, f"{human(r.saved)} saved", _short(pl.path), f"{r.files:,} files{left}")
         for e in r.errors[:3]:
             _echo(f"    couldn't: {e}", hang=14)
         run.record("compressed", pl.path, r.saved, pl.label)
     gained = compress.free_space() - free_before
-    _echo(f"\nSaved {human(saved)}. Every file opens as before.")
+    _line(con, f"\n  [bold {term.SAFE}]Saved {human(saved)}.[/bold {term.SAFE}] Every file opens as "
+               "before.", hang=2)
     if saved and gained < saved // 2:
-        _echo(f"Free space grew by {human(max(0, gained))} so far: local snapshots still "
+        _echo(f"  Free space grew by {human(max(0, gained))} so far: local snapshots still "
               "hold the old copies, and macOS frees that space when they expire.")
-    _echo("To store a folder plain again: epura compress --undo PATH")
+    _line(con, "  [dim]To store a folder the normal way again: epura compress --undo PATH[/dim]")
     cli._invalidate_scan()
     return 0
 
@@ -655,19 +671,26 @@ def cmd_history(args) -> int:
     if not runs:
         _echo("epura hasn't changed anything yet.")
         return 0
+    con = cli._console()
+    cli._title(con, f"{human(sum(r.bytes for r in runs))} cleaned", f"in {_n(len(runs), 'run')}")
     for r in runs[:args.limit]:
         items = [e for e in r.items if e.action != "restored"]
         back = r.restored()
-        undo = len(r.can_undo())
-        _echo(f"\n{_when(r.started)} · epura {r.command} · {_n(len(items), 'item')}, "
-              f"{human(r.bytes)}"
-              + (f" · {undo} can be put back: epura undo --run {r.id}" if undo else ""))
+        ready = r.can_undo()
+        undo = len(ready)
+        items.sort(key=lambda e: e not in ready)     # what you could still get back, first
+        _line(con, f"\n  [bold]{_when(r.started)}[/bold]  {human(r.bytes)}  "
+                   f"[dim]{_n(len(items), 'item')}, epura {term.esc(r.command)}[/dim]", hang=2)
         for e in items[:args.items]:
             state = "put back" if e.path in back else _ACTION_WORDS.get(e.action, e.action)
-            _echo(f"  {state:<9} {human(e.bytes):>9}  {_short(e.path)}", hang=23)
+            _line(con, f"    {human(e.bytes):>9}  [dim]{state:<11}[/dim] {term.esc(_short(e.path))}",
+                  hang=27)
         if len(items) > args.items:
-            _echo(f"  … and {len(items) - args.items} more")
-    _echo("\n`epura undo` puts back the last run's items that are still in the Trash.")
+            _line(con, f"               [dim]and {len(items) - args.items} more[/dim]")
+        if undo:
+            _line(con, f"               [{term.SAFE}]{undo} can come back[/{term.SAFE}]  "
+                       f"[dim]epura undo --run {r.id}[/dim]", hang=15)
+    _line(con, "\n  [dim]`epura undo` puts back what the last run moved to the Trash.[/dim]")
     return 0
 
 
@@ -699,15 +722,17 @@ def cmd_undo(args) -> int:
     _say_blocked(target.blocked())
     if not todo:
         return 1
-    _echo(f"From {_when(target.started)} (epura {target.command}): "
-          f"{_n(len(todo), 'item')}, {human(sum(e.bytes for e in todo))}")
+    con = cli._console()
+    cli._title(con, f"{_n(len(todo), 'item')} can come back, {human(sum(e.bytes for e in todo))}",
+               f"from {_when(target.started)}, epura {target.command}")
+    _line(con)
     for e in todo:
-        _echo(f"  {human(e.bytes):>9}  {_short(e.path)}")
+        _line(con, f"    {human(e.bytes):>9}  {term.esc(_short(e.path))}", hang=15)
     if args.dry_run:
-        _echo("\nDry run: nothing was put back.")
+        _echo("\n  Dry run: nothing was put back.")
         return 0
-    if _ask(f"\nPut {_v(len(todo), 'it', 'them')} back? [y/N] ") != "y":
-        _echo("Nothing changed.")
+    if _ask(f"\n  Put {_v(len(todo), 'it', 'them')} back? [y/N] ") != "y":
+        _echo("  Nothing was changed.")
         return 0
     run = history.Run("undo")
     back = 0
@@ -715,10 +740,10 @@ def cmd_undo(args) -> int:
         try:
             history.restore(e, run)
             back += 1
-            _echo(f"  put back: {_short(e.path)}")
+            cli._did(con, True, "put back", _short(e.path))
         except OSError as err:
-            _echo(f"  FAILED: {_short(e.path)} — {err}")
-    _echo(f"\nPut back {_n(back, 'item')}.")
+            cli._did(con, False, "FAILED", _short(e.path), str(err))
+    _echo(f"\n  Put back {_n(back, 'item')}.")
     cli._invalidate_scan()
     return 0 if back == len(todo) else 1
 

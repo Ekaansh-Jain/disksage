@@ -44,23 +44,29 @@ struct AppsScreen: View {
       isEmpty: apps.isEmpty && behind.isEmpty
     ) {
       WithPane(shows: current != nil) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 16) {
-            if !behind.isEmpty {
-              VStack(alignment: .leading, spacing: 6) {
-                Title("Left by apps you removed", color: .look)
-                ForEach(behind) { row($0, peak: Double(behind.map(\.size).max() ?? 1)) }
+        Page {
+          if list.query.isEmpty && !apps.isEmpty {
+            Headline(
+              "\(size(total(apps))) in \(plural(apps.count, "app"))",
+              note: "Pick one to remove it, or only clear its caches.")
+          }
+          if !behind.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+              Title("Left by apps you removed")
+              Rows(behind) { row($0, peak: Double(behind.map(\.size).max() ?? 1)) }
+            }
+          }
+          if !apps.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack(spacing: 16) {
+                key("The app", Kind.apps.color)
+                // As everywhere: green can go, amber can't be downloaded again.
+                key("What it keeps", Kind.documents.color)
+                key("Caches", .safe)
               }
+              Rows(apps) { row($0, peak: peak) }
             }
-            HStack(spacing: 16) {
-              key("The app", Kind.apps.color)
-              // As everywhere: green can go, amber can't be downloaded again.
-              key("What it keeps", Kind.documents.color)
-              key("Caches", .safe)
-            }
-            LazyVStack(spacing: 2) { ForEach(apps) { row($0, peak: peak) } }
-              .padding(.horizontal, -10)
-          }.padding(.horizontal, Room.edge).padding(.top, 14).padding(.bottom, 96)
+          }
         }
       } side: {
         if let row = current { pane(row) }
@@ -68,7 +74,6 @@ struct AppsScreen: View {
     }
     .overlay(alignment: .bottom) { ActionBar(list: list, items: [], verb: "") { _ in } }
     .toolbar {
-      Checking(list: list)
       ToolbarItem {
         Picker("Sort by", selection: $order.animation(.settle)) {
           ForEach(Order.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -113,7 +118,7 @@ struct AppsScreen: View {
     HStack(spacing: 7) {
       Swatch(color: color)
       Text(name)
-    }.font(.callout)
+    }.font(.note)
   }
 
   private func used(_ row: Finding) -> String {
@@ -125,7 +130,7 @@ struct AppsScreen: View {
     // Two copies of one app look the same without their folders. When each was
     // used is in its details.
     if twin(row) { return "In " + short((row.path as NSString).deletingLastPathComponent) }
-    return row.date == nil ? "" : "Used " + used(row).lowercased()
+    return row.date == nil ? "" : "Last used " + used(row).lowercased()
   }
 
   private func twin(_ row: Finding) -> Bool {
@@ -138,9 +143,8 @@ struct AppsScreen: View {
 
   private func row(_ row: Finding, peak: Double) -> some View {
     let old = (row.date ?? Date()) < Date().addingTimeInterval(-120 * 86400)
-    let lead: CGFloat = room.width > 1000 && current == nil ? 240 : 150
     let style = RowStyle(
-      title: { $0.name }, note: note, warns: { old && $0.group == "App" && !twin($0) }, lead: lead,
+      title: { $0.name }, note: note, warns: { old && $0.group == "App" && !twin($0) },
       icon: Self.face)
     return Row(row: row, list: list, style: style, ticks: false) { bar(row, peak) }
   }
@@ -159,7 +163,7 @@ struct AppsScreen: View {
           Rectangle().fill(part.1).frame(width: max(3, whole * Double(part.0) / all - 2))
         }
       }.clipShape(RoundedRectangle(cornerRadius: 3)).frame(maxHeight: .infinity)
-    }.frame(maxWidth: .infinity).frame(height: 9)
+    }.frame(width: min(300, (room.width - (current == nil ? 0 : 304)) * 0.28)).frame(height: 9)
   }
 
   private func pane(_ row: Finding) -> some View {
@@ -175,7 +179,7 @@ struct AppsScreen: View {
             .foregroundStyle(.secondary)
         }
         if !row.detail.isEmpty {
-          Text("Version \(row.detail)").font(.callout).foregroundStyle(.secondary)
+          Text("Version \(row.detail)").font(.note).foregroundStyle(.secondary)
         }
       }.frame(maxWidth: .infinity)
       if !row.blocked.isEmpty {
@@ -200,7 +204,7 @@ struct AppsScreen: View {
       }
       if !row.tag.isEmpty {
         Text("Installed with Homebrew. To tell it too, run brew uninstall --cask \(row.tag)")
-          .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+          .font(.note).foregroundStyle(.secondary).textSelection(.enabled)
       }
     }
   }
@@ -220,7 +224,7 @@ struct AppsScreen: View {
         ).labelsHidden().toggleStyle(.checkbox).disabled(able.isEmpty)
         VStack(alignment: .leading, spacing: 1) {
           Text(group == "Stays" ? "Private data" : group).fontWeight(.medium)
-          Text(why).font(.callout).fixedSize(horizontal: false, vertical: true)
+          Text(why).font(.note).fixedSize(horizontal: false, vertical: true)
             .foregroundStyle(
               group == Self.saves && !able.isEmpty
                 ? AnyShapeStyle(Color.look) : AnyShapeStyle(.secondary))

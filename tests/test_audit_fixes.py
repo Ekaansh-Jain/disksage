@@ -293,7 +293,7 @@ def test_a_relative_root_is_remembered_for_clean(repo, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda *_: "n")
     cli.main(["clean", "--root", ".", "--min-size", "1", "--no-ai", "--dry-run"])
     out = capsys.readouterr().out
-    assert "Using the scan from" in out and "(1 item)" in out
+    assert "Using the scan from" in out and "Scanned" not in out
 
 
 @pytest.mark.parametrize("folder,hinted", [(".ollama/models", False), ("Projects/x/dist", True)])
@@ -379,7 +379,7 @@ def test_compress_a_small_folder_you_name(capsys, monkeypatch, new):
         if new:
             assert "changed in the last day" in out and "doesn't compress" not in out
         else:
-            assert "would free about" in out and "~/small-text" in out
+            assert "can go safely" in out and "~/small-text" in out
     finally:
         shutil.rmtree(folder)
 

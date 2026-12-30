@@ -88,10 +88,10 @@ struct Row<Trailing: View>: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(style.title(row)).lineLimit(1).truncationMode(.middle)
         if !note.isEmpty {
-          Text(note).font(.callout).lineLimit(1).truncationMode(.tail)
+          Text(note).font(.note).lineLimit(1).truncationMode(.tail)
             .foregroundStyle(style.warns(row) ? AnyShapeStyle(Color.look) : AnyShapeStyle(.secondary))
         }
-      }.frame(width: style.lead, alignment: .leading)
+      }.frame(width: style.lead, alignment: .leading).frame(minHeight: 34)
       if style.lead == nil { Spacer(minLength: 12) }
       trailing
       let amount = style.amount(row)
@@ -100,12 +100,8 @@ struct Row<Trailing: View>: View {
           .frame(minWidth: 66, alignment: .trailing)
       }
     }
-    .padding(.horizontal, 14).padding(.vertical, 9)
-    .background(
-      list.focus == row.id
-        ? Color.primary.opacity(0.13) : over ? Color.primary.opacity(0.05) : .clear,
-      in: RoundedRectangle(cornerRadius: 9)
-    )
+    .inRow()
+    .lit(list.focus == row.id, over: over)
     .opacity(list.moving.contains(row.id) ? 0.5 : 1)
     .contentShape(Rectangle())
     .onHover { over = $0 }
@@ -170,7 +166,7 @@ struct RowIcon: View {
   }
 }
 
-/// Everything about one item, in a card beside the list.
+/// Everything about one item, in a panel beside the list.
 struct Details: View {
   let row: Finding
   @ObservedObject var list: ListModel
@@ -203,10 +199,13 @@ struct Details: View {
           }
         }
         if row.path.hasPrefix("/") {
-          WideButton("Show in Finder") { reveal(row.path) }
-          WideButton("Quick Look") { preview = URL(fileURLWithPath: row.path) }
+          HStack(spacing: 8) {
+            WideButton("Show in Finder") { reveal(row.path) }
+            WideButton("Quick Look") { preview = URL(fileURLWithPath: row.path) }
+          }
           if list.name == "cleanup" {
-            WideButton("Never Suggest This") { app.ignore(row, in: list) }
+            Button("Never Suggest This") { app.ignore(row, in: list) }
+              .buttonStyle(Words()).foregroundStyle(.secondary).padding(.top, 6)
               .help("Adds it to Exclusions in Settings")
           }
         }
@@ -224,7 +223,7 @@ struct Fact: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(name).font(.callout).foregroundStyle(.secondary)
+      Text(name).font(.note).foregroundStyle(.secondary)
       Text(value).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
   }
@@ -241,38 +240,57 @@ struct WideButton: View {
   }
   var body: some View {
     Button(action: action) {
-      Text(title).fontWeight(.medium).frame(maxWidth: .infinity).padding(.vertical, 7)
-        .foregroundStyle(prominent ? .white : .primary)
-        .background(
-          prominent ? Color.accentColor : Color.primary.opacity(0.12), in: Capsule()
-        ).contentShape(Capsule())
-    }.buttonStyle(.plain)
+      Text(title).fontWeight(.medium).lineLimit(1).minimumScaleFactor(0.85)
+        .padding(.horizontal, 8).frame(maxWidth: .infinity).padding(.vertical, 7)
+    }.buttonStyle(Wide(prominent: prominent))
+  }
+
+  private struct Wide: ButtonStyle {
+    let prominent: Bool
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+      if prominent {
+        configuration.label.foregroundStyle(.white)
+          .modifier(Blue(pressed: configuration.isPressed && enabled, enabled: enabled))
+      } else {
+        Grey(pressed: configuration.isPressed && enabled, enabled: enabled) { configuration.label }
+      }
+    }
+  }
+
+  private struct Grey<Label: View>: View {
+    let pressed, enabled: Bool
+    @ViewBuilder let label: Label
+    @State private var over = false
+    var body: some View {
+      label.background(
+        Color.primary.opacity(pressed ? 0.3 : over && enabled ? 0.22 : 0.12), in: Capsule()
+      ).contentShape(Capsule()).opacity(enabled ? 1 : 0.4)
+        .onHover { over = $0 }.animation(.easeOut(duration: 0.12), value: over)
+    }
   }
 }
 
-/// The card on the right that a list opens its details in.
+/// The panel on the right that a list opens its details in.
 struct Pane<Content: View>: View {
   var close: (() -> Void)?
   @ViewBuilder var content: Content
   var body: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 20) { content }
-        .padding(.horizontal, 20).padding(.vertical, 26)
+        .padding(.horizontal, 22).padding(.top, 26).padding(.bottom, 90)  // clear of the floating bar
     }
-    .frame(width: 290)
-    .background(Color.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-    .overlay(
-      RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.edge)
-    )
+    .frame(width: 304)
+    .background(Color.page)
+    .overlay(alignment: .leading) { Rectangle().fill(Color.edge).frame(width: 1) }
     .overlay(alignment: .topTrailing) {
       if let close {
         Button(action: close) {
           Image(systemName: "xmark").font(.caption.weight(.bold)).frame(width: 24, height: 24)
-            .background(Color.primary.opacity(0.1), in: Circle())
-        }.buttonStyle(.plain).padding(12).help("Close").accessibilityLabel("Close details")
+            .background(Color.primary.opacity(0.1), in: Circle()).contentShape(Circle())
+        }.buttonStyle(Lit(radius: 12)).padding(12).help("Close").accessibilityLabel("Close details")
       }
     }
-    .padding(.trailing, 14).padding(.bottom, 14).padding(.top, 6)
   }
 }
 
@@ -283,14 +301,14 @@ struct WithPane<Main: View, Side: View>: View {
   @ViewBuilder var side: Side
   @Environment(\.room) private var room
   var body: some View {
-    let fits = room.width >= 900
+    let fits = room.width >= 860
     ZStack(alignment: .trailing) {
       HStack(spacing: 0) {
         main.frame(maxWidth: .infinity, maxHeight: .infinity)
         if shows && fits { Color.clear.frame(width: 304) }
       }
       if shows {
-        side.shadow(color: .black.opacity(fits ? 0 : 0.4), radius: 20)
+        side.background(Color.page.shadow(color: .black.opacity(fits ? 0 : 0.4), radius: 20))
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
     }.animation(.settle, value: shows)
@@ -314,8 +332,8 @@ struct Title<Trailing: View>: View {
   }
   var body: some View {
     HStack(alignment: .firstTextBaseline, spacing: 10) {
-      Text(text).font(.headline).foregroundStyle(color ?? .primary)
-      if !note.isEmpty { Text(note).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+      Text(text).font(.heading).foregroundStyle(color ?? .primary)
+      if !note.isEmpty { Text(note).font(.note).foregroundStyle(.secondary).lineLimit(1) }
       Spacer(minLength: 8)
       trailing
     }
@@ -328,9 +346,37 @@ extension Title where Trailing == EmptyView {
   }
 }
 
+/// The big line a screen opens with: one number, a sentence under it, and the
+/// button for it if there is one.
+struct Headline<Trailing: View>: View {
+  let title: String
+  let note: String
+  @ViewBuilder var trailing: Trailing
+  init(_ title: String, note: String, @ViewBuilder trailing: () -> Trailing) {
+    self.title = title
+    self.note = note
+    self.trailing = trailing()
+  }
+  var body: some View {
+    HStack(spacing: 16) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title).font(.lead).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+          .accessibilityAddTraits(.isHeader)
+        Text(note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 12)
+      trailing
+    }
+  }
+}
+
+extension Headline where Trailing == EmptyView {
+  init(_ title: String, note: String) { self.init(title, note: note) { EmptyView() } }
+}
+
 /// A screen that scrolls, with room at the end for the floating bar.
 struct Page<Content: View>: View {
-  var spacing: CGFloat = 26
+  var spacing: CGFloat = 24
   @ViewBuilder var content: Content
   @Environment(\.room) private var room
   var body: some View {
@@ -377,21 +423,6 @@ struct Filled<Content: View>: View {
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .animation(.settle, value: list.first)
     .onExitCommand { list.focus = nil }
-  }
-}
-
-/// Small words beside a screen's title while it looks again.
-struct Checking: ToolbarContent {
-  @ObservedObject var list: ListModel
-  var body: some ToolbarContent {
-    ToolbarItem {
-      if list.busy && !list.rows.isEmpty {
-        HStack(spacing: 6) {
-          SwiftUI.ProgressView().controlSize(.small)
-          Text("Checking").font(.callout).foregroundStyle(.secondary)
-        }.padding(.horizontal, 8)
-      }
-    }
   }
 }
 
@@ -462,7 +493,7 @@ struct Banner<Icon: View>: View {
       VStack(alignment: .leading, spacing: 2) {
         Text(title).fontWeight(.semibold)
         if !note.isEmpty {
-          Text(note).font(.callout).foregroundStyle(.secondary)
+          Text(note).font(.note).foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
         }
       }
@@ -509,10 +540,7 @@ struct ActionBar: View {
               act(items)
             } label: {
               Text("Add \(items.count.formatted())" + (bytes > 0 ? ", " + size(bytes) : ""))
-                .fontWeight(.semibold).monospacedDigit().padding(.horizontal, 16)
-                .padding(.vertical, 8).foregroundStyle(.white)
-                .background(Color.accentColor, in: Capsule())
-            }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+            }.buttonStyle(Prominent()).keyboardShortcut(.return, modifiers: .command)
           } else {
             Color.clear.frame(width: 4, height: 1)
           }
@@ -531,9 +559,8 @@ struct ActionBar: View {
           Button {
             act(items)
           } label: {
-            Text(verb).fontWeight(.semibold).padding(.horizontal, 16).padding(.vertical, 8)
-              .foregroundStyle(.white).background(Color.accentColor, in: Capsule())
-          }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+            Text(verb)
+          }.buttonStyle(Prominent()).keyboardShortcut(.return, modifiers: .command)
         }
       }
     }
@@ -548,8 +575,8 @@ struct FloatingBar<Content: View>: View {
   @ViewBuilder var content: Content
   var body: some View {
     HStack(spacing: 14) { content }
-      .fixedSize().padding(.leading, 20).padding(.trailing, 8).frame(height: 52)
-      .background(Glass(radius: 26))
+      .fixedSize().padding(.leading, 22).padding(.trailing, 8).frame(height: 54)
+      .background(Glass(radius: 27))
       .shadow(color: .black.opacity(0.25), radius: 14, y: 5)
       .transition(.move(edge: .bottom).combined(with: .opacity))
   }
@@ -579,7 +606,7 @@ struct Done: View {
         if list.trashed > 0 {
           Button("Empty Trash") { app.askToEmpty() }.buttonStyle(Raised())
         }
-        if list.outcome?.done.isEmpty == false && !["history", "sorting", "sort", "downloads"].contains(list.name) {
+        if list.outcome?.done.isEmpty == false && !["history", "sorting", "sort", "downloads", "memory", "agents"].contains(list.name) {
           Button("Show in History") {
             list.outcome = nil
             app.go(.history)
@@ -596,7 +623,7 @@ struct Done: View {
       ForEach(list.stayed) { item in
         VStack(alignment: .leading, spacing: 2) {
           if !item.name.isEmpty { Text(item.name).fontWeight(.medium) }
-          Text(sentence(item.why)).font(.callout).foregroundStyle(.secondary)
+          Text(sentence(item.why)).font(.note).foregroundStyle(.secondary)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
       }
@@ -615,6 +642,7 @@ struct Confirm: View {
   var allowsDirect = false
   var name: @MainActor (Finding) -> String = { Icons.title($0) }
   var icon: @MainActor (Finding) -> String = { $0.path }
+  var amount: (Int64) -> String = { size($0) }
   /// Gets the items it showed: closing the sheet clears the screen's own copy.
   let run: ([Finding], Bool) -> Void
   @Environment(\.dismiss) private var dismiss
@@ -655,7 +683,7 @@ struct Confirm: View {
               Spacer()
               Text(line.count).foregroundStyle(.secondary)
               if line.size > 0 {
-                Text(size(line.size)).fontWeight(.semibold).monospacedDigit()
+                Text(amount(line.size)).fontWeight(.semibold).monospacedDigit()
                   .frame(minWidth: 70, alignment: .trailing)
               }
             }.padding(.vertical, 8)
@@ -678,15 +706,17 @@ struct Confirm: View {
       HStack(spacing: 10) {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+          .buttonStyle(Raised())
         let action = {
           run(items, now)
           dismiss()
         }
         if gone.isEmpty && !now {
           Button(button, action: action).keyboardShortcut(.defaultAction)
+            .buttonStyle(Prominent(small: true))
         } else {
-          Button(all ? "Delete" : button, role: .destructive, action: action).tint(.red)
-            .buttonStyle(.borderedProminent)
+          Button(all ? "Delete" : button, role: .destructive, action: action)
+            .buttonStyle(Prominent(small: true, color: .red))
         }
       }.controlSize(.large).padding(.top, 4)
     }

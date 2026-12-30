@@ -61,6 +61,7 @@ from . import (
     need,
     projects,
     space,
+    term,
     tools,
     watch,
 )
@@ -99,10 +100,10 @@ TIER_STYLE = {
     "safe":      ("green",     "CACHE"),
     "duplicate": ("magenta",   "COPY "),
     "review":    ("yellow",    "CHECK"),
-    "keep":      ("red",       "KEEP "),
+    "keep":      ("dim",       "KEEP "),
 }
-TIER_LEGEND = ("CACHE rebuilds itself (deleted) · COPY an extra copy (to the Trash) · "
-               "CHECK look before you tick it (to the Trash) · KEEP never touched")
+TIER_LEGEND = ("CACHE rebuilds itself · COPY an extra copy · CHECK look before you tick it · "
+               "KEEP never touched")
 TIER_ORDER = {"safe": 0, "duplicate": 1, "review": 2, "keep": 3}
 
 # `clean` reuses a scan this recent, so `scan` followed by `clean` doesn't make
@@ -260,6 +261,18 @@ def _say(con, rich_msg: str, plain_msg: str, hang: int | None = None) -> None:
             if i:
                 piece = Text(" " * h) + piece
             con.print(piece, soft_wrap=True)
+
+
+def _line(con, markup: str = "", hang: int | None = None) -> None:
+    """One line of output, written once with its colors. Put names and paths
+    through term.esc() first: a folder called [slug] is not a color."""
+    _say(con, markup, term.plain(markup), hang=hang)
+
+
+def _title(con, text: str, note: str = "") -> None:
+    """What a command found, in one line, with a blank line around it."""
+    _line(con, f"\n  [bold]{term.esc(text)}[/bold]"
+               + (f"  [dim]{term.esc(note)}[/dim]" if note else ""), hang=2)
 
 
 @contextmanager
@@ -611,10 +624,9 @@ def _run_watched(fn, path: str, con, label: str, warn_after: float | None = None
                 warned = True
                 where = ("it's in iCloud Drive, and macOS is waiting on iCloud"
                          if in_synced_folder(path) else "macOS hasn't finished moving it")
-                _say(con, f"  [yellow]Still working on {_short_path(path)}: {where}. "
-                          f"Press Ctrl+C to stop; nothing is half-moved.[/yellow]",
-                     f"  Still working on {_short_path(path)}: {where}. "
-                     f"Press Ctrl+C to stop; nothing is half-moved.")
+                _line(con, f"  [{term.CHECK}]Still working on {term.esc(_short_path(path))}: "
+                           f"{where}. Press Ctrl+C to stop; nothing is half-moved.[/{term.CHECK}]",
+                      hang=2)
     if "error" in box:
         raise box["error"]
     return box.get("result")
@@ -735,8 +747,7 @@ def _scan(args, con) -> ScanResult:
         suggest_setup=(bool(still_unknown) and not args.no_ai and provider is None
                        and not llm.ai_off()),  # after "No AI", don't ask again
         docker=docker, dupes=dupes, options=_scan_options(args))
-    _say(con, f"[dim]Scanned {progress.files:,} files in {_seconds(progress.seconds)}.[/dim]",
-         f"Scanned {progress.files:,} files in {_seconds(progress.seconds)}.")
+    _line(con, f"  [dim]Scanned {progress.files:,} files in {_seconds(progress.seconds)}.[/dim]")
     _save_scan(result)
     return result
 
@@ -853,22 +864,25 @@ class Bucket:
     effect: str
     what: str
     approx: bool = False   # an estimate (duplicate models matched by size, not yet hashed)
+    items: int = 0
+
+    @property
+    def count(self) -> str:
+        return f"{_n(self.items, 'item')}, " if self.items else ""
 
 
-# Plain ANSI colors, so a light or dark terminal theme picks readable shades.
-# Never "white": it vanishes on a light background ("default" is the theme's text).
-BUCKET_STYLE = {"now": "green", "dedupe": "green", "stale": "yellow",
-                "models": "yellow", "docker": "cyan", "leftover": "magenta", "judge": "bold"}
-
-# Checklist sections, in the order the summary lists them.
-SECTION_HEADINGS = {
-    "now": "NOTHING LOST · caches that rebuild themselves (deleted)",
-    "stale": "REBUILD IF NEEDED · projects untouched for a while (to the Trash)",
-    "models": "RE-DOWNLOAD IF NEEDED · local models (to the Trash; `epura models` is gentler)",
-    "docker": "TOOLS' OWN CLEANUP · run with Docker's or Xcode's own command",
-    "leftover": "APP IS GONE · folders no installed app uses (to the Trash)",
-    "judge": "YOURS TO JUDGE · to the Trash",
+# The groups, as the app names them: what each is, and what cleaning it means.
+# The first three can go without you missing anything.
+PARTS = {
+    "now": (term.SAFE, "Caches", "apps make these again"),
+    "dedupe": (term.SAFE, "Extra copies of AI models", "nothing is deleted: epura dedupe"),
+    "stale": (term.SAFE, "Old project build files", "your next build makes them"),
+    "models": (term.CHECK, "AI models", "you'd download them again"),
+    "docker": (term.CHECK, "Docker and Xcode", "cleaned by their own commands"),
+    "leftover": (term.CHECK, "Left by removed apps", "may hold settings or saves"),
+    "judge": (term.CHECK, "Everything else", "look before you tick it"),
 }
+SAFE_PARTS = ("now", "dedupe", "stale")
 
 
 def _model_stores() -> set[str]:
@@ -955,6 +969,8 @@ def _buckets(result: ScanResult) -> tuple[list[Bucket], list]:
         buckets.append(Bucket("judge", total("judge"), "yours to judge",
                               f"{n} other item{'s' if n != 1 else ''}"
                               + (f": {examples}" if examples else "")))
+    for b in buckets:
+        b.items = len(groups.get(b.key, ())) or (result.dupes.groups if b.key == "dedupe" else 0)
     return buckets, kept
 
 
@@ -985,56 +1001,50 @@ def _path_and_note(it, room: int) -> tuple[str, str]:
 
 def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     buckets, kept = _buckets(result)
-    # The headline counts only what epura can vouch for. "Yours to judge"
+    # The headline counts only what epura can vouch for. What's worth a look
     # (app data, your own big files, AI guesses) is listed apart, not promised.
-    sure = [b for b in buckets if b.key not in ("leftover", "judge")]
-    total = sum(b.size for b in sure)
-    free = human(_free_bytes())
-    if not buckets:
-        _say(con, f"\n[bold]Nothing worth cleaning above the size threshold[/bold] "
-                  f"({free} free). Try --min-size 5.",
-             f"\nNothing worth cleaning above the size threshold ({free} free). "
-             f"Try --min-size 5.")
+    sure = [b for b in buckets if b.key in SAFE_PARTS]
+    apart = [b for b in buckets if b.key not in SAFE_PARTS]
+    free, total = _free_bytes(), shutil.disk_usage(HOME).total
+    can_go = sum(b.size for b in sure)
+    approx = "≈" if any(b.approx for b in sure) else ""
+    root = result.options.get("root")
+    if sure:
+        headline = f"{approx}{human(can_go)} can go safely"
+    elif buckets:
+        headline = "Nothing here that rebuilds itself"
     else:
-        approx = "≈" if any(b.approx for b in sure) else ""
-        if sure:
-            root = result.options.get("root")
-            where = f"in {_short_path(root)}" if root else "on this Mac"
-            _say(con, f"\n[bold]Free up to {approx}{human(total)} {where}[/bold] · "
-                      f"{free} free now\n",
-                 f"\nFree up to {approx}{human(total)} {where} · {free} free now\n")
-        else:
-            _say(con, f"\n[bold]Nothing here that rebuilds itself[/bold] · {free} free now\n",
-                 f"\nNothing here that rebuilds itself · {free} free now\n")
-        # A blank line between what's promised and what's listed apart.
-        first_apart = next((b for b in buckets if b.key in ("leftover", "judge")), None)
-        for b in buckets:
-            if b is first_apart and sure:
-                _echo("")
-            style = BUCKET_STYLE.get(b.key, "default")
+        headline = "Nothing worth cleaning"
+    _title(con, headline + (f" in {_short_path(root)}" if root else ""),
+           f"{human(free)} free of {human(total)}")
+    if con and con.is_terminal and not root:
+        _line(con, "\n  " + term.disk_bar(total, free, can_go, _columns()))
+        _line(con, "  [blue]━[/blue] [dim]in use[/dim]   "
+                   + (f"[{term.SAFE}]━[/{term.SAFE}] [dim]can go[/dim]   " if can_go else "")
+                   + "[dim]─ free[/dim]")
+    if not buckets:
+        _line(con, "\n  Only smaller things are left. `--min-size 5` shows those too.")
+    for heading, group in (("Safe to remove", sure), ("Check first", apart)):
+        if not group:
+            continue
+        tone = term.SAFE if group is sure else term.CHECK
+        _line(con, f"\n  [bold {tone}]{heading}[/bold {tone}]")
+        for b in group:
+            _, name, means = PARTS[b.key]
             size = ("≈" if b.approx else "") + human(b.size)
-            _say(con, f"  {size:>10}  [{style}]{b.effect:<22}[/{style}] {b.what}",
-                 f"  {size:>10}  {b.effect:<22} {b.what}", hang=37)
-        if any(b.approx for b in buckets):
-            _say(con, "  [dim]≈ matched by size; `epura dedupe` checks every file "
-                      "before changing it[/dim]",
-                 "  ≈ matched by size; `epura dedupe` checks every file before changing it")
+            _line(con, f"  {name:<26} {size:>9}   [dim]{term.esc(b.count + means)}[/dim]", hang=40)
     if kept:
-        n = len(kept)
-        _say(con, f"\n  [dim]Left alone: {n} item{'s' if n != 1 else ''} of your data "
-                  f"({human(sum(i.size for i in kept))})[/dim]",
-             f"\n  Left alone: {_n(n, 'item')} of your data ({human(sum(i.size for i in kept))})")
+        _line(con, f"\n  [dim]{'Left alone':<26} {human(sum(i.size for i in kept)):>9}   "
+                   f"your own data[/dim]", hang=40)
 
     biggest = sorted(_actionable(result), key=lambda i: -i.size)[:top]
     if biggest:
         width = max(40, _columns())
-        _say(con, "\n[bold]Biggest items[/bold]", "\nBiggest items")
+        _line(con, "\n  [bold]Biggest items[/bold]")
         for it in biggest:
-            label = it.label if len(it.label) <= 24 else it.label[:23] + "…"
-            path, note = _path_and_note(it, max(12, width - 41))
-            _say(con, f"  {human(it.size):>10}  {label:<24}  {path}"
-                      + (f" [dim]· {note}[/dim]" if note else ""),
-                 f"  {human(it.size):>10}  {label:<24}  {path}" + (f" · {note}" if note else ""))
+            path, note = _path_and_note(it, max(12, width - 42))
+            _line(con, f"  {term.esc(term.pad(it.label, 26))} {human(it.size):>9}   "
+                       f"[dim]{term.esc(path + (f' · {note}' if note else ''))}[/dim]", hang=40)
 
     notes = []
     if result.suggest_setup and result.unknown_count:
@@ -1061,32 +1071,26 @@ def _print_summary(result: ScanResult, con, top: int = 8) -> None:
     if notes:
         _echo()
         for note in notes:
-            _say(con, f"[dim]{note}[/dim]", note)
+            _line(con, "\n".join(f"  [dim]{term.esc(part)}[/dim]" for part in note.split("\n")))
 
 
 def _print_report(items, con) -> None:
-    """Every item, as a table (`scan --details`)."""
+    """Every item (`scan --details`): what it is, then why and where."""
     items = sorted(items, key=lambda i: (TIER_ORDER.get(i.tier, 3), -i.size))
-    if con:
-        from rich.table import Table
-        table = Table(show_lines=False, expand=True)
-        table.add_column("", width=6)
-        table.add_column("Size", justify="right", width=9)
-        table.add_column("What", width=22)
-        table.add_column("Why / path", overflow="fold")
-        for it in items:
-            style, tag = TIER_STYLE[it.tier]
-            src = "🤖" if it.source == "ai" else ""
-            table.add_row(f"[{style}]{tag}[/{style}]", human(it.size),
-                          f"{it.label} {src}".strip(),
-                          f"{it.why}\n[dim]{_short_path(it.path)}[/dim]")
-        con.print(table)
-        _say(con, f"[dim]🤖 = labelled by AI · {TIER_LEGEND}[/dim]",
-             f"🤖 = labelled by AI · {TIER_LEGEND}", hang=0)
-    else:
+    if not con:
         for it in items:
             _, tag = TIER_STYLE[it.tier]
             _echo(f"{tag} {human(it.size):>9}  {it.label:22}  {_short_path(it.path)}")
+        return
+    _line(con)
+    for it in items:
+        style, tag = TIER_STYLE[it.tier]
+        ai = "  [dim]named by AI[/dim]" if it.source == "ai" else ""
+        _line(con, f"  [{style}]{tag}[/{style}] {human(it.size):>9}  {term.esc(it.label)}{ai}")
+        _line(con, f"                   [dim]{term.esc(_short_path(it.path))}[/dim]", hang=19)
+        if it.why:
+            _line(con, f"                   [dim]{term.esc(it.why)}[/dim]", hang=19)
+    _line(con, f"\n  [dim]{TIER_LEGEND}[/dim]", hang=2)
 
 
 def _print_docker_rows(report: tools.DockerReport) -> None:
@@ -1106,10 +1110,8 @@ def cmd_scan(args) -> int:
             _echo("\nDocker (inside its own disk image):")
             _print_docker_rows(result.docker)
     _print_summary(result, con, top=0 if args.details else 8)
-    more = "" if args.details else " · `--details` lists every item"
-    _say(con, f"\n[bold]Nothing was changed.[/bold] Next: `epura clean` to choose what "
-              f"to remove{more}",
-         f"\nNothing was changed. Next: `epura clean` to choose what to remove{more}")
+    _line(con, "\n  Nothing was changed. `epura clean` lets you choose what to remove"
+               + ("." if args.details else ", and `--details` lists every item."), hang=2)
     return 0
 
 
@@ -1120,9 +1122,17 @@ def cmd_home(args) -> int:
     _print_summary(result, con)
     if not _actionable(result) and not (result.docker and result.docker.reclaimable):
         return 0
-    if _ask("\nPick what to clean? You choose each item, and nothing is removed until "
-            "you type 'yes'. [Y/n] ") in ("n", "no"):
-        _echo("Nothing changed. `epura clean` picks up from this scan for the next "
+    safe = [i for i in _actionable(result) if _default_checked(i)]
+    _line(con, "\n  [bold]Enter[/bold]  choose what to clean")
+    if safe:
+        _line(con, f"  [bold]s[/bold]      clean just the safe ones: {_n(len(safe), 'item')}, "
+                   f"{human(sum(i.size for i in safe))}")
+    _line(con, "  [bold]q[/bold]      stop here")
+    answer = _ask("\n  Nothing is removed until you type 'yes'. ", stop="q")
+    if answer in ("s", "safe") and safe:
+        return _confirm_and_clean(safe, args, con, result)
+    if answer in ("q", "n", "no", "quit", "stop", "exit"):
+        _echo("  Nothing changed. `epura clean` picks up from this scan for the next "
               f"{SCAN_REUSE_SECONDS // 60} minutes.")
         return 0
     return _clean(result, args, con)
@@ -1132,9 +1142,8 @@ def cmd_clean(args) -> int:
     con = _console()
     result = None if args.rescan else _load_scan(args)
     if result:
-        _say(con, f"[dim]Using the scan from {_ago_short(result.created)} "
-                  f"({_n(len(result.items), 'item')}). Add --rescan to scan again.[/dim]",
-             f"Using the scan from {_ago_short(result.created)}. Add --rescan to scan again.")
+        _line(con, f"  [dim]Using the scan from {_ago_short(result.created)}. "
+                   "Add --rescan to scan again.[/dim]")
     else:
         result = _scan(args, con)
     return _clean(result, args, con)
@@ -1157,19 +1166,26 @@ def _clean(result: ScanResult, args, con) -> int:
         _echo("Nothing to clean.")
         return 0
 
-    total = sum(i.size for i in actionable)
-    _say(con, f"\n[bold]Choose what to clean[/bold] · {_n(len(actionable), 'item')}, up to "
-              f"{human(total)}. Caches are deleted; everything else goes to the Trash.",
-         f"\nChoose what to clean: {_n(len(actionable), 'item')}, up to {human(total)}.")
     queue = _select_tui(actionable) if _tui_available() else _select_prompts(actionable)
     if not queue:
-        _echo("\nNothing selected. Nothing changed.")
+        _echo("\n  Nothing chosen. Nothing was changed.")
         return 0
     return _confirm_and_clean(queue, args, con, result)
 
 
+def _did(con, ok: bool | None, what: str, name: str, note: str = "") -> None:
+    """One finished step: ✓ done, ✗ failed, · left alone."""
+    mark = {True: f"[{term.SAFE}]✓[/{term.SAFE}]", False: "[red]✗[/red]", None: "[dim]·[/dim]"}[ok]
+    _line(con, f"  {mark}  {what}: {term.esc(name)}"
+               + (f"  [dim]{term.esc(note)}[/dim]" if note else ""), hang=5)
+
+
+# How many of the ticked items the last look lists before it sums up the rest.
+REVIEW_ROWS = 12
+
+
 def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
-                       command: str = "clean") -> int:
+                            command: str = "clean") -> int:
     """Show what's about to happen to the ticked items, ask for 'yes', then
     delete caches, trash the rest, and report the measured change."""
     # ---- final review + one explicit confirmation before anything moves ----
@@ -1177,46 +1193,55 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
     synced = [i for i in queue if i not in deletes and _deletes_in_synced_folder(i)]
     commands = [i for i in queue if i.kind == "command"]
     trashes = [i for i in queue if i not in deletes and i not in synced and i not in commands]
-    _echo(f"\n{'─' * 60}")
-    _echo(f"About to clean {_n(len(queue), 'item')}, {human(sum(i.size for i in queue))}:")
+    _title(con, f"About to clean {_n(len(queue), 'item')}, {human(sum(i.size for i in queue))}")
     risky = 0
-    for heading, group in (
-            ("Delete (caches that rebuild themselves):", deletes),
-            ("Delete (project folders in iCloud Drive that rebuild with npm install, "
-             "a fresh venv or the next build; the Trash can stall on these):", synced),
-            ("Move to the Trash (you can get these back):", trashes),
-            ("Run these commands:", commands)):
+    for heading, note, group in (
+            ("Deleted now", "apps make these again", deletes),
+            ("Deleted now", "in iCloud Drive, where the Trash can stall; your next build "
+                            "makes them", synced),
+            ("To the Trash", "`epura undo` puts them back", trashes),
+            ("Run", "each tool cleans up after itself", commands)):
         if not group:
             continue
-        _echo(f"\n  {heading}")
+        _line(con, f"\n  [bold]{heading}[/bold]  [dim]{note}[/dim]", hang=2)
+        warned: list[tuple[Item, list[str]]] = []
         for it in group:
-            label = it.label if len(it.label) <= 22 else it.label[:21] + "…"
-            line = f"    {human(it.size):>9}  {label:<22}  {_display_path(it)}"
             risk = git_risk(it.path) if it.kind == "dir" else None
             if getattr(it, "tracked", 0) == CANT_TELL:
                 risk = risk or "git couldn't say whether it tracks files here"
             elif getattr(it, "tracked", 0):
                 tracked = f"{_n(it.tracked, 'file')} tracked by git: source, not build output"
                 risk = f"{risk}; {tracked}" if risk else tracked
-            if risk:
-                line += f"\n        ⚠️  {risk}"
-                risky += 1
-            if group is trashes and it.kind != "command" and in_synced_folder(it.path):
-                line += ("\n        ☁  in iCloud Drive: removed from all your devices, "
-                         "and moving it may take minutes")
-            _echo(line)
+            risky += bool(risk)
+            cloud = (group is trashes and in_synced_folder(it.path))
+            warned.append((it, [w for w in (
+                risk, "in iCloud Drive: removed from all your devices, and moving it may "
+                      "take minutes" if cloud else "") if w]))
+        # A long list is mostly what you just ticked: the big ones are enough,
+        # but nothing with a warning is ever left out.
+        big = {id(it) for it in sorted(group, key=lambda i: -i.size)[:REVIEW_ROWS]}
+        shown = [(it, w) for it, w in warned if w or id(it) in big or len(group) <= REVIEW_ROWS + 2]
+        for it, warnings in shown:
+            _line(con, f"    {human(it.size):>9}  {term.esc(term.pad(it.label, 26))}  "
+                       f"[dim]{term.esc(_display_path(it))}[/dim]", hang=43)
+            for w in warnings:
+                _line(con, f"               [{term.CHECK}]{term.esc(w)}[/{term.CHECK}]", hang=15)
+        if len(shown) < len(group):
+            rest = sum(i.size for i in group) - sum(i.size for i, _ in shown)
+            _line(con, f"    {human(rest):>9}  [dim]in {_n(len(group) - len(shown), 'smaller item')}[/dim]")
     if risky:
-        _echo(f"\n  ⚠️  {_n(risky, 'item')} above {_v(risky, 'carries', 'carry')} a git warning — review {_v(risky, 'it', 'them')}.")
-    if synced or any(in_synced_folder(i.path) for i in trashes if i.kind != "command"):
-        _echo("\n  ☁  Some items are in iCloud Drive. iCloud may take a while to sync the "
-              "change, and to give the space back.")
+        _line(con, f"\n  [{term.CHECK}]Look at the {_n(risky, 'item')} with a git warning "
+                   f"before you go on.[/{term.CHECK}]", hang=2)
+    if synced or any(in_synced_folder(i.path) for i in trashes):
+        _line(con, "\n  [dim]iCloud may take a while to sync the change and give the space "
+                   "back.[/dim]", hang=2)
 
     if getattr(args, "dry_run", False):
-        _echo("\nDry run: nothing was deleted or moved.")
+        _echo("\n  Dry run: nothing was deleted or moved.")
         return 0
 
-    if _ask(f"\nType 'yes' to clean these {_n(len(queue), 'item')}: ") != "yes":
-        _echo("Aborted. Nothing was deleted.")
+    if _ask(f"\n  Type 'yes' to clean {_v(len(queue), 'it', 'them')}: ") != "yes":
+        _echo("  Nothing was changed.")
         return 0
 
     free_before = _free_bytes()
@@ -1230,32 +1255,31 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
                        if it.command else tools.DOCKER_PRUNE)
                 with _status(con, f"Running {cmd.display}…"):
                     ok, last = tools.run(cmd)
-                _echo(f"  {'ran' if ok else 'FAILED'}: {cmd.display}"
-                      + (f" ({last})" if last else ""))
+                _did(con, ok, "ran" if ok else "FAILED", cmd.display, last)
                 if ok:
                     run.record("ran", cmd.display, it.size, it.label)
                 done += 1
                 continue
             if not os.path.lexists(it.path):
-                _echo(f"  already gone: {_short_path(it.path)} (removed since the scan)")
+                _did(con, None, "already gone", _short_path(it.path), "removed since the scan")
                 continue
             ok, reason = is_safe_to_trash(it.path)   # safety floor, re-checked at execution
             if not ok:
-                _echo(f"  skipped (protected): {_short_path(it.path)} — {reason}")
+                _did(con, None, "skipped (protected)", _short_path(it.path), reason)
                 continue
             try:
                 if it in deletes or it in synced:
                     _run_watched(remove_regenerable, it.path, con, f"Deleting {step}…")
                     run.record("deleted", it.path, it.size, it.label)
-                    _echo(f"  deleted: {_short_path(it.path)}")
+                    _did(con, True, "deleted", _short_path(it.path), human(it.size))
                 else:
                     landed = _run_watched(trash, it.path, con, f"Moving to the Trash {step}…")
                     run.record("trashed", it.path, it.size, it.label, trash_path=landed or "")
                     trashed += it.size
-                    _echo(f"  trashed: {_short_path(it.path)}")
+                    _did(con, True, "trashed", _short_path(it.path), human(it.size))
                 done += 1
             except Exception as e:
-                _echo(f"  FAILED: {_short_path(it.path)} — {e}")
+                _did(con, False, "FAILED", _short_path(it.path), str(e))
     except KeyboardInterrupt:
         _echo(f"\nStopped after {done} of {_n(len(queue), 'item')}. Nothing else was changed.")
         _invalidate_scan()
@@ -1268,18 +1292,19 @@ def _confirm_and_clean(queue: list, args, con, result: ScanResult | None = None,
     stores = _model_stores()
     if (result and result.dupes and result.dupes.reclaimable
             and not any(_bucket_of(i, stores) == "models" for i in queue)):
-        _echo(f"Also: {human(result.dupes.reclaimable)} of duplicate models can be reclaimed "
-              f"with `epura dedupe` (nothing gets deleted).")
+        _echo(f"  Next: `epura dedupe` frees {human(result.dupes.reclaimable)} more by storing "
+              "the same AI model once. Nothing is deleted.")
     return 0
 
 
-def _ask(prompt: str) -> str:
+def _ask(prompt: str, stop: str = "n") -> str:
+    """What was typed, in lower case. Ctrl-C and Ctrl-D answer `stop`."""
     trailing = prompt[len(prompt.rstrip(" ")):]
     try:
-        return input(_wrapped(prompt.rstrip(" "), hang=0) + trailing).strip().lower()
+        return input(_wrapped(prompt.rstrip(" ")) + trailing).strip().lower()
     except (EOFError, KeyboardInterrupt):
         _echo()
-        return "n"
+        return stop
 
 
 def _is_interactive() -> bool:
@@ -1287,87 +1312,35 @@ def _is_interactive() -> bool:
 
 
 def _tui_available() -> bool:
-    if not _is_interactive():
-        return False
-    try:
-        import questionary  # noqa: F401
-        return True
-    except ImportError:
-        return False
+    return _is_interactive() and term.can_draw()
 
 
-def _choice_widths(columns: int) -> tuple[int, int]:
-    """(label, path) widths for a checklist row that fits on one line: a row
-    that wraps breaks the checklist's redraw. Narrow terminals shorten the
-    label too, not only the path."""
-    room = max(30, columns - 6 - 17)    # 6: pointer and box; 17: size, AI mark, gaps, edge
-    label = min(22, max(10, room // 2))
-    return label, room - label
+def _item_choice(it) -> term.Choice:
+    """A checklist line for one thing a scan found."""
+    if it.kind == "command":
+        after = "Runs the tool's own command"
+    elif _deletes_directly(it) or _deletes_in_synced_folder(it):
+        after = "Deleted now"
+    else:
+        after = "Goes to the Trash"
+    why = f"named by AI: {it.why}" if it.source == "ai" and it.why else it.why
+    return term.Choice(value=it, name=it.label or "Unknown folder", size=it.size,
+                       note=_display_path(it), path="" if it.kind == "command" else it.path,
+                       why=". ".join(p for p in (why.rstrip("."), after) if p) + ".",
+                       ticked=_default_checked(it))
 
 
-def _choice_title(it, path_budget: int, label_width: int = 22) -> str:
-    # Fixed-width columns so everything lines up regardless of tier/AI marker:
-    #   [   size] [AI] [label..............]  path
-    size = human(it.size).rjust(9)
-    ai = "🤖" if it.source == "ai" else "  "
-    label = it.label if len(it.label) <= label_width else it.label[:label_width - 1] + "…"
-    return f"{size}  {ai} {label:<{label_width}}  {_fit(_display_path(it), path_budget)}"
-
-
-def _checklist_style():
-    """One look for every checklist. ANSI color names, not hex, so the
-    terminal's own theme (light or dark) picks a shade that reads on it."""
-    from questionary import Style
-    return Style([
-        ("qmark", "fg:ansimagenta bold"),
-        ("question", "bold"),
-        ("pointer", "fg:ansicyan bold"),
-        ("highlighted", "fg:ansicyan bold"),   # the row under the cursor
-        ("selected", "fg:ansigreen"),          # ticked rows
-        ("separator", "fg:ansibrightblack"),
-        ("instruction", "fg:ansibrightblack"),
-        ("answer", "fg:ansigreen bold"),
-        ("text", ""),
-    ])
-
-
-def _select_tui(actionable):
-    import questionary
-    from questionary import Choice, Separator
-
-    label_width, path_budget = _choice_widths(_columns())
-
-    style = _checklist_style()
-
-    # Same sections, in the same order, as the summary.
+def _select_tui(actionable) -> list:
+    """The checklist, in the summary's groups and order."""
     stores = _model_stores()
-    sections: dict[str, list] = {key: [] for key in SECTION_HEADINGS}
+    sections: dict[str, list] = {key: [] for key in PARTS}
     for it in actionable:
         sections[_bucket_of(it, stores)].append(it)
-
-    choices = []
-    for key, heading in SECTION_HEADINGS.items():
-        group = sorted(sections[key], key=lambda i: -i.size)
-        if not group:
-            continue
-        if choices:
-            choices.append(Separator(" "))
-        choices.append(Separator(f"── {heading} · {human(sum(i.size for i in group))} ──"))
-        for it in group:
-            choices.append(Choice(title=_choice_title(it, path_budget, label_width), value=it,
-                                  checked=_default_checked(it)))
-
-    selected = questionary.checkbox(
-        # Short, so it fits on one line: a prompt that wraps is redrawn as a
-        # new copy on every key press in terminals that can't report the
-        # cursor position (the "CPR" warning).
-        "Tick what to clean:",
-        choices=choices,
-        pointer="❯",
-        instruction="(space tick · a all · i invert · enter done)",
-        style=style,
-    ).ask()
-    return selected or []
+    groups = [term.Group(PARTS[key][1], PARTS[key][2],
+                         [_item_choice(it) for it in sorted(found, key=lambda i: -i.size)],
+                         tone=PARTS[key][0])
+              for key, found in sections.items() if found]
+    return term.ask(term.Checklist("Choose what to clean", groups, shorten=_fit)) or []
 
 
 def _select_prompts(actionable):
@@ -1400,25 +1373,27 @@ def _select_prompts(actionable):
 
 def _report_freed(free_before: int, trashed: int, offer_empty: bool = True) -> None:
     """The only number worth trusting: how much free space actually changed."""
+    con = _console()
     gained = max(0, _free_bytes() - free_before)
     if gained or not trashed:
-        _echo(f"\nFree space went up by {human(gained)} (measured).")
+        _line(con, f"\n  [bold {term.SAFE}]Free space went up by {human(gained)}[/bold {term.SAFE}]"
+                   f"  [dim]measured. {_free_space()}[/dim]", hang=2)
     else:
-        _echo("\nFree space hasn't changed yet: what you cleaned is in the Trash.")
+        _line(con, "\n  Free space hasn't changed yet: what you cleaned is in the Trash.", hang=2)
     if trashed:
-        _echo(f"{human(trashed)} is in the Trash and frees its space once the Trash is emptied. "
-              f"To undo: epura undo.")
+        _line(con, f"  {human(trashed)} is in the Trash, and frees its space when the Trash is "
+                   "emptied. `epura undo` puts it back.", hang=2)
         if offer_empty and sys.platform == "darwin" and _ask(
-                "Empty the Trash now? This also removes anything else already in it. [y/N] ") == "y":
+                "  Empty the Trash now? That removes everything in it for good. [y/N] ") == "y":
             ok, err = empty_trash()
             if ok:
                 gained = max(0, _free_bytes() - free_before)
-                _echo(f"Trash emptied. Free space is up by {human(gained)} in total.")
+                _echo(f"  Trash emptied. Free space is up by {human(gained)} in total.")
             else:
-                _echo(f"The Trash wasn't emptied: {_trash_error(err)} "
+                _echo(f"  The Trash wasn't emptied: {_trash_error(err)} "
                       "You can empty it yourself: right-click the Trash in the Dock.")
-    _echo(f"Disk: {_free_space()}")
-    _echo("Less than you expected? `epura why` shows what can hold on to space.")
+    elif not gained:
+        _echo("  Less than you expected? `epura why` shows what can hold on to space.")
 
 
 def _trash_error(err: str) -> str:
@@ -1476,40 +1451,43 @@ def cmd_models(args) -> int:
         }, indent=2))
         return 0
 
-    if others:
-        _echo("Kept by other apps, and in your own folders:")
-        for k in others:
-            _echo(f"  {human(k.size):>9}  {k.name}  · {_n(k.files, 'file')} in {_short_path(k.path)}")
-        _echo("")
-    if not files:
+    if not files and not others:
         _echo("No local models found (looked in Ollama, LM Studio and the Hugging Face cache).")
         return 0
-    total = sum(f.on_disk for f in files)
-    _say(con, f"[bold]{len(files)} model {_v(len(files), 'file', 'files')}, {human(total)} on disk[/bold]",
-         f"{len(files)} model {_v(len(files), 'file', 'files')}, {human(total)} on disk")
+    total = sum(f.on_disk for f in files) + sum(k.size for k in others)
+    _title(con, f"{human(total)} of AI models", f"{_n(len(files) + len(others), 'file')}")
+    by_app: dict[str, list] = {}
     for f in files:
-        _echo(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
-        if args.paths:
-            _say(con, f"             [dim]{_short_path(f.path)}[/dim]",
-                 f"             {_short_path(f.path)}")
+        by_app.setdefault(models.STORE_NAMES[f.store], []).append(f)
+    for app, found in by_app.items():
+        _line(con, f"\n  [bold]{term.esc(app)}[/bold]")
+        for f in sorted(found, key=lambda f: -f.on_disk):
+            _line(con, f"    {human(f.on_disk):>9}  {term.esc(f.title)}", hang=15)
+            if args.paths:
+                _line(con, f"               [dim]{term.esc(_short_path(f.path))}[/dim]", hang=15)
+    if others:
+        _line(con, "\n  [bold]Kept by other apps, and in your own folders[/bold]")
+        for k in others:
+            _line(con, f"    {human(k.size):>9}  {term.esc(k.name)}  [dim]{_n(k.files, 'file')} in "
+                       f"{term.esc(_short_path(k.path))}[/dim]", hang=15)
 
     reclaimable = sum(p[3] for p in plan)
     if plan:
-        _say(con, "\n[bold]The same file, stored by more than one app:[/bold]",
-             "\nThe same file, stored by more than one app:")
-        for keep, copies, todo, reclaim in plan:
+        _line(con, "\n  [bold]Stored more than once[/bold]")
+        for keep, copies, todo, _ in plan:
             group = [keep, *copies]
-            state = f"{human(reclaim)} reclaimable" if todo else "already shared (cloned)"
-            _echo(f"  {keep.title} · {human(keep.size)} × {len(group)} copies "
-                  f"({_apps(group)}) · {state}")
+            state = "" if todo else "  [dim]already shared[/dim]"
+            _line(con, f"    {human(keep.size):>9}  {term.esc(keep.title)}  [dim]in "
+                       f"{term.esc(_apps(group))}[/dim]{state}", hang=15)
     if reclaimable:
-        _say(con, f"\n[bold]{human(reclaimable)} reclaimable.[/bold] Run `epura dedupe` to "
-                  f"store each file once: every app keeps its file, nothing is deleted.",
-             f"\n{human(reclaimable)} reclaimable. Run `epura dedupe` to store each file once.")
-    _echo("\nTo remove a model for good: "
-          + "; ".join(f"{models.STORE_NAMES[s]}: {h}" for s, h in models.REMOVE_HINTS.items()))
-    if not args.paths:
-        _echo("Add --paths to see where each file is.")
+        _line(con, f"\n  [bold {term.SAFE}]{human(reclaimable)} can go safely.[/bold {term.SAFE}] "
+                   "`epura dedupe` stores each file once. Every app keeps its own, and nothing "
+                   "is deleted.", hang=2)
+    _line(con, "\n  [dim]To remove a model for good[/dim]")
+    for store, how in models.REMOVE_HINTS.items():
+        _line(con, f"    [dim]{models.STORE_NAMES[store]:<13} {term.esc(how)}[/dim]", hang=18)
+    if files and not args.paths:
+        _line(con, "\n  [dim]--paths shows where each file is.[/dim]")
     return 0
 
 
@@ -1535,11 +1513,11 @@ def cmd_dedupe_packages(args) -> int:
                                                          else "."))
         return 0
     total = sum(c.private for _, c in todo)
-    _echo(f"\n{_n(len(todo), 'package file')} in {_n(len({c.env for _, c in todo}), 'project')} "
-          f"{_v(len(todo), 'is', 'are')} stored more than once: up to {human(total)} reclaimable.")
-    _echo("Every project keeps a working file at the same path; the bytes are stored once.\n")
+    _title(con, f"{human(total)} can go safely", f"{_n(len(todo), 'package file')} stored more than "
+           f"once, in {_n(len({c.env for _, c in todo}), 'project')}")
+    _echo("  Every project keeps a working file in the same place. The disk stores it once.\n")
     for name, n, size in packages.by_package(groups)[:15]:
-        _echo(f"  {human(size):>9}  {name}  ({_n(n, 'file')})")
+        _line(con, f"    {human(size):>9}  {term.esc(name)}  [dim]{_n(n, 'file')}[/dim]", hang=15)
     if args.paths:
         _echo("")
         for g in groups[:30]:
@@ -1548,13 +1526,13 @@ def cmd_dedupe_packages(args) -> int:
                 _echo(f"             = {_short_path(c.path)}")
 
     if getattr(args, "dry_run", False):
-        _echo("\nDry run: nothing was changed.")
+        _echo("\n  Dry run: nothing was changed.")
         return 0
     if sys.platform != "darwin":
-        _echo("\nReclaiming duplicates needs macOS (APFS clones). Nothing was changed.")
+        _echo("\n  Storing copies once needs macOS (APFS clones). Nothing was changed.")
         return 1
-    if _ask(f"\nType 'yes' to clone these {_n(len(todo), 'file')}: ") != "yes":
-        _echo("Aborted. Nothing was changed.")
+    if _ask(f"\n  Type 'yes' to store {_v(len(todo), 'it', 'them')} once: ") != "yes":
+        _echo("  Nothing was changed.")
         return 0
 
     free_before = _free_bytes()
@@ -1581,12 +1559,10 @@ def cmd_dedupe_packages(args) -> int:
             except Exception as e:
                 failed += 1
                 _echo(f"  FAILED: {_short_path(c.path)} — {e}")
-    _echo(f"\nCloned {_n(done, 'file')}" + (f", skipped {skipped} (changed since, or protected)"
-                                           if skipped else "") + (f", {failed} failed" if failed
-                                                                   else "") + ".")
-    gained = max(0, _free_bytes() - free_before)
-    _echo(f"Free space went up by {human(gained)} (measured).")
-    _echo(f"Disk: {_free_space()}")
+    _echo(f"\n  Stored {_n(done, 'file')} once" + (f", skipped {skipped} (changed since, or protected)"
+                                                  if skipped else "")
+          + (f", {failed} failed" if failed else "") + ".")
+    _report_freed(free_before, 0)
     return 0
 
 
@@ -1600,31 +1576,29 @@ def cmd_dedupe(args) -> int:
         _echo("No duplicate models to reclaim.")
         return 0
     total = sum(f.on_disk for _, f in todo)
-    _echo(f"Replace {len(todo)} duplicate model {_v(len(todo), 'file', 'files')} with APFS clones: "
-          f"up to {human(total)} reclaimable.")
-    _echo("Every app keeps a working file at the same path; the bytes are stored once.\n")
+    _title(con, f"{human(total)} can go safely", f"{_n(len(todo), 'extra copy', 'extra copies')} of "
+           "AI models")
+    _echo("  Every app keeps a working file in the same place. The disk stores it once.\n")
     for keep, f in todo:
-        _echo(f"  {human(f.on_disk):>9}  {models.STORE_NAMES[f.store]:<12}  {f.title}")
-        _say(con, f"             [dim]becomes a clone of the {models.STORE_NAMES[keep.store]} "
-                  f"copy[/dim]",
-             f"             becomes a clone of the {models.STORE_NAMES[keep.store]} copy")
+        _line(con, f"    {human(f.on_disk):>9}  {term.esc(f.title)}  [dim]in "
+                   f"{models.STORE_NAMES[f.store]}, same as the {models.STORE_NAMES[keep.store]} "
+                   "copy[/dim]", hang=15)
         if args.paths:
-            _say(con, f"             [dim]{_short_path(f.path)}\n             → "
-                      f"{_short_path(keep.path)}[/dim]",
-                 f"             {_short_path(f.path)}\n             → {_short_path(keep.path)}")
+            _line(con, f"               [dim]{term.esc(_short_path(f.path))}[/dim]", hang=15)
+            _line(con, f"               [dim]→ {term.esc(_short_path(keep.path))}[/dim]", hang=17)
 
     if getattr(args, "dry_run", False):
-        _echo("\nDry run: nothing was changed.")
+        _echo("\n  Dry run: nothing was changed.")
         return 0
     if sys.platform != "darwin":
-        _echo("\nReclaiming duplicates needs macOS (APFS clones). Nothing was changed.")
+        _echo("\n  Storing copies once needs macOS (APFS clones). Nothing was changed.")
         return 1
-    if _ask(f"\nType 'yes' to clone these {_n(len(todo), 'file')}: ") != "yes":
-        _echo("Aborted. Nothing was changed.")
+    if _ask(f"\n  Type 'yes' to store {_v(len(todo), 'it', 'them')} once: ") != "yes":
+        _echo("  Nothing was changed.")
         return 0
 
     free_before = _free_bytes()
-    lines = []
+    lines: list[tuple] = []
     run = history.Run("dedupe")
     # Every copy is read in full to prove it's identical first. A keeper shared
     # by several copies is read once, not once per copy.
@@ -1635,7 +1609,7 @@ def cmd_dedupe(args) -> int:
         for keep, f in todo:
             ok, reason = is_safe_to_trash(f.path)   # same safety floor as `clean`
             if not ok:
-                lines.append(f"  skipped (protected): {_short_path(f.path)} — {reason}")
+                lines.append((None, "skipped (protected)", _short_path(f.path), reason))
                 advance(f.size)
                 continue
             try:
@@ -1645,27 +1619,28 @@ def cmd_dedupe(args) -> int:
                                              keep_digest=digests[keep.path]):
                     models.record_clone(records, keep.path, f.path)
                     run.record("cloned", f.path, f.on_disk, f.title)
-                    lines.append(f"  cloned: {f.title} ({models.STORE_NAMES[f.store]})")
+                    lines.append((True, "stored once", f.title, models.STORE_NAMES[f.store]))
                 else:
-                    lines.append(f"  skipped (not identical, or on another volume): {f.title}")
+                    lines.append((None, "skipped", f.title, "not identical, or on another disk"))
             except Exception as e:
-                lines.append(f"  FAILED: {_short_path(f.path)} — {e}")
-    _echo("\n".join(lines))
+                lines.append((False, "FAILED", _short_path(f.path), str(e)))
+    _echo()
+    for line in lines:
+        _did(con, *line)
     models.save_clones(records)
     _invalidate_scan()
-    gained = max(0, _free_bytes() - free_before)
-    _echo(f"\nDone. Free space went up by {human(gained)} (measured).")
-    _echo(f"Disk: {_free_space()}")
+    _report_freed(free_before, 0)
     return 0
 
 
 # ---- ~/Downloads ----
 
-DOWNLOAD_HEADINGS = {
-    downloads.COPY: "EXACT COPIES · the same contents as a file that stays",
-    downloads.INSTALLED: "INSTALLERS · the app is already installed",
-    downloads.PARTIAL: "UNFINISHED DOWNLOADS · stopped more than a day ago",
-    downloads.OTHER: "EVERYTHING ELSE · least recently used first",
+# The groups, as the app names them, and why each is one.
+DOWNLOAD_GROUPS = {
+    downloads.COPY: (term.SAFE, "Duplicates", "the same file is kept elsewhere in Downloads"),
+    downloads.INSTALLED: (term.SAFE, "Used installers", "the app is already installed"),
+    downloads.PARTIAL: (term.SAFE, "Unfinished", "stopped more than a day ago"),
+    downloads.OTHER: (term.CHECK, "Everything else", "what you used least recently comes first"),
 }
 
 
@@ -1682,52 +1657,33 @@ def _download_note(f: downloads.DownloadFile) -> str:
     return f"{seen} · {f.origin}" if f.origin else seen
 
 
-def _shorten(text: str, room: int, middle: bool = False) -> str:
-    if len(text) <= room:
-        return text
-    if middle:              # keep both ends: "same as FALLSEM2026…erial-I.pdf"
-        head = (room - 1) // 2 + 1
-        return text[:head] + "…" + text[len(text) - (room - 1 - head):]
-    return text[:room - 1] + "…"
-
-
-def _download_title(f: downloads.DownloadFile, width: int) -> str:
-    """One checklist row. The file's name gets the room first; the note after
-    it shrinks (to 16 characters at least) before the name is cut."""
-    lead = f"{human(f.on_disk):>9}  {f.kind:<11}  "
-    note = _download_note(f)
-    room = width - len(lead) - 4            # 4: the "  · " between name and note
-    note = _shorten(note, max(16, room - len(f.name)), middle=f.group == downloads.COPY)
-    name = _shorten(f.name, max(16, room - len(note)))
-    return f"{lead}{name}  · {note}"
+def _middle(text: str, room: int) -> str:
+    """Cut from the middle, so both ends stay: "same as FALLSEM2026…erial-I.pdf"."""
+    if term.width_of(text) <= room or room < 8:
+        return term.cut(text, room)
+    tail = (room - 1) // 2
+    return term.cut(text, room - tail) + text[len(text) - tail:]
 
 
 def _pick_downloads(files: list) -> list:
     if _tui_available():
-        import questionary
-        from questionary import Choice, Separator
-        width = max(40, _columns() - 8)
-        choices = []
-        for group, heading in DOWNLOAD_HEADINGS.items():
-            members = [f for f in files if f.group == group]
-            if not members:
-                continue
-            if choices:
-                choices.append(Separator(" "))
-            choices.append(Separator(f"── {heading} · {len(members)} · "
-                                     f"{human(sum(f.on_disk for f in members))} ──"))
-            choices.extend(Choice(title=_download_title(f, width), value=f, checked=f.ticked)
-                           for f in members)
-        return questionary.checkbox("Tick what to move to the Trash:", choices=choices,
-                                    pointer="❯", style=_checklist_style(),
-                                    instruction="(space tick · a all · i invert · enter done)"
-                                    ).ask() or []
+        groups = []
+        for key, (tone, name, hint) in DOWNLOAD_GROUPS.items():
+            members = [f for f in files if f.group == key]
+            if members:
+                groups.append(term.Group(name, hint, [
+                    term.Choice(value=f, name=f.name, size=f.on_disk, path=f.path, ticked=f.ticked,
+                                note=_download_note(f), why=f"{f.kind}. Goes to the Trash.")
+                    for f in members], tone=tone))
+        return term.ask(term.Checklist("Choose what goes to the Trash", groups,
+                                       shorten=_middle, names_first=True)) or []
     # No terminal to draw a checklist in: offer the groups that start ticked, in bulk.
     picked = []
     for group in (downloads.COPY, downloads.INSTALLED, downloads.PARTIAL):
         members = [f for f in files if f.group == group]
+        _, name, hint = DOWNLOAD_GROUPS[group]
         if members and _ask(f"\nMove {_n(len(members), 'file')} to the Trash: "
-                            f"{DOWNLOAD_HEADINGS[group].lower()} "
+                            f"{name.lower()}, {hint} "
                             f"({human(sum(f.on_disk for f in members))})? [y/N] ") == "y":
             picked.extend(members)
     rest = sum(1 for f in files if f.group == downloads.OTHER)
@@ -1749,9 +1705,11 @@ def _sort_downloads(files: list, root: str, args) -> int:
     for _, dst in moves:
         name = os.path.basename(os.path.dirname(dst))
         by_folder[name] = by_folder.get(name, 0) + 1
-    _echo(f"Sort {len(moves)} loose {_v(len(moves), 'file', 'files')} in {_short_path(root)} into folders:")
+    con = _console()
+    _title(con, f"{_n(len(moves), 'file')} to sort", _short_path(root))
+    _line(con)
     for name, count in sorted(by_folder.items(), key=lambda kv: -kv[1]):
-        _echo(f"  {count:>5}  → {name}/")
+        _line(con, f"  {count:>5}  [dim]→[/dim] {term.esc(name)}/")
     left = sum(1 for f in files if os.path.dirname(f.path) == root) - len(moves)
     if left:
         _echo(f"  {_n(left, 'file')} {_v(left, 'stays', 'stay')}: unfinished, just downloaded, "
@@ -1759,18 +1717,17 @@ def _sort_downloads(files: list, root: str, args) -> int:
     renamed = [dst for src, dst in moves if os.path.basename(src) != os.path.basename(dst)]
     if renamed:
         _echo(f"  {len(renamed)} get a number added, because the folder already has that name.")
-    _echo("Nothing is deleted. `epura downloads` still finds them there, and "
-          "`epura downloads --undo-sort` puts them back.")
+    _echo("\n  Nothing is deleted, and `epura downloads --undo-sort` puts them back.")
     if args.dry_run:
-        _echo("\nDry run: nothing was moved.")
+        _echo("\n  Dry run: nothing was moved.")
         return 0
-    if _ask(f"\nType 'yes' to sort these {_n(len(moves), 'file')}: ") != "yes":
-        _echo("Aborted. Nothing was moved.")
+    if _ask(f"\n  Type 'yes' to sort {_v(len(moves), 'it', 'them')}: ") != "yes":
+        _echo("  Nothing was moved.")
         return 0
     done = downloads.apply_sort(moves, root)
-    _echo(f"Sorted {_n(len(done), 'file')}.")
+    _did(con, True, "Sorted", _n(len(done), "file"))
     if len(done) < len(moves):
-        _echo(f"{len(moves) - len(done)} changed while sorting and stayed where they were.")
+        _echo(f"  {len(moves) - len(done)} changed while sorting and stayed where they were.")
     return 0
 
 
@@ -1813,46 +1770,51 @@ def cmd_downloads(args) -> int:
         _echo(f"No loose files in {_short_path(root)}.")
         return 0
     total = sum(f.on_disk for f in files)
-    _say(con, f"[bold]{len(files)} loose files in {_short_path(root)}, {human(total)}[/bold]",
-         f"{len(files)} loose files in {_short_path(root)}, {human(total)}")
-    for group, heading in DOWNLOAD_HEADINGS.items():
-        members = [f for f in files if f.group == group]
+    _title(con, f"{_n(len(files), 'loose file')} in {_short_path(root)}", human(total))
+    _line(con)
+    for key, (tone, name, _) in DOWNLOAD_GROUPS.items():
+        members = [f for f in files if f.group == key]
         if members:
-            _echo(f"  {human(sum(f.on_disk for f in members)):>9}  {len(members):>4}  "
-                  f"{heading.split(' · ')[0].capitalize()}")
+            _line(con, f"  [{tone}]{name:<26}[/{tone}] "
+                       f"{human(sum(f.on_disk for f in members)):>9}   "
+                       f"[dim]{_n(len(members), 'file')}[/dim]")
     stale = sum(1 for f in files if f.group == downloads.OTHER
                 and time.time() - f.last_seen > 90 * 86400)
     if stale:
         others = any(f.group != downloads.OTHER for f in files)
-        _echo(f"  {stale:,}{' of the rest' if others else ''} "
-              f"{_v(stale, 'was', 'were')} last opened or downloaded 3+ months ago.")
+        _line(con, f"\n  [dim]{stale:,}{' of the rest' if others else ''} "
+                   f"{_v(stale, 'was', 'were')} last opened or downloaded 3+ months ago.[/dim]", hang=2)
     if folders:
-        _echo(f"  {_n(folders, 'folder')} left alone: they may be projects or apps you unzipped.")
+        _line(con, f"  [dim]{_n(folders, 'folder')} left alone: they may be projects or apps you "
+                   "unzipped.[/dim]", hang=2)
 
     picked = _pick_downloads(files)
     lonely = downloads.last_copies(picked, files)
     if lonely:
         names = ", ".join(f.name for f in lonely[:3]) + (" …" if len(lonely) > 3 else "")
-        _echo(f"\n⚠️  You ticked every copy of {_n(len(lonely), 'file')} ({names}), so no "
+        _echo(f"\n  You ticked every copy of {_n(len(lonely), 'file')} ({names}), so no "
               "copy would be left.")
-        if _ask(f"Keep one copy of {_v(len(lonely), 'it', 'each')}? [Y/n] ") not in ("n", "no"):
+        if _ask(f"  Keep one copy of {_v(len(lonely), 'it', 'each')}? [Y/n] ") not in ("n", "no"):
             picked = [f for f in picked if f not in lonely]
-            _echo(f"Keeping {names}.")
+            _echo(f"  Keeping {names}.")
     if not picked:
-        _echo("\nNothing selected. Nothing changed.")
+        _echo("\n  Nothing chosen. Nothing was changed.")
         return 0
 
-    _echo(f"\n{'─' * 60}")
-    _echo(f"Move {_n(len(picked), 'file')} to the Trash, {human(sum(f.on_disk for f in picked))}:")
+    _title(con, f"About to move {_n(len(picked), 'file')} to the Trash, "
+                f"{human(sum(f.on_disk for f in picked))}")
+    _line(con)
     for f in picked:
-        _echo(f"  {human(f.on_disk):>9}  {f.name}  · {_download_note(f)}")
+        _line(con, f"    {human(f.on_disk):>9}  {term.esc(f.name)}  "
+                   f"[dim]{term.esc(_download_note(f))}[/dim]", hang=15)
     if any(in_synced_folder(f.path) for f in picked):
-        _echo("\n  ☁  These are in iCloud Drive: they'll be removed from all your devices.")
+        _line(con, f"\n  [{term.CHECK}]These are in iCloud Drive: they'll be removed from all your "
+                   f"devices.[/{term.CHECK}]", hang=2)
     if args.dry_run:
-        _echo("\nDry run: nothing was moved.")
+        _echo("\n  Dry run: nothing was moved.")
         return 0
-    if _ask(f"\nType 'yes' to move these {_n(len(picked), 'file')} to the Trash: ") != "yes":
-        _echo("Aborted. Nothing was moved.")
+    if _ask(f"\n  Type 'yes' to move {_v(len(picked), 'it', 'them')}: ") != "yes":
+        _echo("  Nothing was moved.")
         return 0
 
     free_before = _free_bytes()
@@ -1861,11 +1823,11 @@ def cmd_downloads(args) -> int:
     try:
         for n, f in enumerate(picked, 1):
             if not os.path.lexists(f.path):
-                _echo(f"  already gone: {f.name}")
+                _did(con, None, "already gone", f.name)
                 continue
             ok, reason = is_safe_to_trash(f.path)
             if not ok:
-                _echo(f"  skipped (protected): {f.name} — {reason}")
+                _did(con, None, "skipped (protected)", f.name, reason)
                 continue
             try:
                 landed = _run_watched(trash, f.path, con,
@@ -1874,12 +1836,13 @@ def cmd_downloads(args) -> int:
                 trashed += f.on_disk
                 moved += 1
             except Exception as e:
-                _echo(f"  FAILED: {f.name} — {e}")
+                _did(con, False, "FAILED", f.name, str(e))
     except KeyboardInterrupt:
         _echo(f"\nStopped after {moved} of {_n(len(picked), 'file')}. Nothing else was moved.")
         _report_freed(free_before, trashed, offer_empty=False)
         return 130
-    _echo(f"\nMoved {_n(moved, 'file')} to the Trash.")
+    if moved:
+        _did(con, True, "Moved to the Trash", _n(moved, "file"))
     _report_freed(free_before, trashed)
     return 0
 
@@ -2067,15 +2030,15 @@ def _why_wrap(line: str, width: int) -> list[str]:
 
 
 def _print_why(con, lines: list[str]) -> None:
-    width = max(60, _columns())
+    width = max(60, _columns()) - 2
+    parts = [(part, _why_style(line)) for line in lines for part in _why_wrap(line, width)]
     if con is None:
-        _echo("\n".join(part for line in lines for part in _why_wrap(line, width)))
+        _echo("\n".join("  " + part if part else "" for part, _ in parts))
         return
     from rich.text import Text
-    for line in lines:
-        style = _why_style(line)
-        for part in _why_wrap(line, width):
-            con.print(Text(part, style=style), soft_wrap=True, highlight=False)
+    con.print()
+    for part, style in parts:
+        con.print(Text("  " + part if part else "", style=style), soft_wrap=True, highlight=False)
 
 
 def cmd_watch(args) -> int:
@@ -2198,58 +2161,48 @@ def _watch_growth() -> str:
 
 
 HELP_GUIDE = [
-    ("epura frees space on your Mac without losing anything you care about. "
-     "It only reads until you've ticked items and typed 'yes'.", []),
+    ("Epura gets your Mac's space back. It only reads until you type 'yes'.", []),
     ("Start here", [
-        ("epura", "look at your disk, then pick what to clean"),
-        ("epura why", "where your space went, and why deleting didn't free it"),
+        ("epura", "see what's filling the disk, then choose what goes"),
         ("epura need 30GB", "get to 30 GB free, giving up as little as possible"),
-        ("epura projects", "every project: what it costs, what rebuilds, what git has"),
-        ("epura downloads", "tidy ~/Downloads: copies, used installers, old files"),
     ]),
-    ("Every command", [
-        ("scan", "only reads: what you could free, grouped by what it costs you"),
-        ("clean", "a checklist; nothing changes until you type 'yes'"),
-        ("need", "a plan to reach a free-space target, cheapest first"),
-        ("why", "where the used space is, and what holds on to it"),
-        ("grew", "what took your space since last time"),
-        ("projects", "every project's size and git state; --slim, --archive, --restore"),
-        ("docker", "Docker's images, containers, volumes and cache, one by one"),
-        ("xcode", "DerivedData, simulators, runtimes and device support, one by one"),
-        ("downloads", "copies, installers you've used, old files; --sort files them into folders"),
-        ("models", "your local AI models, and the ones stored twice"),
-        ("dedupe", "store duplicate models once (each app keeps its file); --packages "
-                   "does the same for virtualenvs and node_modules"),
-        ("auto", "sort new downloads, keep space free: off until you turn it on"),
-        ("watch", "how your disk changed; --install for a monthly reminder"),
-        ("history", "what epura changed, and what can be put back"),
-        ("undo", "put back the last run's items from the Trash; --run ID for an earlier one"),
-        ("ignore", "never show or clean a path; no path lists what's ignored"),
-        ("roots", "the folders epura looks for projects in; --add your own"),
+    ("Make room", [
+        ("clean", "tick what to remove, from a checklist"),
+        ("downloads", "duplicates, used installers and old files; --sort files the rest away"),
+        ("projects", "old projects: remove what rebuilds itself, keep the code"),
+        ("models", "your local AI models; `dedupe` stores the same one once"),
+        ("compress", "store apps and tools smaller. They open as before"),
+        ("docker", "images, containers, volumes and build cache, one by one"),
+        ("xcode", "old builds, simulators and device support, one by one"),
+    ]),
+    ("Find out", [
+        ("scan", "what could go, without changing anything; --details lists it all"),
+        ("why", "where the space is, and why deleting didn't free it"),
+        ("grew", "what got bigger since last time"),
+    ]),
+    ("Take it back", [
+        ("undo", "put back what the last clean-up moved to the Trash"),
+        ("history", "everything epura changed, and what can still come back"),
+        ("projects --restore", "bring back an archived project, by name"),
+        ("downloads --undo-sort", "put sorted files back where they were"),
+    ]),
+    ("Leave it running", [
+        ("auto", "sort new downloads, keep space free. Off until you turn it on"),
+        ("watch --install", "a monthly note on how your disk changed"),
+    ]),
+    ("Set it up", [
+        ("ignore PATH", "never show or clean this"),
+        ("roots --add DIR", "look for projects here too"),
+        ("setup", "let an AI name the folders epura doesn't know; `doctor` checks it"),
         ("completion", "Tab completion for zsh, bash or fish"),
-        ("setup", "let an AI name folders the built-in list doesn't know"),
-        ("doctor", "which AI is in use, and which local AI servers are running"),
+        ("app", "open the Mac app"),
     ]),
-    ("What the words mean", [
-        ("CACHE", "an app makes it again by itself. Deleted straight away, because in the "
-                  "Trash it would still use the space"),
-        ("COPY", "an extra copy of a file that stays. Goes to the Trash"),
-        ("CHECK", "could matter to you: look at it before you tick it. Goes to the Trash"),
-        ("KEEP", "your data. Never offered for cleaning"),
-        ("🤖", "named by the AI, from the path and size only; never ticked for you"),
-    ]),
-    ("What epura never does", [
-        ("", "delete or move anything before you type 'yes'"),
-        ("", "touch anything outside your home folder, or keychains, mail, photos, "
-             "iCloud and app data"),
-        ("", "read what's inside your files: the AI sees paths and sizes only"),
-    ]),
-    ("Undo", [
-        ("Trash", "epura undo, or open the Trash, right-click an item, Put Back"),
-        ("archive", "epura projects --restore NAME (from the Trash, or cloned again)"),
-        ("--sort", "epura downloads --undo-sort"),
-        ("dedupe", "nothing to undo: every app still has its own working file"),
-        ("ignore", "epura ignore --remove <path>"),
+    ("What the colors mean", [
+        ("Safe to remove", "comes back by itself, or is an extra copy. Caches are deleted, "
+                           "because in the Trash they'd still take the space"),
+        ("Check first", "could matter to you. It goes to the Trash, so you can Put Back"),
+        ("Never touched", "keychains, mail, photos, iCloud, app data, and anything outside your "
+                          "home folder"),
     ]),
 ]
 
@@ -2294,22 +2247,16 @@ def cmd_help(p, topic: str | None = None) -> int:
         return 0
     for heading, rows in HELP_GUIDE:
         if not rows:
-            _say(con, heading, heading, hang=0)
+            _line(con, f"\n  {heading}", hang=2)
             continue
-        _say(con, f"\n[bold]{heading}[/bold]", f"\n{heading}")
-        from rich.cells import cell_len
-        width = max(cell_len(name) for name, _ in rows)
+        _line(con, f"\n  [bold]{heading}[/bold]")
+        width = 24
         for name, text in rows:
-            if not name:
-                _say(con, f"  ·  {text}", f"  ·  {text}", hang=5)
-                continue
-            style = {"CACHE": "green", "COPY": "magenta", "CHECK": "yellow",
-                     "KEEP": "red"}.get(name, "cyan")
-            pad = " " * (width - cell_len(name))
-            _say(con, f"  [{style}]{name}[/{style}]{pad}  {text}",
-                 f"  {name}{pad}  {text}", hang=width + 4)
-    _say(con, "\n[dim]`epura help <command>` shows that command's options.[/dim]",
-         "\n`epura help <command>` shows that command's options.")
+            tone = {"Safe to remove": term.SAFE, "Check first": term.CHECK,
+                    "Never touched": "dim"}.get(name, "cyan")
+            _line(con, f"    [{tone}]{term.esc(name):<{width}}[/{tone}]{term.esc(text)}",
+                  hang=width + 4)
+    _line(con, "\n  [dim]`epura help clean` shows the options of clean, and so on.[/dim]")
     return 0
 
 
@@ -2343,32 +2290,9 @@ def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="epura",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        description="AI-aware disk cleaner that never deletes without asking.",
-        epilog=(
-            "examples:\n"
-            "  epura              scan, see what can be freed, then choose what to clean\n"
-            "  epura app          open the native Mac window\n"
-            "  epura scan         read-only report (--details for every item)\n"
-            "  epura clean        choose what to clean from a checklist\n"
-            "  epura clean --dry-run   show what clean would do, change nothing\n"
-            "  epura models       every local model, and the ones stored twice\n"
-            "  epura dedupe       reclaim duplicate models as APFS clones\n"
-            "  epura dedupe --packages   the same for virtualenvs and node_modules\n"
-            "  epura compress     store toolchains, conda and apps compressed: same files\n"
-            "  epura downloads    tidy ~/Downloads: copies, used installers, old files\n"
-            "  epura downloads --sort   file Downloads into PDFs/, Slides/, … (--undo-sort)\n"
-            "  epura need 30GB    get to 30 GB free, giving up as little as possible\n"
-            "  epura why          where your space is, and why deleting didn't free it\n"
-            "  epura grew         what took your space since last time\n"
-            "  epura projects     every project: size, what rebuilds, git state\n"
-            "  epura docker       Docker's images, volumes, cache, one by one (also: xcode)\n"
-            "  epura history      what epura changed; epura undo puts it back\n"
-            "  epura ignore PATH  never show or clean PATH (no PATH: list them)\n"
-            "  epura roots --add DIR   also look for projects in DIR\n"
-            "  epura watch --install   a monthly reminder of how your disk changed\n"
-            "  epura setup        choose an AI provider / paste a key\n"
-            "  epura help         what the words mean, what's safe, and how to undo\n"
-        ))
+        description="Get your Mac's space back, without losing anything you care about.",
+        add_help=False)
+    p.add_argument("-h", "--help", action="store_true", help="show the guide")
     p.add_argument("--version", action="version", version=f"epura {__version__}")
     sub = p.add_subparsers(dest="cmd", metavar="{scan,clean,need,why,app,grew,projects,docker,xcode,compress,downloads,models,dedupe,auto,watch,history,undo,ignore,roots,completion,setup,doctor,help}")
 
@@ -2474,6 +2398,8 @@ def main(argv=None) -> int:
               + " `epura help` lists them all.", file=sys.stderr)
         return 2
     args = p.parse_args(argv)
+    if args.help:
+        return cmd_help(p)
     if getattr(args, "root", None):
         # Absolute, because a remembered scan only trusts absolute paths, and
         # with ~ expanded, because `--root=~/code` reaches us as typed.

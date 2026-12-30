@@ -110,10 +110,24 @@ enum Engine {
     if outcome.done.isEmpty { throw EngineError(outcome.problems.first ?? outcome.result) }
   }
 
+  /// Engines that only look. One that's changing something is never cut off.
+  private static var looking: [ObjectIdentifier: Process] = [:]
+  private static let lock = NSLock()
+
+  /// Quitting: nobody is waiting for these answers any more.
+  static func stopLooking() {
+    lock.lock()
+    defer { lock.unlock() }
+    for process in looking.values where process.isRunning { process.terminate() }
+  }
+
   private static func call(_ request: Request, _ onEvent: @escaping (Event) -> Void) async throws
     -> Data
   {
     let process = Process()
+    let changes = request.values["confirm"] != nil
+    if !changes { lock.withLock { looking[ObjectIdentifier(process)] = process } }
+    defer { if !changes { lock.withLock { looking[ObjectIdentifier(process)] = nil } } }
     let task = Task.detached(priority: .userInitiated) {
       try Task.checkCancellation()
       return try run(process, try request.data(), request.mode, onEvent)

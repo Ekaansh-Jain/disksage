@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 
 from . import (
+    __version__,
     classify,
     cli,
     config,
@@ -47,6 +48,10 @@ def app_info():
         },
         "CFBundleExecutable": "Epura",
         "CFBundlePackageType": "APPL",
+        "CFBundleShortVersionString": __version__,
+        "CFBundleVersion": __version__,
+        "LSApplicationCategoryType": "public.app-category.utilities",
+        "NSHumanReadableCopyright": "MIT License. Made by Ekaansh Jain.",
         "LSMinimumSystemVersion": "13.0",
         "Automatic": True,  # this app understands --automatic (see automatic.program)
     }

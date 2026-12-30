@@ -66,18 +66,26 @@ extension Color {
       })
   }
 
-  static let freed = Color(light: 0x00A182, dark: 0x12B796)
+  static let freed = Color(light: 0x00A182, dark: 0x45C9A8)
   static let grew = Color(light: 0xF47230, dark: 0xF0793A)
 
   // What the colors say on every screen: go ahead, look first, not for removal.
   static let safe = freed
-  static let look = Color(light: 0xB87A00, dark: 0xE0A01F)
+  static let look = Color(light: 0xB87A00, dark: 0xE3A93C)
   static let kept = Color(light: 0xB4B4BA, dark: 0x6A6A70)
 
-  static let page = Color(light: 0xF5F5F7, dark: 0x1C1C1E)
-  static let card = Color(light: 0xFFFFFF, dark: 0x28282B)
-  static let raised = Color(light: 0xEDEDF1, dark: 0x343438)
-  static let edge = Color(light: 0xE2E2E7, dark: 0x343438)
+  static let page = Color(light: 0xF5F5F7, dark: 0x17181B)
+  static let card = Color(light: 0xFFFFFF, dark: 0x212226)
+  static let raised = Color(light: 0xEDEDF1, dark: 0x2E3035)
+  static let edge = Color(light: 0xE2E2E7, dark: 0x303238)
+}
+
+/// The few text sizes every screen shares.
+extension Font {
+  static let words = Font.system(size: 14)  // what everything is, unless it says otherwise
+  static let note = Font.system(size: 12.5)
+  static let heading = Font.system(size: 15, weight: .semibold)
+  static let lead = Font.system(size: 28, weight: .bold)  // the line a screen opens with
 }
 
 extension Kind {
@@ -264,9 +272,49 @@ struct Rolling: View {
 extension View {
   /// The raised surface everything sits on, the way System Settings draws it.
   func card() -> some View {
-    background(Color.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    background(Color.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
       .overlay(
-        RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.edge))
+        RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.edge))
+  }
+}
+
+/// The one way Epura draws a list: a card, and a line between its rows.
+struct Rows<Item: Identifiable, Line: View, Last: View>: View {
+  let items: [Item]
+  @ViewBuilder let line: (Item) -> Line
+  @ViewBuilder let last: Last  // under the rows, with its own Rule
+  var body: some View {
+    LazyVStack(spacing: 0) {
+      ForEach(items) { item in
+        if item.id != items.first?.id { Rule() }
+        line(item)
+      }
+      last
+    }.listed()
+  }
+}
+
+extension Rows where Last == EmptyView {
+  init(_ items: [Item], @ViewBuilder line: @escaping (Item) -> Line) {
+    self.init(items: items, line: line) { EmptyView() }
+  }
+}
+
+/// The line between two rows. It stops short of the card's edges.
+struct Rule: View {
+  var body: some View { Divider().padding(.horizontal, 14) }
+}
+
+extension View {
+  /// Rows in a card. What lights up under the pointer keeps to its corners.
+  func listed() -> some View {
+    clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).card()
+  }
+
+  /// The room around a row in a list, the same on every screen.
+  func inRow() -> some View {
+    padding(.horizontal, 14).padding(.vertical, 9).frame(minHeight: 52)
+      .contentShape(Rectangle())
   }
 }
 
@@ -293,6 +341,83 @@ extension EnvironmentValues {
   }
 }
 
+/// How anything you can point at answers: a little stronger under the pointer,
+/// stronger still when pressed.
+private struct Tint: ViewModifier {
+  let radius, inset: CGFloat
+  let pressed, lit, over: Bool
+  func body(content: Content) -> some View {
+    content.overlay(
+      // Only wider than the row, never taller, or it would lie over the next one.
+      RoundedRectangle(cornerRadius: radius, style: .continuous)
+        .fill(Color.primary.opacity(pressed ? 0.15 : lit ? 0.12 : over ? 0.075 : 0))
+        .padding(.horizontal, -inset).allowsHitTesting(false)
+    ).animation(.easeOut(duration: 0.12), value: over)
+  }
+}
+
+private struct Hovers: ViewModifier {
+  let radius, inset: CGFloat
+  @State private var over = false
+  func body(content: Content) -> some View {
+    content.contentShape(Rectangle())
+      .modifier(Tint(radius: radius, inset: inset, pressed: false, lit: false, over: over))
+      .onHover { over = $0 }
+  }
+}
+
+extension View {
+  /// The same answer, for a row that keeps track of the pointer itself. Not a plain
+  /// background: in a list's card, that takes on the card's round corners.
+  func lit(_ open: Bool = false, over: Bool) -> some View {
+    modifier(Tint(radius: 0, inset: 0, pressed: false, lit: open, over: over))
+  }
+
+  /// A row that isn't one big button itself, but holds some.
+  func hovers(radius: CGFloat = 0, inset: CGFloat = 0) -> some View {
+    modifier(Hovers(radius: radius, inset: inset))
+  }
+}
+
+/// A card or a row you can click. It brings its own look; this makes it answer.
+struct Lit: ButtonStyle {
+  var radius: CGFloat = 14
+  var inset: CGFloat = 0
+  var lit = false  // the one that's open
+  func makeBody(configuration: Configuration) -> some View {
+    Look(style: self, pressed: configuration.isPressed) { configuration.label }
+  }
+  private struct Look<Label: View>: View {
+    let style: Lit
+    let pressed: Bool
+    @ViewBuilder let label: Label
+    @State private var over = false
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+      label.modifier(
+        Tint(
+          radius: style.radius, inset: style.inset, pressed: pressed && enabled, lit: style.lit,
+          over: over && enabled)
+      ).onHover { over = $0 }
+    }
+  }
+}
+
+/// Words you can click, in a line of others.
+struct Words: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    Look(pressed: configuration.isPressed) { configuration.label }
+  }
+  private struct Look<Label: View>: View {
+    let pressed: Bool
+    @ViewBuilder let label: Label
+    @State private var over = false
+    var body: some View {
+      label.underline(over).opacity(pressed ? 0.6 : 1).contentShape(Rectangle()).onHover { over = $0 }
+    }
+  }
+}
+
 /// A button you can see. The system's grey one nearly vanishes on a dark window.
 struct Raised: ButtonStyle {
   @Environment(\.isEnabled) private var enabled
@@ -308,9 +433,37 @@ struct Raised: ButtonStyle {
     var body: some View {
       label.fontWeight(.medium).lineLimit(1).fixedSize()
         .padding(.horizontal, 13).padding(.vertical, 5.5)
-        .background(Color.primary.opacity(pressed ? 0.24 : over ? 0.18 : 0.12), in: Capsule())
+        .background(Color.primary.opacity(pressed ? 0.3 : over && enabled ? 0.22 : 0.12), in: Capsule())
         .contentShape(Capsule()).opacity(enabled ? 1 : 0.4)
         .onHover { over = $0 }.animation(.easeOut(duration: 0.12), value: over)
     }
+  }
+}
+
+/// The one blue button on a screen: what most people came to do.
+struct Prominent: ButtonStyle {
+  var small = false  // beside other buttons, as in a sheet
+  var color = Color.accentColor
+  @Environment(\.isEnabled) private var enabled
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label.fontWeight(.semibold).lineLimit(1).fixedSize().monospacedDigit()
+      .padding(.horizontal, small ? 16 : 20).padding(.vertical, small ? 5.5 : 10)
+      .foregroundStyle(.white)
+      .modifier(Blue(pressed: configuration.isPressed && enabled, enabled: enabled, color: color))
+  }
+}
+
+/// The accent color as a button's surface, darker under the pointer.
+struct Blue: ViewModifier {
+  let pressed, enabled: Bool
+  var color = Color.accentColor
+  @State private var over = false
+  func body(content: Content) -> some View {
+    content.background {
+      Capsule().fill(color)
+        .overlay(Capsule().fill(Color.black.opacity(pressed ? 0.28 : over && enabled ? 0.15 : 0)))
+    }
+    .contentShape(Capsule()).opacity(enabled ? 1 : 0.4)
+    .onHover { over = $0 }.animation(.easeOut(duration: 0.12), value: over)
   }
 }

@@ -130,7 +130,7 @@ def test_dedupe_packages_clones_and_a_second_run_finds_nothing(monkeypatch, caps
     a, b = _two_envs(data)
     monkeypatch.setattr("builtins.input", lambda *x: "yes")
     assert cli.main(["dedupe", "--packages", "--root", os.path.join(HOME, "Projects")]) == 0
-    assert "Cloned 1 file" in capsys.readouterr().out
+    assert "Stored 1 file once" in capsys.readouterr().out
     for p in (a, b):
         with open(p, "rb") as f:
             assert f.read() == data

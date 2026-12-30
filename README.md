@@ -4,35 +4,35 @@
 
 epura finds what fills a developer's Mac: the same model downloaded by Ollama, LM Studio and Hugging Face, virtualenvs and `node_modules` from projects you haven't opened in months, and Xcode and Docker leftovers. It explains every item, deletes only caches that rebuild themselves, and sends your files to the Trash.
 
-**[Download Epura for Mac](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.8.0/Epura-0.8.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 18 MB
+**[Download Epura for Mac](https://github.com/Ekaansh-Jain/epura/releases/download/macos-0.9.0/Epura-0.9.0-arm64.dmg)** · Apple silicon · macOS 13 or later · 19 MB
 
-<p align="center"><img src="demo/scan.svg" alt="epura scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/Ekaansh-Jain/epura/main/demo/scan.svg" alt="epura scan: caches, a model stored by three apps, and old project folders, grouped by what deleting them costs" width="760"></p>
 
 ## Install
 
 ### Standalone Mac app
 
-1. [Download the DMG](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.8.0/Epura-0.8.0-arm64.dmg) on a Mac with Apple silicon.
+1. [Download the DMG](https://github.com/Ekaansh-Jain/epura/releases/download/macos-0.9.0/Epura-0.9.0-arm64.dmg) on a Mac with Apple silicon.
 2. Open the disk image and drag **Epura** into **Applications**.
 3. Eject the disk image and open **Epura** from Applications.
 
 The app includes everything needed for a local scan. No Python or Terminal setup is required. Integrations such as Docker require the corresponding tool.
 
-**First launch** — This build is ad-hoc signed and hasn't been notarized by Apple. If macOS can't verify the developer, confirm you downloaded it from [this release](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.8.0). Only if you trust the download, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports malware or damage.
+**First launch** — This build is ad-hoc signed and hasn't been notarized by Apple. If macOS can't verify the developer, confirm you downloaded it from [this release](https://github.com/Ekaansh-Jain/epura/releases/tag/macos-0.9.0). Only if you trust the download, follow [Apple’s instructions](https://support.apple.com/en-us/102445) under **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports malware or damage.
 
-[Release notes](https://github.com/Ekaansh-Jain/disksage/releases/tag/macos-0.8.0) · [SHA-256 checksum](https://github.com/Ekaansh-Jain/disksage/releases/download/macos-0.8.0/Epura-0.8.0-arm64.dmg.sha256)
+[Release notes](https://github.com/Ekaansh-Jain/epura/releases/tag/macos-0.9.0) · [SHA-256 checksum](https://github.com/Ekaansh-Jain/epura/releases/download/macos-0.9.0/Epura-0.9.0-arm64.dmg.sha256)
 
 ### Command line
 
-The optional CLI is also included at `/Applications/Epura.app/Contents/Helpers/EpuraEngine.app/Contents/MacOS/epura`. To install the standalone command in your shell with pipx, use Python 3.10 or newer on macOS.
-
 ```bash
-pipx install git+https://github.com/Ekaansh-Jain/disksage
+pip install epura
 ```
 
-Or run it once without installing anything: `uvx --from git+https://github.com/Ekaansh-Jain/disksage epura`.
+It needs Python 3.10 or newer on macOS. If pip says your Python is managed by Homebrew, use `pipx install epura`. To run it once without installing anything, use `uvx epura`.
 
-epura was called disksage until version 0.6. The `disksage` packages on PyPI and Homebrew are that older version. Your settings, ignore list and history carry over the first time epura runs.
+The Mac app has the command inside it too: `/Applications/Epura.app/Contents/Helpers/EpuraEngine.app/Contents/MacOS/epura`.
+
+epura was called disksage until version 0.6. `pip install -U disksage` moves you to epura. Your settings, ignore list and history carry over the first time epura runs.
 
 ## Mac app
 
@@ -44,7 +44,8 @@ Overview shows what fills the disk and what you can do about it, and each screen
 
 | In the app | What you can do |
 | --- | --- |
-| Overview (⌘1) | See the disk by kind, how much each way of making room would free, free space over time and which folders grew. |
+| Overview (⌘1) | **Storage**: the disk by kind, how much each way of making room would free, free space over time and which folders grew. **Memory**, **Heat** and **Battery**: the last hour, what is behind it, and a button to do something about it. |
+| Memory (⌘U, from Overview) | See which apps hold your memory. **Park** quits one you aren't using and **Bring Back** reopens it. Nothing is forced, and apps in use are left alone. |
 | Disk Map (⌘2) | Explore folders as rings. Click to go in, click the center to go back, right-click to show in Finder. It opens with the last scan and updates behind it. |
 | **Make Room** | |
 | Clean Up (⌘3) | Go through what is safe to remove, what to check first and what isn't touched. Drag **Make room for** to pick the least painful items for a target. Take large files you haven't opened for a month off this Mac when iCloud has them. **Ask AI what these are** explains unknown folders. |
@@ -65,26 +66,36 @@ The app never removes anything from synced folders, including build files that t
 
 ## Use
 
-Run `epura`. It scans, shows what you can free grouped by what it costs you, and asks whether to clean now:
+The terminal is for storage: everything the app can clean, from one command. Run `epura`. It scans, says how much can go safely, and lets you choose:
 
 ```text
-Free up to ≈1.7 GB on this Mac · 13.5 GB free now
+  53.2 GB can go safely  19.0 GB free of 494.0 GB
 
-    430.0 MB  nothing lost           3 caches that rebuild themselves
-   ≈600.0 MB  nothing deleted        1 model stored by more than one app · epura dedupe
-    400.0 MB  rebuild if needed      2 folders in 2 projects untouched for 30+ days
-    300.0 MB  re-download if needed  the local models themselves · epura models
+  Safe to remove
+  Caches                       21.0 GB   9 items, apps make these again
+  Extra copies of AI models    26.0 GB   2 items, nothing is deleted: epura dedupe
+  Old project build files       6.2 GB   3 items, your next build makes them
 
-Biggest items
-    300.0 MB  Ollama models             ~/.ollama/models
-    260.0 MB  Python virtualenv         ~/Projects/ml-experiments/.venv · 9 months ago
-    140.0 MB  Node modules              ~/Projects/old-react-app/node_modules · 9 months ago
-    …
+  Check first
+  AI models                    19.0 GB   4 items, you'd download them again
+  Left by removed apps          3.7 GB   2 items, may hold settings or saves
 
-Pick what to clean? You choose each item, and nothing is removed until you type 'yes'. [Y/n]
+  Enter  choose what to clean
+  s      clean just the safe ones: 12 items, 27.2 GB
+  q      stop here
 ```
 
-Press Enter for a checklist with the same groups. Each item is marked CACHE (rebuilds itself), COPY (an extra copy), CHECK (look before you tick it) or KEEP (never touched). Only the things that cost you nothing to rebuild start ticked, and nothing changes until you type `yes`.
+Enter opens a checklist with the same groups. What's safe starts ticked, and the bottom of the screen says what the highlighted item is and what happens to it. Then you see the whole list once more, and nothing changes until you type `yes`.
+
+| Key | In the checklist |
+| --- | --- |
+| Space | Tick or untick. On a heading, everything under it. |
+| ↑ ↓ | Move, or `j` and `k` |
+| `a` | Tick everything, or nothing |
+| `/` | Find by name or folder |
+| `o` | Show it in Finder |
+| Enter | Go on, with a last look before anything happens |
+| Esc | Leave without changing anything |
 
 ```bash
 epura            # scan, see what can be freed, then choose what to clean
@@ -129,20 +140,21 @@ echo 'eval "$(epura completion zsh)"' >> ~/.zshrc
 
 ## Need space for something?
 
-`epura need 30GB` builds the cheapest plan to get to 30 GB free and stops as soon as it gets there:
+`epura need 41GB` builds the cheapest plan to get to 41 GB free and stops as soon as it gets there:
 
 ```text
-You want 75.0 GB free and have 60.0 GB: 15.0 GB to find.
+  22.0 GB to find  you have 19.0 GB free and want 41.0 GB
 
-The cheapest way there
-  1.    1.8 GB  caches that rebuild themselves  · nothing lost
-  2.    1.2 GB  old language versions and device support files  · reinstall if a project needs it
-                744.9 MB  ~/.pyenv/versions/3.10.13
-  3.    2.7 GB  rebuildable folders in projects you work on  · rebuild next time you work on it
-  4.    4.9 GB  local AI models  · download again to use
+  The cheapest way there
+  1.   21.0 GB  Caches that rebuild themselves  nothing lost
+                   8.4 GB  ~/Library/Developer/Xcode/DerivedData
+                   3.1 GB  ~/Library/Caches/Homebrew
+                   2.3 GB  ~/.npm/_cacache
+                          and 6 more items
+  2.    1.3 GB  Old project build files  rebuild if needed
+                   1.3 GB  ~/code/game-jam/target
 
-That frees 10.6 GB, for 70.5 GB free.
-It's 4.5 GB short of 75.0 GB. For the rest, look at `epura why`, `epura docker`, …
+  That frees 22.3 GB, for 41.3 GB free.
 ```
 
 The order is: what's already in the Trash, caches, extra copies of files, rebuildable folders in projects you haven't touched for a month, old language versions, rebuildable folders in projects you're working on, and local models. Within a step, if one item covers what's left it takes the smallest such item, so a 1 GB gap never costs a 20 GB folder. Your own files, AI guesses and anything git tracks never go into a plan. You see the full list and type `yes`, like `clean`.
@@ -152,13 +164,13 @@ The order is: what's already in the Trash, caches, extra copies of files, rebuil
 `epura projects` lists every project folder with what it costs and what you can safely do about it:
 
 ```text
-41 projects · 10.7 GB · 4.5 GB rebuilds itself
+  25.0 GB in 5 projects  14.0 GB of it rebuilds itself
 
-  project                        size   rebuilds  touched        git
-  ml-experiments               2.4 GB     2.8 MB  2 months ago   not in git: .env, checkpoints/…
-  api-server                   1.8 GB     1.8 GB  3 days ago     not in git: .env
-  old-react-app              643.5 MB   410.2 MB  14 months ago  all pushed  → can archive
-  thesis-code                193.7 MB    25.4 MB  39 days ago    1 uncommitted · 3 unpushed
+  Project            Size   Rebuilds  Worked on      Git
+  recipes          9.0 GB     6.1 GB  5 months ago   all pushed  → can archive
+  photo-sorter     7.0 GB     3.4 GB  1 year ago     all pushed  → can archive
+  weather-app      5.0 GB     1.9 GB  7 months ago   not in git: .env
+  tiny-engine      3.1 GB     2.2 GB  3 months ago   1 uncommitted · 3 unpushed
 ```
 
 epura looks in every folder of your home folder, whatever it's called, except `~/Library`, `~/Applications` and hidden folders. SDKs and package managers kept there (Flutter, Homebrew, conda, the Android SDK) aren't listed as projects. If macOS keeps epura out of a folder, the app says so. `epura projects --everywhere`, or the switches in the app's settings, also look in hidden folders (Git repositories only), apps' own folders and external drives. What's found there is only shown: epura never removes anything from those places. A project whose files are partly in iCloud says so, and epura never downloads them to look.
@@ -176,15 +188,15 @@ Folders with everyday names (`bin`, `vendor`, `Library`) are build output only w
 `epura grew` measures the same places as `why`, one folder deeper, and compares with the last snapshot:
 
 ```text
-Since Dec 3, 10:00 (7 days): free space went down by 14.2 GB
+  Free space went down by 14.2 GB  since Dec 3, 10:00 (7 days)
 
-Grew
+  Grew
      +3.0 GB  ~/Library/Developer/Xcode/DerivedData  · Xcode DerivedData
      +1.6 GB  ~/Downloads
-   +917.7 MB  ~/Library/Caches/com.brave.Browser  · App cache
+   +917.7 MB  ~/Library/Caches/com.example.music  · App cache
 
-     +8.6 GB  in places epura can't measure: other apps' private data, Docker's disk,
-              snapshots and macOS itself
+      8.6 GB  more in places epura can't measure: other apps' private data, Docker's
+              disk, snapshots and macOS itself
 ```
 
 The first run saves a baseline. The monthly reminder (`epura watch --install`) takes a snapshot on each run and names the folder that grew most. `--since 7d` compares with a snapshot at least a week old. It only reads.
@@ -211,29 +223,62 @@ Each virtualenv keeps its own torch, and each `node_modules` its own copy of the
 
 `epura compress` stores Pythons, conda, Homebrew packages, editor extensions, SDKs and apps compressed on disk, the way macOS stores its own apps. Nothing is deleted and nothing changes for whatever uses them: every file keeps its name, place, bytes, permissions and dates, and macOS unpacks it as it's read. They take 30–55% less space.
 
-```
-$ epura compress --dry-run
-Compressing these would free about 7.6 GB, and nothing is deleted:
-     2.1 GB  of    3.4 GB  pyenv's Pythons          ~/.pyenv/versions
-     1.8 GB  of    2.9 GB  conda                    /opt/anaconda3
-     1.2 GB  of    2.1 GB  Homebrew packages        /opt/homebrew/Cellar
-   637.7 MB  of    1.1 GB  VS Code extensions       ~/.vscode/extensions
-   …
-  Left out: Firefox (open now), Google Chrome (open now). Quit an app to include it.
+```text
+  About 8.0 GB can go safely  the same files, stored smaller
+
+     3.3 GB  Apps                     of 7.2 GB, /Applications
+     1.8 GB  Rust toolchains          of 3.4 GB, ~/.rustup/toolchains
+     1.2 GB  Homebrew packages        of 2.9 GB, /opt/homebrew/Cellar
+   900.0 MB  Command line tools       of 1.8 GB, /Library/Developer
+   800.0 MB  conda                    of 2.1 GB, /opt/anaconda3
+
+  Left out: Browser (open now). Quit an app to include it.
 ```
 
 Each file is copied compressed beside itself, checked byte for byte against the original, and swapped in with one rename, so a path always holds a whole file. It leaves alone what's written to (databases, disk images, logs), what's already compressed (archives, media, models), files changed in the last day, files with hard links or that aren't yours, apps that are open, and anything synced to iCloud Drive, where a rewritten file is uploaded again. Name folders to do just those (`epura compress ~/code/app/.venv`). A file that's written to later, by an update or `pip install`, is stored plain again, so run it now and then. `epura compress --undo PATH` stores a folder's files plain again.
+
+## Memory: park an app
+
+macOS already compresses memory you aren't using, then moves it to disk. It can't give it back, because an app keeps its memory until it quits. In the Mac app, Memory (⌘U) shows what each app holds, with its helpers counted in, and offers the ones you aren't using. **Park** quits them, one or several, and **Bring Back** reopens them.
+
+- **It never forces an app to quit.** Parking sends the same request as the app's own Quit. If the app asks about unsaved work, or stays open, Epura leaves it alone.
+- **What it can't check, it doesn't park.** Apps playing or recording sound, keeping the Mac awake, busy, running other programs (a shell, a dev server), or hosting Epura itself are refused, and so are terminals, virtual machines, call apps and apps that run agents. Everything is checked again just before the quit.
+- **Tabs have to come back.** Firefox can be parked only with *Open previous windows and tabs* on, and Chrome only with one profile open. Those are the cases tested to restore every tab. Other browsers are refused until they've been tested. Private windows don't come back, so close or save them first.
+- **Reopen browsers with Bring Back, not from the Dock.** Chrome only restores its tabs when Epura opens it.
+- **Other apps** are never suggested. You can still choose one, and save your work first: it reopens, but maybe not where you left off.
+
+"Gives back" is an estimate, and lower than what the app holds, because compressed memory takes less room than it's counted as.
+
+## Agents
+
+If you use Claude Code or Codex, the Mac app has a screen for them. It reads the logs they keep on your Mac, never their keys, and sends nothing anywhere.
+
+- **Who needs you.** Sessions waiting for your OK come first, then those at work, open or finished in the last two weeks. Codex doesn't write down that it's waiting, so only Claude Code can show that.
+- **What changed.** Each session's folder, line by line, and whether it's committed and pushed. Git doesn't record who made a change, so these are all the changes in that folder. Epura warns when two agents work in one folder.
+- **Keep what agents delete.** Off until you turn it on. It adds a hook to Claude Code's and Codex's settings that copies files before `rm`, `git clean`, `git reset --hard` and similar commands remove them. Put Back returns them for 7 days, up to 10 GB, and never over something newer. It sees shell commands only, not files a script deletes by itself, so it isn't a backup. Codex asks you to approve the hook once.
+- **Copies of projects.** Git worktrees agents made and left. Only one with everything committed and nobody working in it can go.
+
+## Heat and battery
+
+Overview shows the last hour of heat, memory and battery while the Mac app is open, and which app, agent or command is behind it. Nothing needs your password and nothing leaves your Mac.
+
+- **Who's behind it is an estimate**, from the processor energy macOS counts for each program and the time it keeps the graphics chip busy. On battery it's checked against what the whole Mac draws. Some of what macOS itself does can't be measured.
+- **Stop is only for test runs, builds and dev servers.** It asks first, then sends what Control-C sends, and asks once more if that's ignored. Nothing is forced, and installs, deploys, migrations, databases and agents have no Stop.
+- **The exact temperature isn't something every Mac tells.** Then you see macOS's own word for it. A Mac without a battery has no Battery.
 
 ## Downloads
 
 `epura downloads` lists the loose files in `~/Downloads`, with where each came from and when you last opened it, both from what macOS records:
 
 ```text
-346 loose files in ~/Downloads, 833.0 MB
-    44.0 MB    31  Exact copies
-   178.1 MB     3  Installers
-   610.8 MB   312  Everything else
-  31 folder(s) left alone: they may be projects or apps you unzipped.
+  55 loose files in ~/Downloads  3.4 GB
+
+  Duplicates                    1.1 GB   4 files
+  Used installers               1.3 GB   3 files
+  Unfinished                  300.0 MB   2 files
+  Everything else             700.0 MB   46 files
+
+  14 of the rest were last opened or downloaded 3+ months ago.
 ```
 
 Exact copies (the contents match a file that stays), installers for apps you already have, and downloads that never finished (Safari's included) start ticked. When identical files are found, the one with the tidier name stays (`notes.pdf`, not `notes (1).pdf` or `notes copy.pdf`). Everything else is listed least recently used first, unticked, for you to pick. It all goes to the Trash.

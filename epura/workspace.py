@@ -17,6 +17,7 @@ from functools import partial
 from pathlib import Path
 
 from . import (
+    agents,
     apps,
     automatic,
     classify,
@@ -33,10 +34,12 @@ from . import (
     kinds,
     leftovers,
     llm,
+    macapps,
     models,
     need,
     offload,
     packages,
+    park,
     projects,
     rules,
     safety,
@@ -45,6 +48,7 @@ from . import (
     tools,
     watch,
 )
+from . import keep as safekeeping
 from .classify import human, tilde
 
 SNAPSHOT_EVERY = 6 * 3600
@@ -246,6 +250,9 @@ class Plan:
             "automatic",
             "history",
             "restore",
+            "memory",
+            "agents",
+            "keeping",
         }:
             result += f" Free space increased by {human(delta)}."
         return {
@@ -1241,6 +1248,131 @@ class Plan:
                 part=info.items or 0,
             )
 
+    def memory(self):
+        """What each open app holds, which can be parked, and which are."""
+        shelf = park.shelf()
+        for entry in shelf:
+            self.add(
+                entry.name,
+                path=entry.path,
+                group="Parked",
+                action="Bring back",
+                fn=partial(self.parked, park.unpark, entry),
+                extra=entry.when,
+                when=entry.when,
+                part=entry.held,
+                step="parked",
+            )
+        if self.selected and self.selected <= self.actions.keys():
+            return
+        # Right before parking, park.park() does every check again and says which
+        # one fails. So here an app only has to be the one that was reviewed.
+        for c in park.look(0 if self.selected else None):
+            about = dict(
+                size=c.ram,
+                path=c.app.path,
+                group="App",
+                part=c.held,
+                tag="suggested" if c.suggested else "",
+            )
+            reviewed = (c.returns,) if not c.blocked else (True, False)
+            if c.blocked and not self.selected:
+                self.add(c.app.name, blocked=c.blocked, step="left", **about)
+                continue
+            for returns in reviewed:
+                self.add(
+                    c.app.name,
+                    c.note,
+                    action="Park",
+                    fn=partial(self.parked, park.park, c),
+                    extra=[c.app.pid, c.started, returns],
+                    step="returns" if returns else "fresh",
+                    **about,
+                )
+        now = macapps.memory()
+        self.summary = json.dumps(
+            dict(total=now.total, used=now.used, swap=now.swap, pressure=now.pressure)
+        )
+
+    # ---- agents ----
+
+    def agent_list(self):
+        """Every session of the last two weeks, and what agents deleted."""
+        found = [] if self.selected else agents.sessions()
+        for k in safekeeping.tidy():
+            taken = k.kind == "deleted" and os.path.lexists(k.path)
+            self.add(
+                os.path.basename(k.path),
+                tilde(os.path.dirname(k.path)) if k.kind == "deleted" else tilde(k.path),
+                k.size,
+                k.path,
+                "Kept",
+                "Put back",
+                partial(self.agent_put_back, k),
+                extra=k.id,
+                blocked="Something else is there now" if taken else "",
+                when=k.when,
+                part=k.count,
+                step=k.kind,
+                tag=k.tool,
+                parent=k.session,
+            )
+        self.summary = json.dumps(dict(
+            sessions=[dict(
+                id=s.id, tool=s.tool, by=agents.NAMES[s.tool], title=s.title, folder=s.folder,
+                root=s.root, project=s.project, copy=s.copy, branch=s.branch, state=s.state,
+                since=s.since, started=s.started, pid=s.pid, why=s.why, shares=s.shares)
+                for s in found],
+            keeping=safekeeping.status(), days=safekeeping.DAYS))
+
+    def agent_put_back(self, kept):
+        before = kept.count
+        note = safekeeping.put_back(kept)
+        if not note or kept.count < before:
+            self.run.record("restored", kept.path, kept.size)
+        if note:
+            raise ValueError(note)
+
+    def agent_copies(self):
+        """Copies of projects that agents made: which can go, and why others stay."""
+        only = {os.path.realpath(p) for p in self.only} if self.only else None
+        measure = partial(desktop.native_sizes, stop=set(), progress=scan.ScanProgress())
+        for c in agents.copies(measure, only):
+            self.add(
+                c.name, c.branch, c.size, c.path, c.project, "Move to Trash",
+                partial(self.agent_copy_gone, c), blocked=c.blocked, when=c.used, tag=c.project)
+
+    def agent_copy_gone(self, copy):
+        # Looked at again just now, so nothing appeared in it since you agreed.
+        landed = safety.trash(copy.path)
+        self.run.record("trashed", copy.path, copy.size, "Project copy", trash_path=landed)
+
+    def agent(self):
+        """One session: what it did, or the lines it changed."""
+        session = agents.find(str(self.request.get("value") or ""))
+        if not session:
+            raise ValueError("That session isn’t there any more")
+        if self.mode == "agent":
+            self.summary = json.dumps(agents.details(session))
+        elif not session.root:
+            raise ValueError("Its folder isn’t in Git, so there’s nothing to compare with")
+        elif self.request.get("file"):
+            self.summary = json.dumps(agents.diff(session.root, str(self.request["file"])))
+        else:
+            self.summary = json.dumps(agents.changes(session.root))
+
+    def keeping(self):
+        """Keep what agents delete: on or off."""
+        on = self.request.get("on") is True
+        self.add("Keep what agents delete", action="Save", fn=partial(safekeeping.change, on), extra=on)
+
+    @staticmethod
+    def parked(change, what):
+        result = change(what)
+        if not result.parked:
+            name = what.name if isinstance(what, park.Parked) else what.app.name
+            raise ValueError(result.message.removeprefix(name + " ").removeprefix("is "))
+
     @staticmethod
     def empty():
         ok, message = safety.empty_trash()
@@ -1310,6 +1442,11 @@ HANDLERS = {
     "library": Plan.library,
     "grew": Plan.growth,
     "why": Plan.why,
+    "memory": Plan.memory,
+    "agents": Plan.agent_list,
+    "copies": Plan.agent_copies,
+    **dict.fromkeys(("agent", "changes"), Plan.agent),
+    "keeping": Plan.keeping,
 }
 
 

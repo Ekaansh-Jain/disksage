@@ -7,6 +7,7 @@ struct CleanUpScreen: View {
   @State private var goal: Double?
   @State private var asking = false
   @State private var group = "Caches"
+  @Environment(\.room) private var room
   @AppStorage(Defaults.ai) private var ai = false
   @AppStorage(Defaults.minimum) private var minimum = 20
   @AppStorage(Defaults.large) private var large = 200
@@ -87,12 +88,10 @@ struct CleanUpScreen: View {
         if !list.root.isEmpty { only }
         if !list.problem.isEmpty { trouble }
         if !list.notice.isEmpty { notice }
-        Divider()
         WithPane(shows: list.focused != nil) {
           if list.query.isEmpty {
             HStack(spacing: 0) {
-              sidebar(headings).frame(width: 268)
-              Divider()
+              sidebar(headings).frame(width: list.focused == nil ? max(290, min(340, room.width * 0.34)) : 290)
               items(headings.first { $0.id == group } ?? headings.first)
             }
           } else {
@@ -106,7 +105,6 @@ struct CleanUpScreen: View {
     .overlay(alignment: .bottom) {
       ActionBar(list: list, verb: "Clean Up") { confirming = $0 }
     }
-    .toolbar { Checking(list: list) }
     .asks($confirming) { items in
       let bytes = items.reduce(Int64(0)) { $0 + $1.size }
       let cloud = items.contains { $0.mode == "icloud" }
@@ -175,24 +173,25 @@ struct CleanUpScreen: View {
 
   private func sidebar(_ headings: [Heading]) -> some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 18) {
         ForEach([Self.easy, Self.look, Self.kept], id: \.self) { part in
           let groups = headings.filter { $0.part == part }
           if !groups.isEmpty {
-            Text(part).font(.callout.weight(.medium)).foregroundStyle(Self.color(part))
-              .padding(.horizontal, 12).padding(.top, 14).padding(.bottom, 4)
-            ForEach(groups) { heading in
-              GroupRow(
-                heading: heading, list: list, chosen: (current(headings)?.id == heading.id),
-                asks: heading.id == Self.others && !ai && unknown > 0
-              ) {
-                group = heading.id
-                list.focus = nil
+            VStack(alignment: .leading, spacing: 10) {
+              Title(part, color: Self.color(part))
+              Rows(groups) { heading in
+                GroupRow(
+                  heading: heading, list: list, chosen: (current(headings)?.id == heading.id),
+                  asks: heading.id == Self.others && !ai && unknown > 0
+                ) {
+                  group = heading.id
+                  list.focus = nil
+                }
               }
             }
           }
         }
-      }.padding(.horizontal, 12).padding(.bottom, 96)
+      }.padding(.leading, Room.edge).padding(.trailing, 10).padding(.top, 6).padding(.bottom, 96)
     }
   }
 
@@ -208,7 +207,7 @@ struct CleanUpScreen: View {
   @ViewBuilder private func items(_ heading: Heading?) -> some View {
     if let heading {
       ScrollView {
-        LazyVStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 10) {
           Title(heading.title) {
             if heading.id == Self.others {
               Button(ai ? "AI Settings" : "Ask AI What These Are") { asking = true }
@@ -219,12 +218,9 @@ struct CleanUpScreen: View {
               // The same folders, so nobody counts them twice.
               Button("See by Project") { app.go(.environments) }.buttonStyle(Raised())
             }
-          }.padding(.horizontal, 14).padding(.top, 16).padding(.bottom, 8)
-          ForEach(heading.rows) { row in
-            Divider().padding(.horizontal, 14)
-            Row(row: row, list: list, style: style)
           }
-        }.padding(.horizontal, 10).padding(.bottom, 96)
+          Rows(heading.rows) { Row(row: $0, list: list, style: style) }
+        }.padding(.leading, 10).padding(.trailing, Room.edge).padding(.top, 6).padding(.bottom, 96)
       }.id(heading.id)
     }
   }
@@ -236,12 +232,7 @@ struct CleanUpScreen: View {
         if !rows.isEmpty {
           VStack(alignment: .leading, spacing: 10) {
             Title(part)
-            VStack(spacing: 0) {
-              ForEach(rows) { row in
-                if row.id != rows.first?.id { Divider().padding(.horizontal, 14) }
-                Row(row: row, list: list, style: style)
-              }
-            }.card()
+            Rows(rows) { Row(row: $0, list: list, style: style) }
           }
         }
       }
@@ -266,20 +257,16 @@ private struct GroupRow: View {
       }
       VStack(alignment: .leading, spacing: 1) {
         HStack(spacing: 6) {
-          Text(heading.title).fontWeight(.medium)
+          Text(heading.title)
           Spacer(minLength: 0)
           Text(size(heading.size)).fontWeight(.semibold).monospacedDigit().fixedSize()
         }
-        Text(asks ? "Ask AI what these are" : heading.note).font(.callout)
+        Text(asks ? "Ask AI what these are" : heading.note).font(.note)
           .foregroundStyle(asks ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
       }.lineLimit(1)
     }
-    .padding(.horizontal, 12).padding(.vertical, 7)
-    .background(
-      chosen ? Color.primary.opacity(0.13) : over ? Color.primary.opacity(0.05) : .clear,
-      in: RoundedRectangle(cornerRadius: 9)
-    )
-    .contentShape(Rectangle()).onHover { over = $0 }.onTapGesture(perform: open)
+    .inRow().lit(chosen, over: over)
+    .onHover { over = $0 }.onTapGesture(perform: open)
     .accessibilityElement(children: .contain).accessibilityAction(named: "Open", open)
   }
 }
@@ -303,7 +290,8 @@ struct AskSheet: View {
         Button("Done") {
           dismiss()
           if ai || before { done() }
-        }.keyboardShortcut(.defaultAction).controlSize(.large)
+        }.keyboardShortcut(.defaultAction)
+          .buttonStyle(Prominent(small: true))
       }.padding([.horizontal, .bottom], 22)
     }.frame(width: 480).onAppear { before = ai }
   }

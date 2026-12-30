@@ -12,12 +12,19 @@ struct DownloadsScreen: View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
         door(
-          true, "Sort Into Folders", "folder.fill",
-          info.map { $0.waiting > 0 ? "\(plural($0.waiting, "file")) to sort" : "All sorted" }
-            ?? "Looking")
+          true, "Sort Into Folders",
+          [
+            info.map { $0.waiting > 0 ? "\(plural($0.waiting, "file")) to sort" : "All sorted" }
+              ?? "Looking"
+          ])
         door(
-          false, "Clear Out", "trash.fill",
-          spare > 0 ? "\(size(spare)) you don’t need" : "Move files to the Trash")
+          false, "Clear Out",
+          spare > 0
+            ? [
+              "\(size(spare)) of duplicates, old installers and more",
+              "\(size(spare)) you don’t need",
+            ]
+            : ["Duplicates, old installers and more", "Move files to the Trash"])
       }
       .frame(maxWidth: 1240).padding(.horizontal, Room.edge).padding(.top, 14)
       .padding(.bottom, 12)
@@ -29,21 +36,30 @@ struct DownloadsScreen: View {
     }
   }
 
-  private func door(_ sorts: Bool, _ title: String, _ symbol: String, _ note: String) -> some View {
+  private func door(_ sorts: Bool, _ title: String, _ notes: [String]) -> some View {
     let chosen = app.sortingShown == sorts
     return Button {
       withAnimation(.settle) { app.sortingShown = sorts }
     } label: {
       HStack(spacing: 14) {
-        Image(systemName: symbol).font(.title2).frame(width: 30)
-          .foregroundStyle(chosen ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
+        Group {
+          if sorts {
+            Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable()
+              .frame(width: 32, height: 32)
+          } else {
+            Image(systemName: "trash").font(.title2)
+              .foregroundStyle(chosen ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+          }
+        }.frame(width: 32)
         VStack(alignment: .leading, spacing: 2) {
-          Text(title).font(.title3.weight(.semibold))
-          Text(note).foregroundStyle(.secondary).monospacedDigit()
+          Text(title).font(.heading)
+          // The longest that fits.
+          ViewThatFits(in: .horizontal) { ForEach(notes, id: \.self) { Text($0) } }
+            .font(.note).foregroundStyle(.secondary).monospacedDigit()
         }.lineLimit(1)
         Spacer(minLength: 0)
       }
-      .padding(.horizontal, 18).padding(.vertical, 14)
+      .padding(.horizontal, 18).padding(.vertical, 12)
       .background(
         chosen ? Color.accentColor.opacity(0.24) : .card,
         in: RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -52,7 +68,7 @@ struct DownloadsScreen: View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
           .strokeBorder(chosen ? Color.accentColor : .edge, lineWidth: chosen ? 1.5 : 1)
       ).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+    }.buttonStyle(Lit()).accessibilityAddTraits(chosen ? .isSelected : [])
   }
 }
 
@@ -90,7 +106,7 @@ private struct FilesView: View {
     let recent = plain.filter { ($0.date ?? Date()) >= old }
     let past = plain.filter { ($0.date ?? Date()) < old }
     let first = [
-      pile("Extra copies", true, rows.filter { $0.tag == "copy" }),
+      pile("Duplicates", true, rows.filter { $0.tag == "copy" }),
       pile("Used installers", true, rows.filter { $0.tag == "installed" }),
       pile("Unfinished", true, rows.filter { $0.tag == "partial" }),
       pile("Not opened", true, past.filter { $0.step == "opened" }),
@@ -128,7 +144,6 @@ private struct FilesView: View {
     .overlay(alignment: .bottom) {
       ActionBar(list: list, noun: "file", verb: "Move to Trash") { confirming = $0 }
     }
-    .toolbar { Checking(list: list) }
     .asks($confirming) { items in
       Confirm(
         items: items, title: "Move \(plural(items.count, "file")) to the Trash?",
@@ -142,30 +157,33 @@ private struct FilesView: View {
   {
     if !piles.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
-        Text(title).font(.callout.weight(.medium)).foregroundStyle(color)
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 178), spacing: 10)], spacing: 10) {
+        Text(title).font(.note.weight(.medium)).foregroundStyle(color)
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 236), spacing: 10)], spacing: 10) {
           ForEach(piles) { item in
             let chosen = item.id == open?.id
             Button {
               withAnimation(.settle) { pile = item.id }
             } label: {
-              HStack(spacing: 10) {
-                RowIcon(path: item.rows[0].path, side: 26)
-                VStack(alignment: .leading, spacing: 1) {
+              HStack(spacing: 14) {
+                Heap(paths: item.rows.prefix(2).map(\.path), side: 38)
+                  .frame(width: 58, height: 44)
+                VStack(alignment: .leading, spacing: 2) {
                   Text(item.id).fontWeight(.medium)
-                  Text(item.note).font(.callout)
-                    .foregroundStyle(chosen ? AnyShapeStyle(.white.opacity(0.8)) : AnyShapeStyle(.secondary))
+                  Text(item.note).font(.note).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
                 Text(size(item.size)).fontWeight(.semibold).monospacedDigit().fixedSize()
               }
-              .lineLimit(1).padding(.horizontal, 12).padding(.vertical, 10)
-              .foregroundStyle(chosen ? .white : .primary)
+              .lineLimit(1).padding(.horizontal, 14).padding(.vertical, 12)
               .background(
-                chosen ? Color.accentColor : .card,
-                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                chosen ? Color.accentColor.opacity(0.24) : .card,
+                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+              )
+              .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                  .strokeBorder(chosen ? Color.accentColor : .edge, lineWidth: chosen ? 1.5 : 1)
               ).contentShape(Rectangle())
-            }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+            }.buttonStyle(Lit()).accessibilityAddTraits(chosen ? .isSelected : [])
           }
         }
       }
@@ -206,11 +224,11 @@ private struct FileTile: View {
     VStack(spacing: 5) {
       Preview(path: row.path).frame(height: 82).padding(.top, 14)
       Text(row.name).lineLimit(1).truncationMode(.middle).padding(.top, 5)
-      Text(size(row.size)).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+      Text(size(row.size)).font(.note).foregroundStyle(.secondary).monospacedDigit()
     }
     .padding(.horizontal, 8).padding(.bottom, 10).frame(maxWidth: .infinity)
     .background(
-      on ? Color.accentColor.opacity(0.24) : over ? Color.primary.opacity(0.06) : .clear,
+      on ? Color.accentColor.opacity(0.24) : over ? Color.primary.opacity(0.075) : .clear,
       in: RoundedRectangle(cornerRadius: 11, style: .continuous)
     )
     .overlay(
@@ -232,10 +250,13 @@ private struct FileTile: View {
     .onHover { over = $0 }
     .onTapGesture(count: 2) { preview = URL(fileURLWithPath: row.path) }
     .simultaneousGesture(
-      TapGesture().onEnded { if row.canSelect { list.toggle([row.id], !on) } })
+      TapGesture().onEnded { if row.canSelect { list.toggle([row.id], !on) } }
+    )
     .contextMenu { RowMenu(row: row, list: list, preview: $preview) }
     .quickLookPreview($preview)
-    .help([row.name, sentence(row.blocked.isEmpty ? row.detail : row.blocked)].joined(separator: "\n"))
+    .help(
+      [row.name, sentence(row.blocked.isEmpty ? row.detail : row.blocked)].joined(separator: "\n")
+    )
     .accessibilityElement(children: .contain)
   }
 }
@@ -263,6 +284,22 @@ private struct Preview: View {
         Self.seen.setObject(made.nsImage, forKey: path as NSString)
         image = made.nsImage
       }
+  }
+}
+
+/// A few files as a small loose pile, each with its own picture.
+private struct Heap: View {
+  let paths: [String]
+  let side: CGFloat
+  var body: some View {
+    let middle = Double(paths.count - 1) / 2
+    ZStack {
+      ForEach(Array(paths.enumerated()), id: \.element) { index, path in
+        let from = Double(index) - middle
+        Preview(path: path).frame(width: side, height: side)
+          .rotationEffect(.degrees(from * 9)).offset(x: from * side * 0.42, y: abs(from) * 2)
+      }
+    }.accessibilityHidden(true)
   }
 }
 
@@ -304,6 +341,7 @@ private struct SortingView: View {
   @State private var rolling = false
   @State private var problem = ""
   @State private var few = true
+  @Environment(\.room) private var room
 
   private static let kinds = [
     "PDF": "PDF files", "Document": "Word and text", "Slides": "Presentations",
@@ -333,8 +371,11 @@ private struct SortingView: View {
     ZStack {
       if let info {
         Page {
-          let trouble = [problem, list.problem, moves.problem, info.problems["sort"] ?? "", info.problems["run"] ?? ""]
-            .first { !$0.isEmpty }
+          let trouble = [
+            problem, list.problem, moves.problem, info.problems["sort"] ?? "",
+            info.problems["run"] ?? "",
+          ]
+          .first { !$0.isEmpty }
           if let trouble {
             Banner(title: "Sorting needs your help", note: trouble, button: "Open Settings") {
               openPrivacy("FilesAndFolders")
@@ -367,7 +408,6 @@ private struct SortingView: View {
         ActionBar(list: list, items: [], verb: "") { _ in }
       }
     }
-    .toolbar { Checking(list: list) }
     .sheet(item: $editing) { draft in
       RuleSheet(draft: draft) {
         list.load()
@@ -407,14 +447,17 @@ private struct SortingView: View {
         }
       } else if moves.first {
         VStack(alignment: .leading, spacing: 8) {
-          Text(info.waiting > 0 ? "\(plural(info.waiting, "file")) to sort" : "Looking at your files")
-            .font(.title.weight(.bold)).monospacedDigit()
+          Text(
+            info.waiting > 0 ? "\(plural(info.waiting, "file")) to sort" : "Looking at your files"
+          )
+          .font(.lead).monospacedDigit()
           SwiftUI.ProgressView().progressViewStyle(.linear).frame(maxWidth: 260)
         }
         Spacer()
       } else if ready > 0 {
+        if room.width >= 760 { Heap(paths: loose, side: 50).frame(width: 118, height: 62) }
         VStack(alignment: .leading, spacing: 4) {
-          Text("\(plural(ready, "file")) to sort").font(.title.weight(.bold)).monospacedDigit()
+          Text("\(plural(ready, "file")) to sort").font(.lead).monospacedDigit()
           Text("Into \(plural(into, "folder")) in Downloads. Nothing is deleted.")
             .foregroundStyle(.secondary)
         }
@@ -422,10 +465,8 @@ private struct SortingView: View {
         Button {
           moves.apply(moves.rows)
         } label: {
-          Text("Sort \(plural(ready, "File"))").font(.title3.weight(.semibold)).monospacedDigit()
-            .padding(.horizontal, 22).padding(.vertical, 11)
-            .foregroundStyle(.white).background(Color.accentColor, in: Capsule())
-        }.buttonStyle(.plain).keyboardShortcut(.return, modifiers: .command)
+          Text("Sort \(plural(ready, "File"))").font(.heading)
+        }.buttonStyle(Prominent()).keyboardShortcut(.return, modifiers: .command)
       } else {
         Image(systemName: "checkmark.circle.fill").font(.largeTitle).foregroundStyle(Color.safe)
         VStack(alignment: .leading, spacing: 4) {
@@ -436,6 +477,15 @@ private struct SortingView: View {
         Spacer()
       }
     }.padding(20)
+  }
+
+  /// One file of each kind for the picture, not four of the same.
+  private var loose: [String] {
+    var seen: Set<String> = []
+    let mixed = moves.rows.filter { seen.insert($0.group).inserted } + moves.rows
+    var paths: [String] = []
+    for row in mixed where paths.count < 4 && !paths.contains(row.path) { paths.append(row.path) }
+    return paths
   }
 
   /// Why something is still loose: it never says "all done" over files you can see.
@@ -453,7 +503,8 @@ private struct SortingView: View {
       Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable().frame(width: 28, height: 28)
       Text("\(plural(info.count, "file")) came from \(info.site)").fontWeight(.medium)
       Spacer()
-      Button("No Thanks") { rule(["op": "no thanks", "value": info.site]) }.buttonStyle(.link)
+      Button("No Thanks") { rule(["op": "no thanks", "value": info.site]) }
+        .buttonStyle(Words()).foregroundStyle(Color.accentColor)
       Button("Give Them a Folder") { editing = Draft(site: info.site) }.buttonStyle(Raised())
     }.padding(.horizontal, 20).padding(.vertical, 12).card()
   }
@@ -462,7 +513,7 @@ private struct SortingView: View {
     HStack(spacing: 14) {
       VStack(alignment: .leading, spacing: 2) {
         Text("Keep it sorted for me").fontWeight(.semibold)
-        Text("New downloads go to their folder by themselves").font(.callout)
+        Text("New downloads go to their folder by themselves").font(.note)
           .foregroundStyle(.secondary)
       }
       Spacer()
@@ -544,23 +595,22 @@ private struct SortingView: View {
     } label: {
       HStack(spacing: 11) {
         Image(nsImage: NSWorkspace.shared.icon(for: .folder)).resizable()
-          .frame(width: 34, height: 34).opacity(spot.off ? 0.4 : 1)
+          .frame(width: 40, height: 40).opacity(spot.off ? 0.4 : 1)
         VStack(alignment: .leading, spacing: 1) {
           Text((spot.folder as NSString).lastPathComponent).fontWeight(.medium)
-          Text(words(spot)).font(.callout).foregroundStyle(.secondary)
+          Text(words(spot)).font(.note).foregroundStyle(.secondary)
         }
         Spacer(minLength: 4)
         if spot.next > 0 {
-          Text("+\(spot.next.formatted())").font(.callout.weight(.semibold)).monospacedDigit()
-            .padding(.horizontal, 8).padding(.vertical, 2.5).foregroundStyle(.white)
-            .background(Color.accentColor, in: Capsule())
+          Text(plural(spot.next, "file")).monospacedDigit().foregroundStyle(Color.accentColor)
+            .help("Waiting to be sorted into this folder")
         } else if spot.files > 0 {
           Text(spot.files.formatted()).foregroundStyle(.secondary).monospacedDigit()
         }
-      }.lineLimit(1).padding(.horizontal, 13).padding(.vertical, 12).card()
+      }.lineLimit(1).padding(.horizontal, 14).padding(.vertical, 14).card()
         .contentShape(Rectangle())
     }
-    .buttonStyle(.plain).help(spot.folder + "\n" + words(spot))
+    .buttonStyle(Lit()).help(spot.folder + "\n" + words(spot))
     .popover(
       isPresented: Binding(get: { peek == spot.id }, set: { if !$0 { peek = "" } }),
       arrowEdge: .bottom
@@ -585,7 +635,7 @@ private struct SortingView: View {
   private func coming(_ spot: SortingInfo.Spot) -> some View {
     let root = NSHomeDirectory() + "/Downloads/"
     return VStack(alignment: .leading, spacing: 0) {
-      Text("Going to \((spot.folder as NSString).lastPathComponent)").font(.headline)
+      Text("Going to \((spot.folder as NSString).lastPathComponent)").font(.heading)
         .padding(.horizontal, 16).padding(.vertical, 12)
       Divider()
       ScrollView {
@@ -600,7 +650,8 @@ private struct SortingView: View {
             Text("and \((spot.next - spot.names.count).formatted()) more")
               .foregroundStyle(.secondary).padding(.vertical, 5)
           }
-        }.padding(.horizontal, 16).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(.horizontal, 16).padding(.vertical, 8).frame(
+          maxWidth: .infinity, alignment: .leading)
       }.frame(height: min(320, CGFloat(spot.names.count) * 30 + 18))
       if !spot.kind.isEmpty {
         Divider()
@@ -629,26 +680,29 @@ private struct SortingView: View {
         ).foregroundStyle(.secondary)
       }
       ForEach(shown, id: \.0) { day, rows in
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: 8) {
           HStack {
             Text(day < Date(timeIntervalSince1970: 86400) ? "Earlier" : Day.name(day))
-              .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+              .font(.note.weight(.medium)).foregroundStyle(.secondary)
             Spacer()
             let able = rows.filter(\.canSelect)
             if able.count > 0 {
-              Button("Undo This Day") { list.apply(able) }.buttonStyle(.link)
+              Button("Undo This Day") { list.apply(able) }
+                .buttonStyle(Words()).foregroundStyle(Color.accentColor)
                 .disabled(list.isMoving(able))
             }
-          }.padding(.horizontal, 14).padding(.vertical, 6)
-          ForEach(rows.prefix(few ? 12 : 1000)) { row in
-            Divider().padding(.horizontal, 14)
+          }
+          Rows(Array(rows.prefix(few ? 12 : 1000))) { row in
             Row(
               row: row, list: list,
               style: RowStyle(
                 title: { $0.name },
                 note: { row in
-                  let time = row.when > 0 ? row.date?.formatted(date: .omitted, time: .shortened) : nil
-                  let how = row.blocked.isEmpty ? (row.step == "auto" ? "Automatically" : "By you") : row.blocked
+                  let time =
+                    row.when > 0 ? row.date?.formatted(date: .omitted, time: .shortened) : nil
+                  let how =
+                    row.blocked.isEmpty
+                    ? (row.step == "auto" ? "Automatically" : "By you") : row.blocked
                   return [how, time].compactMap { $0 }.joined(separator: ", ")
                 }, amount: { _ in "" }), ticks: false,
               press: { if row.canSelect { reveal(row.path) } }
@@ -677,7 +731,15 @@ enum Day {
     words.dateStyle = .long
     return words
   }()
-  static func name(_ day: Date) -> String { words.string(from: day) }
+  static func name(_ day: Date) -> String {
+    let calendar = Calendar.current
+    if calendar.isDateInToday(day) || calendar.isDateInYesterday(day)
+      || !calendar.isDate(day, equalTo: Date(), toGranularity: .year)
+    {
+      return words.string(from: day)
+    }
+    return day.formatted(.dateTime.day().month(.wide))  // this year needs no saying
+  }
 }
 
 func openPrivacy(_ pane: String) {
@@ -763,8 +825,10 @@ private struct RuleSheet: View {
         }
       }.textFieldStyle(.roundedBorder)
       if !draft.value.isEmpty {
-        Text(fits.isEmpty ? "No files fit right now" : "\(plural(fits.count, "file")) fit right now")
-          .font(.callout.weight(.medium)).foregroundStyle(.secondary)
+        Text(
+          fits.isEmpty ? "No files fit right now" : "\(plural(fits.count, "file")) fit right now"
+        )
+        .font(.note.weight(.medium)).foregroundStyle(.secondary)
         VStack(spacing: 0) {
           ForEach(fits.prefix(4)) { row in
             Divider()
@@ -783,15 +847,17 @@ private struct RuleSheet: View {
       HStack(spacing: 10) {
         if !draft.rule.isEmpty {
           Button("Delete Rule") { change(["op": "remove", "id": draft.rule]) }
+            .buttonStyle(Raised())
         }
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+          .buttonStyle(Raised())
         Button("Save") {
           change([
             "op": "add", "id": draft.rule, "by": draft.by, "value": draft.value,
             "folder": draft.folder,
           ])
-        }.keyboardShortcut(.defaultAction)
+        }.keyboardShortcut(.defaultAction).buttonStyle(Prominent(small: true))
           .disabled(draft.value.isEmpty || draft.folder.isEmpty || working)
       }.controlSize(.large)
     }
@@ -844,7 +910,11 @@ private struct RollbackSheet: View {
     let dated = list.rows.filter { $0.when > 0 }
     let first = dated.compactMap(\.date).min() ?? today
     let span = min(
-      60, max(2, (calendar.dateComponents([.day], from: calendar.startOfDay(for: first), to: today).day ?? 0) + 1))
+      60,
+      max(
+        2,
+        (calendar.dateComponents([.day], from: calendar.startOfDay(for: first), to: today).day ?? 0)
+          + 1))
     let day = calendar.date(byAdding: .day, value: -Int(back), to: today) ?? today
     // "As it was on the 20th" is the end of the 20th.
     let end = calendar.date(byAdding: .day, value: 1, to: day) ?? today
@@ -881,7 +951,7 @@ private struct RollbackSheet: View {
               .formatted(.dateTime.day().month(.wide)))
           Spacer()
           Text("Yesterday")
-        }.font(.callout).foregroundStyle(.secondary)
+        }.font(.note).foregroundStyle(.secondary)
       }
       VStack(spacing: 0) {
         count("arrow.uturn.backward", "Go back to where they were", go.count)
@@ -894,10 +964,12 @@ private struct RollbackSheet: View {
         Text("Nothing is deleted").foregroundStyle(.secondary)
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+          .buttonStyle(Raised())
         Button("Go Back") {
           list.apply(go)
           dismiss()
-        }.keyboardShortcut(.defaultAction).disabled(go.isEmpty)
+        }.keyboardShortcut(.defaultAction).buttonStyle(Prominent(small: true))
+          .disabled(go.isEmpty)
       }.controlSize(.large)
     }.padding(22).frame(width: 440)
   }

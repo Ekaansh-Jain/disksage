@@ -11,11 +11,13 @@ struct CompressScreen: View {
   /// Compressed by Epura and not stored the normal way again since.
   private var already: [Finding] {
     var seen: Set<String> = []
-    return history.rows.filter { $0.mode == "history" && ["compressed", "expanded"].contains($0.step) }
-      .sorted { $0.when > $1.when }
-      .filter { seen.insert($0.path).inserted && $0.step == "compressed" }
-      // A tool that's gone since can't be stored any other way.
-      .filter { FileManager.default.fileExists(atPath: $0.path) }
+    return history.rows.filter {
+      $0.mode == "history" && ["compressed", "expanded"].contains($0.step)
+    }
+    .sorted { $0.when > $1.when }
+    .filter { seen.insert($0.path).inserted && $0.step == "compressed" }
+    // A tool that's gone since can't be stored any other way.
+    .filter { FileManager.default.fileExists(atPath: $0.path) }
   }
 
   var body: some View {
@@ -46,37 +48,34 @@ struct CompressScreen: View {
         }
         total(places)
         if !places.isEmpty {
-          VStack(spacing: 0) {
-            ForEach(places) { row in
-              if row.id != places.first?.id { Divider().padding(.horizontal, 14) }
-              Row(
-                row: row, list: list,
-                style: RowStyle(
-                  note: { row in
-                    // "Skipping Firefox" matters; its measured size is in the bar.
-                    return Self.skips(row.detail) ?? ((names[row.name]?.count ?? 0) > 1 ? short(row.path) : "")
-                  }, amount: { _ in "" }, lead: 210), press: { list.toggle([row.id], !list.chosen.contains(row.id)) }
-              ) {
-                Shrink(before: row.part, after: row.part - row.size, peak: peak)
-                  .frame(maxWidth: .infinity).frame(height: 12)
-                Text("\(size(row.part)) to \(size(row.part - row.size))")
-                  .foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-                  .frame(width: 140, alignment: .trailing)
-                Text("−" + size(row.size)).fontWeight(.semibold).foregroundStyle(Color.safe)
-                  .monospacedDigit().frame(width: 78, alignment: .trailing)
-              }
+          Rows(places) { row in
+            Row(
+              row: row, list: list,
+              style: RowStyle(
+                note: { row in
+                  // "Skipping Firefox" matters; its measured size is in the bar.
+                  return Self.skips(row.detail)
+                    ?? ((names[row.name]?.count ?? 0) > 1 ? short(row.path) : "")
+                }, amount: { _ in "" }, lead: 210),
+              press: { list.toggle([row.id], !list.chosen.contains(row.id)) }
+            ) {
+              Shrink(before: row.part, after: row.part - row.size, peak: peak)
+                .frame(maxWidth: .infinity).frame(height: 12)
+              Text("\(size(row.part)) to \(size(row.part - row.size))")
+                .foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                .frame(width: 140, alignment: .trailing)
+              Text("−" + size(row.size)).fontWeight(.semibold).foregroundStyle(Color.safe)
+                .monospacedDigit().frame(width: 78, alignment: .trailing)
             }
-          }.card()
+          }
         }
         if !copies.isEmpty { packages(copies) }
         if !already.isEmpty { done }
         if !small.isEmpty {
           DisclosureGroup("Already as small as they get", isExpanded: $all) {
-            VStack(spacing: 0) {
-              ForEach(small) { row in
-                Row(row: row, list: list, style: RowStyle(amount: { size($0.part) }), ticks: false)
-              }
-            }.padding(.top, 6)
+            Rows(small) { row in
+              Row(row: row, list: list, style: RowStyle(amount: { size($0.part) }), ticks: false)
+            }.padding(.top, 10)
           }.foregroundStyle(.secondary)
         }
       }
@@ -85,7 +84,6 @@ struct CompressScreen: View {
       ActionBar(list: list, noun: "place", verb: "Compress", suffix: " back") { confirming = $0 }
     }
     .toolbar {
-      Checking(list: list)
       ToolbarItem { Button("Choose Folder") { choose() } }
     }
     .asks($confirming) { items in
@@ -131,7 +129,7 @@ struct CompressScreen: View {
           Text(
             saved > 0
               ? "\(size(before)) becomes \(size(before - saved))" : "Everything is already small"
-          ).font(.system(size: 26, weight: .bold)).monospacedDigit()
+          ).font(.lead).monospacedDigit()
           Text("Every file stays and opens the same way.").foregroundStyle(.secondary)
         }
         Spacer()
@@ -155,38 +153,38 @@ struct CompressScreen: View {
         RowIcon(path: "/usr", side: 26)
         VStack(alignment: .leading, spacing: 2) {
           Text("\(plural(copies.count, "file")) in \(plural(homes.count, "folder"))")
-          Text("They share one copy, and each project still works").font(.callout)
+          Text("They share one copy, and each project still works").font(.note)
             .foregroundStyle(.secondary)
         }
         Spacer()
         Text("−" + size(able.reduce(0) { $0 + $1.size })).fontWeight(.semibold)
           .foregroundStyle(Color.safe).monospacedDigit()
-      }.padding(14).card()
+      }.inRow().hovers().listed()
     }
   }
 
   private var done: some View {
     VStack(alignment: .leading, spacing: 10) {
       Title("Compressed already")
-      VStack(spacing: 0) {
-        ForEach(already) { row in
-          if row.id != already.first?.id { Divider().padding(.horizontal, 14) }
-          Row(
-            row: row, list: history,
-            style: RowStyle(
-              title: { row in
-                // Before the two Applications folders had names of their own.
-                already.filter { $0.name == row.name }.count > 1
-                  ? "\(row.name) in \(short(row.path))" : row.name
-              },
-              note: { "Saves \(size($0.size)) since " + ($0.date?.formatted(.dateTime.day().month(.wide)) ?? "") },
-              amount: { _ in "" }), ticks: false, press: {}
-          ) {
-            Button("Make Normal Again") { expanding = row }.buttonStyle(Raised())
-              .disabled(app.expanding.contains(row.path) || list.applying)
-          }
+      Rows(already) { row in
+        Row(
+          row: row, list: history,
+          style: RowStyle(
+            title: { row in
+              // Before the two Applications folders had names of their own.
+              already.filter { $0.name == row.name }.count > 1
+                ? "\(row.name) in \(short(row.path))" : row.name
+            },
+            note: {
+              "Saves \(size($0.size)) since "
+                + ($0.date?.formatted(.dateTime.day().month(.wide)) ?? "")
+            },
+            amount: { _ in "" }), ticks: false, press: {}
+        ) {
+          Button("Make Normal Again") { expanding = row }.buttonStyle(Raised())
+            .disabled(app.expanding.contains(row.path) || list.applying)
         }
-      }.card()
+      }
     }
   }
 }

@@ -103,5 +103,6 @@ def test_leftovers_get_their_own_line_outside_the_headline(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_free_bytes", lambda: 5_000 * MB)
     cli._print_summary(cli.ScanResult(items=items), cli._console())
     out = " ".join(capsys.readouterr().out.split())
-    assert f"Free up to {cli.human(100 * MB)}" in out
-    assert "app is gone 1 folder no installed app uses: Kiro" in out
+    assert f"{cli.human(100 * MB)} can go safely" in out
+    assert out.index("Check first") < out.index(f"Left by removed apps {cli.human(900 * MB)}")
+    assert "Kiro (no app uses it)" in out

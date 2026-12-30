@@ -3,13 +3,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Place: String, CaseIterable, Identifiable {
-  case overview, map, cleanup, downloads, apps, compress
+  case overview, agents, map, memory, cleanup, downloads, apps, compress
   case models, environments, projects, tools, history
   var id: String { rawValue }
   var title: String {
     switch self {
     case .overview: return "Overview"
+    case .agents: return "Agents"
     case .map: return "Disk Map"
+    case .memory: return "Memory"
     case .cleanup: return "Clean Up"
     case .downloads: return "Downloads"
     case .apps: return "Apps"
@@ -24,7 +26,9 @@ enum Place: String, CaseIterable, Identifiable {
   var icon: String {
     switch self {
     case .overview: return "house"
+    case .agents: return "sparkles"
     case .map: return "chart.pie"
+    case .memory: return "cpu"
     case .cleanup: return "eraser"
     case .downloads: return "arrow.down.circle"
     case .apps: return "square.grid.2x2"
@@ -36,9 +40,14 @@ enum Place: String, CaseIterable, Identifiable {
     case .history: return "clock"
     }
   }
-  /// ⌘1 to ⌘0 in the sidebar's order, then ⌘Y for History, as in Safari.
+  /// ⌘1 to ⌘0 in the sidebar's order, then ⌘Y for History, as in Safari. Memory
+  /// and Agents came later and have letters, so the numbers stayed where people
+  /// know them.
   var key: Character {
-    guard self != .history, let index = Place.allCases.firstIndex(of: self) else { return "y" }
+    if self == .memory { return "u" }
+    if self == .agents { return "j" }
+    let numbered = Place.allCases.filter { ![.memory, .agents].contains($0) }
+    guard self != .history, let index = numbered.firstIndex(of: self) else { return "y" }
     return Character("\((index + 1) % 10)")
   }
 }
@@ -91,6 +100,14 @@ enum Remembered {
     try? FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     return folder
+  }
+
+  /// Whether Epura has ever finished a scan for this person.
+  static var any: Bool {
+    guard let folder else { return false }
+    return ["kinds", "growth", "cleanup"].contains {
+      FileManager.default.fileExists(atPath: folder.appendingPathComponent($0 + ".json").path)
+    }
   }
 
   static func load<T: Decodable>(_ type: T.Type, _ name: String) -> (T, Date)? {
@@ -389,12 +406,22 @@ enum Ladder {
     }
   }
 
-  private static func words(_ items: [Finding], trash: Int64, freed: Int64, stayed: Int) -> String {
+  private static func words(_ items: [Finding], trash: Int64, freed: Int64, left stuck: [Finding])
+    -> String
+  {
+    let stayed = stuck.count
+    if let first = stuck.first, ["Park", "Bring back"].contains(first.action) {
+      return first.name + (first.action == "Park" ? " is still open" : " didn’t open")
+    }
     let left = stayed > 0 ? ", \(plural(stayed, "item")) stayed" : ""
     guard !items.isEmpty else { return stayed > 0 ? "Nothing moved" + left : "Nothing changed" }
     let count = plural(items.count, "item")
     let bytes = items.reduce(Int64(0)) { $0 + $1.size }
     switch items[0].action {
+    case "Park", "Bring back":
+      let one = items.count == 1
+      return (one ? items[0].name + " is" : "\(items.count) apps are")
+        + (items[0].action == "Park" ? " parked" : " back")
     case "Put back", "Restore": return "\(count) put back" + left
     case "Compress", "Create APFS clone": return "\(size(bytes)) saved" + left
     case "Organize": return "\(plural(items.count, "file")) sorted" + left
@@ -491,7 +518,7 @@ enum Ladder {
       stuck = left
       stayed = why
       trashed = trash
-      told = Self.words(gone, trash: trash, freed: freed, stayed: left.count)
+      told = Self.words(gone, trash: trash, freed: freed, left: left)
       outcome = Outcome(
         result: "\(gone.count)", done: gone.map(\.id), problems: why.map(\.why), freed: freed)
     }
@@ -528,7 +555,7 @@ enum Ladder {
 @MainActor final class MapModel: ObservableObject {
   @Published private(set) var map: DiskMap?
   @Published private(set) var scanning = false  // the first scan, with nothing to show yet
-  @Published private(set) var asked = false  // you pressed Scan Again
+  @Published private(set) var asked = false  // you pressed Rescan
   @Published private(set) var files = 0
   @Published private(set) var bytes: Int64 = 0
   @Published private(set) var sizes: [Kind: Int64] = [:]
@@ -739,6 +766,16 @@ enum Ladder {
   let tools = ListModel("tools", ["tools", "docker", "xcode"])
   let history = ListModel("history", ["history", "restore"])
   let trash = ListModel("trash", ["trash"])
+  let memory = ListModel("memory", ["memory"])
+  let health = Health()
+  let agents = AgentsModel()
+  @Published var vital = Vital.storage {  // what Overview explains
+    didSet {
+      guard vital != oldValue else { return }
+      if vital == .memory { lookAtMemory() }
+      if vital != .storage { Task { await health.look() } }
+    }
+  }
   let item = ListModel("item", ["item"])  // the one thing picked on the map
   @Published var picked: [Finding] = []  // the same, waiting for a yes
   @Published var refused: Finding?  // or why it can't go
@@ -778,6 +815,18 @@ enum Ladder {
     ] {
       list.onDone = { [weak self] in self?.changed() }
     }
+    agents.list.onChange = { [weak self] in
+      self?.agents.take()
+      if self?.agents.list.outcome != nil { self?.history.load() }
+    }
+    agents.copies.onChange = { [weak self] in
+      self?.disk = Disk.now()
+      if self?.agents.copies.outcome != nil {
+        self?.history.load()
+        self?.trash.load()
+      }
+    }
+    agents.copies.onDone = { [weak self] in self?.changed() }
     // The two halves of Downloads show the same files.
     let look = { [weak self] (lists: [ListModel?]) in
       self?.disk = Disk.now()
@@ -801,13 +850,37 @@ enum Ladder {
   var unfinished: Int {
     [
       cleanup, downloads, sorting, moves, apps, projects, compress, models, tools, history, trash,
-      item,
+      item, memory, agents.list, agents.copies,
     ].reduce(0) { $0 + $1.moving.count }
   }
 
+  /// Nothing was ever scanned here, and nobody has been told what will happen.
+  @Published private(set) var welcoming =
+    !UserDefaults.standard.bool(forKey: "welcomed") && !Remembered.any
+
+  func welcome() {
+    UserDefaults.standard.set(true, forKey: "welcomed")
+    withAnimation(.settle) { welcoming = false }
+    start()
+  }
+
   func start() {
-    guard !started else { return }
+    guard !started, !welcoming else { return }
     started = true
+    health.watched = { [weak self] in
+      NSApp.isActive
+        && (self?.place == .agents || self?.place == .overview && self?.vital != .storage)
+    }
+    health.start()
+    // The number in the sidebar. The screen itself looks more often.
+    if AgentsModel.here {
+      Task { [weak self] in
+        while let self {
+          if NSApp.isActive, self.place != .agents, !self.agents.list.busy { self.agents.list.load() }
+          try? await Task.sleep(nanoseconds: 60_000_000_000)
+        }
+      }
+    }
     cleanup.appear()
     history.appear()
     models.appear()
@@ -851,6 +924,9 @@ enum Ladder {
       sorting.appear()
       moves.appear()
     }
+    if place == .memory || (place == .overview && vital == .memory) { lookAtMemory() }
+    if place == .memory || place == .agents { return }
+    if place == .history { history.expire() }  // the terminal adds to it as well
     if let list = list(place) { return list.appear() }
     if stale {
       stale = false
@@ -861,6 +937,8 @@ enum Ladder {
 
   func list(_ place: Place?) -> ListModel? {
     switch place {
+    case .memory: return memory
+    case .agents: return agents.list
     case .cleanup: return cleanup
     case .downloads: return sortingShown ? sorting : downloads
     case .apps: return apps
@@ -873,8 +951,19 @@ enum Ladder {
     }
   }
 
+  /// It changes by the minute, so what's known is always out of date.
+  func lookAtMemory() {
+    memory.expire()
+    memory.appear()
+  }
+
   func refresh() {
     disk = Disk.now()
+    if place == .overview, vital != .storage {
+      Task { await health.look() }
+      if vital == .memory { memory.load() }
+      return
+    }
     if let list = list(place) {
       if place == .history { trash.load() }
       if place == .downloads { moves.load() }

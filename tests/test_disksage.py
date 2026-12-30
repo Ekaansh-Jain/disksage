@@ -848,7 +848,7 @@ def test_dedupe_clones_and_every_app_keeps_its_file(model_stores, monkeypatch, c
         data = f.read()
     before = os.stat(model_stores["lmstudio"]).st_ino
     assert cli.main(["dedupe", "--min-size", "1"]) == 0
-    assert "cloned:" in capsys.readouterr().out
+    assert "stored once:" in capsys.readouterr().out
     with open(model_stores["lmstudio"], "rb") as f:
         assert f.read() == data                       # same bytes at the same path
     assert os.stat(model_stores["lmstudio"]).st_ino != before
@@ -957,8 +957,8 @@ def test_headline_counts_only_what_epura_can_vouch_for(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_free_bytes", lambda: 5_000 * MB)
     cli._print_summary(cli.ScanResult(items=items), cli._console())
     out = " ".join(capsys.readouterr().out.split())
-    assert f"Free up to {cli.human(100 * MB)}" in out
-    assert f"{cli.human(900 * MB)} yours to judge" in out
+    assert f"{cli.human(100 * MB)} can go safely" in out
+    assert out.index("Check first") < out.index(f"Everything else {cli.human(900 * MB)}")
 
 
 def test_headline_without_anything_safe(monkeypatch, capsys):
@@ -968,15 +968,15 @@ def test_headline_without_anything_safe(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_free_bytes", lambda: 5_000 * MB)
     cli._print_summary(cli.ScanResult(items=items), cli._console())
     out = " ".join(capsys.readouterr().out.split())
-    assert "Free up to" not in out and "Nothing here that rebuilds itself" in out
+    assert "can go safely" not in out and "Nothing here that rebuilds itself" in out
 
 
 def test_scan_prints_the_summary_first(capsys):
     _make(os.path.join(HOME, "Library/Caches/pip/http/summary.bin"), os.urandom(2 * MB))
     assert cli.main(["scan", "--no-ai", "--no-files", "--min-size", "1"]) == 0
     out = " ".join(capsys.readouterr().out.split())
-    assert "Scanned" in out and "Free up to" in out and "nothing lost" in out
-    assert out.index("Free up to") < out.index("Biggest items")
+    assert "Scanned" in out and "can go safely" in out and "Safe to remove" in out
+    assert out.index("can go safely") < out.index("Biggest items")
     assert HOME not in out          # paths are shown as ~/…
 
 
@@ -1100,8 +1100,8 @@ def test_bare_epura_in_a_terminal_scans_once_then_cleans(monkeypatch, capsys):
     monkeypatch.setattr(cli, "trash", lambda path: None)
 
     def answers(prompt=""):
-        if "Pick what to clean" in prompt:
-            return ""                    # Enter means yes
+        if "Nothing is removed until" in prompt:
+            return ""                    # Enter goes on to choosing
         if "known caches" in prompt:
             return "y"
         if "Type 'yes'" in prompt:
@@ -1112,7 +1112,7 @@ def test_bare_epura_in_a_terminal_scans_once_then_cleans(monkeypatch, capsys):
     assert len(calls) == 1
     assert not os.path.exists(pip_cache)
     out = capsys.readouterr().out
-    assert out.index("Free up to") < out.index("About to clean")
+    assert out.index("can go safely") < out.index("About to clean")
 
 
 def test_bare_epura_when_piped_only_reports(monkeypatch, capsys):
@@ -1174,17 +1174,10 @@ def test_checklist_sections_follow_the_summary(monkeypatch):
     """The checklist uses the same groups, in the same order, as the summary,
     and only things that cost nothing to rebuild start ticked."""
     import time
-    import types
 
     from epura.scan import Item
-    captured = {}
-
-    def fake_checkbox(message, choices, **kwargs):
-        captured["choices"] = choices
-        return types.SimpleNamespace(ask=lambda: [c.value for c in choices
-                                                  if getattr(c, "checked", False)])
-    import questionary
-    monkeypatch.setattr(questionary, "checkbox", fake_checkbox)
+    seen = []
+    monkeypatch.setattr(cli.term, "ask", lambda sheet: seen.append(sheet) or sheet.picked())
     cache = Item(path=os.path.join(HOME, "Library/Caches/pip"), size=10, tier="safe",
                  source="knowledge", label="pip download cache")
     stale = Item(path=os.path.join(HOME, "Projects/old/node_modules"), size=20, tier="review",
@@ -1194,10 +1187,9 @@ def test_checklist_sections_follow_the_summary(monkeypatch):
     docker = Item(path=cli.DOCKER_ITEM, size=40, kind="command", tier="review",
                   label="Docker cleanup", source="docker")
     picked = cli._select_tui([active, docker, stale, cache])
-    headings = [c.title for c in captured["choices"] if type(c).__name__ == "Separator"
-                and c.title.strip()]
-    assert [h.split(" · ")[0].strip("─ ") for h in headings] == [
-        "NOTHING LOST", "REBUILD IF NEEDED", "TOOLS' OWN CLEANUP", "YOURS TO JUDGE"]
+    assert [(g.title, g.tone) for g in seen[0].groups] == [
+        ("Caches", "green"), ("Old project build files", "green"), ("Docker and Xcode", "yellow"),
+        ("Everything else", "yellow")]
     assert picked == [cache, stale]
 
 
@@ -1388,7 +1380,7 @@ def test_project_folders_in_icloud_are_deleted_directly_not_trashed(monkeypatch,
     assert cli.main(["clean", "--no-ai", "--no-files", "--min-size", "1", "--root", root]) == 0
     out = " ".join(capsys.readouterr().out.split())
     assert not os.path.exists(nm) and trashed == []
-    assert "project folders in iCloud Drive" in out
+    assert "Deleted now in iCloud Drive" in out
     assert "iCloud may take a while" in out
 
 
@@ -1547,7 +1539,7 @@ def test_downloads_command_moves_only_what_you_picked(monkeypatch, capsys):
     assert cli.main(["downloads", "--root", root]) == 0
     out = " ".join(capsys.readouterr().out.split())
     assert trashed == [os.path.join(os.path.realpath(root), "paper (1).pdf")]
-    assert "3 loose files" in out and "Exact copies" in out
+    assert "3 loose files" in out and "Duplicates" in out
 
 
 def test_downloads_dry_run_and_json_change_nothing(monkeypatch, capsys):
@@ -1629,9 +1621,13 @@ def test_long_names_show_in_full_and_the_note_gives_way():
     name = "FALLSEM2026-27_VL_BCSE302L_00100_TH_2026-07-14_Reference-Material-I.pdf"
     f = downloads.DownloadFile(os.path.join(HOME, "dl", "x " + name), 10, 4096, 0,
                                group=downloads.COPY, original=os.path.join(HOME, "dl", name))
-    title = cli._download_title(f, 140)
-    assert "x " + name in title
-    assert len(title) <= 140 and "same as FALLSEM" in title and "…" in title
+    note = cli._download_note(f)
+    sheet = cli.term.Checklist("", [cli.term.Group("Duplicates", "", [
+        cli.term.Choice(value=f, name=f.name, size=f.on_disk, note=note)])],
+        shorten=cli._middle, names_first=True)
+    line = next(t for t in ("".join(t for _, t in row) for row in sheet.draw(140, 20)) if "○" in t)
+    assert "x " + name in line
+    assert len(line) <= 140 and "same as FALLSEM" in line and "…" in line and line.endswith("I.pdf")
 
 
 # ---- 0.3.2: the Trash ----
@@ -1969,18 +1965,11 @@ def test_counts_read_naturally():
     assert cli._v(1, "stays", "stay") == "stays" and cli._v(2, "stays", "stay") == "stay"
 
 
-def test_help_lists_the_main_commands_first():
-    import contextlib
-    import io
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
-        cli.main(["--help"])
-    text = out.getvalue()
-    listed = [line.split()[0] for line in text.split("positional arguments:")[1]
-              .split("options:")[0].splitlines()[2:] if line.startswith("    ")
-              and not line.startswith("     ")]
-    assert listed[:3] == ["scan", "clean", "why"] and listed[-3:] == ["setup", "doctor", "help"]
-    assert "read-only report" in text
+def test_help_lists_the_main_commands_first(capsys):
+    assert cli.main(["--help"]) == 0
+    text = capsys.readouterr().out
+    assert text.index("Start here") < text.index("Make room") < text.index("Set it up")
+    assert "It only reads until you type 'yes'" in text
 
 
 def test_why_wraps_long_lines_under_their_own_text():
@@ -1990,7 +1979,6 @@ def test_why_wraps_long_lines_under_their_own_text():
     row = "    72.2 GB    not measured: Mail, Messages, sandboxed apps' data and system files"
     assert all(p.startswith(" " * 15) for p in cli._why_wrap(row, 50)[1:])
     assert cli._why_wrap("short", 50) == ["short"]
-
 
 
 # ---- 0.4.3: wrapping, plain words, help ----
@@ -2039,7 +2027,7 @@ def test_hang_lines_up_after_sizes_and_markers():
 
 def test_tier_words_say_what_happens():
     assert {tag.strip() for _, tag in cli.TIER_STYLE.values()} == {"CACHE", "COPY", "CHECK", "KEEP"}
-    assert "white" not in cli.BUCKET_STYLE.values()
+    assert not {"white", "black"} & {style for style, _ in cli.TIER_STYLE.values()}
 
 
 def test_trash_errors_are_explained():
@@ -2058,20 +2046,11 @@ def test_free_space_unchanged_says_its_in_the_trash(monkeypatch, capsys):
 def test_help_guide_and_command_help(capsys):
     assert cli.main(["help"]) == 0
     out = capsys.readouterr().out
-    for word in ("CACHE", "COPY", "CHECK", "KEEP", "Undo", "Put Back", "epura why"):
+    for word in ("Safe to remove", "Check first", "Never touched", "undo", "Put Back", "why"):
         assert word in out
     assert cli.main(["help", "clean"]) == 0
     assert "--dry-run" in capsys.readouterr().out
     assert cli.main(["help", "nope"]) == 2
-
-
-def test_checklist_rows_fit_narrow_terminals():
-    it = cli.Item(path=os.path.join(HOME, "a/very/long/path/to/some/project/node_modules"),
-              size=5 * MB, kind="dir", tier="review", label="Node packages for a project",
-              why="", source="knowledge")
-    for cols in (60, 80, 120):
-        label, path = cli._choice_widths(cols)
-        assert 6 + len(cli._choice_title(it, path, label)) <= cols
 
 
 def test_wrapping_keeps_quoted_commands_whole(monkeypatch, capsys):

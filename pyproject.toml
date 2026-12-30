@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "epura"
-version = "0.8.0"
+version = "0.9.0"
 description = "Developer disk cleaner for macOS that explains every folder it finds and never deletes your files without asking"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,6 +28,7 @@ dependencies = [
     "rich>=13.0",
     "python-dotenv>=1.0",
     "questionary>=2.0",
+    "prompt_toolkit>=3.0",
     "certifi>=2024.2.2",
 ]
 
@@ -35,9 +36,9 @@ dependencies = [
 dev = ["pytest>=8.0", "ruff>=0.6"]
 
 [project.urls]
-Homepage = "https://github.com/Ekaansh-Jain/disksage"
-Issues = "https://github.com/Ekaansh-Jain/disksage/issues"
-Changelog = "https://github.com/Ekaansh-Jain/disksage/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/Ekaansh-Jain/epura"
+Issues = "https://github.com/Ekaansh-Jain/epura/issues"
+Changelog = "https://github.com/Ekaansh-Jain/epura/blob/main/CHANGELOG.md"
 
 [project.scripts]
 epura = "epura.cli:main"

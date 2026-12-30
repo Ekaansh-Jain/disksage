@@ -20,20 +20,28 @@ struct ModelsScreen: View {
       let rows = list.rows.filter {
         $0.mode == "library" && $0.group == group && $0.tag != "store" && list.matches($0)
       }
-        .sorted { $0.size > $1.size }
+      .sorted { $0.size > $1.size }
       return rows.isEmpty ? nil : (title, rows.contains(where: \.canSelect) ? "" : note, rows)
     }
-    let copies = list.rows.filter { $0.mode == "dedupe" && list.matches($0) }
+    let copies = list.rows.filter { $0.mode == "dedupe" }
+    let models = shelves.flatMap(\.2)
+    // A copy shows on its own block. One without a block, or that can't be
+    // shared, gets a line that says so.
+    let apart = copies.filter { copy in
+      list.matches(copy) && (!copy.canSelect || !models.contains { Self.holds($0, copy.path) })
+    }
+    let able = copies.filter(\.canSelect)
     Filled(
       list: list, scanning: "Looking for AI models",
       empty: Nothing(
         symbol: "cube", title: "No AI models found",
         note: "Models from Ollama, LM Studio, Hugging Face, other apps and your folders show here."),
-      isEmpty: shelves.isEmpty && copies.isEmpty
+      isEmpty: shelves.isEmpty && apart.isEmpty
     ) {
       WithPane(shows: list.focused != nil) {
         Page(spacing: 14) {
-          ForEach(copies) { row in
+          if list.query.isEmpty { headline(able) }
+          ForEach(apart) { row in
             Banner(
               title: "\(row.name) is stored twice",
               note: row.canSelect ? sentence(row.detail) : row.blocked, amount: size(row.size),
@@ -60,7 +68,6 @@ struct ModelsScreen: View {
         verb: "Move to Trash"
       ) { confirming = $0 }
     }
-    .toolbar { Checking(list: list) }
     .asks($confirming) { items in
       Confirm(
         items: items,
@@ -74,10 +81,45 @@ struct ModelsScreen: View {
     }
     .asks($sharing) { items in
       Confirm(
-        items: items, title: "Store this model once?", button: "Share One Copy",
-        note: "Both apps keep a working file in the same place. macOS stores the data once."
+        items: items,
+        title: items.count == 1 ? "Store this model once?" : "Store these models once?",
+        button: "Share One Copy",
+        note: "Each app keeps a working file in the same place. macOS stores the data once."
       ) { items, _ in list.apply(items) }
     }
+  }
+
+  /// Whether this model's file, or folder, holds that file.
+  private static func holds(_ model: Finding, _ path: String) -> Bool {
+    path == model.path || path.hasPrefix(model.path + "/")
+  }
+
+  private func headline(_ able: [Finding]) -> some View {
+    let groups = Dictionary(
+      grouping: list.rows.filter { $0.mode == "library" }, by: \.group
+    ).values
+    // One that goes whole already holds the others.
+    let all = groups.reduce(Int64(0)) { sum, rows in
+      sum + (rows.first { $0.tag == "store" }?.size ?? rows.reduce(0) { $0 + $1.size })
+    }
+    let kept = Dictionary(grouping: able, by: \.original)
+    let back = size(able.reduce(0) { $0 + $1.size })
+    let note: String
+    if able.isEmpty {
+      note = "Each one is stored once."
+    } else if kept.count == 1 {
+      let times = able.count == 1 ? "twice" : "\(able.count + 1) times"
+      note = "One of them is stored \(times). Sharing one copy frees \(back)."
+    } else {
+      note =
+        "\(kept.count) of them are stored more than once. Sharing one copy of each frees \(back)."
+    }
+    return Headline("\(size(all)) of AI models", note: note) {
+      if !able.isEmpty {
+        Button("Share One Copy") { sharing = able }.buttonStyle(Prominent())
+          .disabled(list.isMoving(able))
+      }
+    }.padding(.bottom, 6)
   }
 
   private func shelf(_ title: String, _ note: String, _ rows: [Finding]) -> some View {
@@ -92,21 +134,38 @@ struct ModelsScreen: View {
             Button("Remove All") { confirming = [store] }.buttonStyle(Raised())
               .disabled(list.isMoving([store]))
           }
-          Text(size(store?.size ?? rows.reduce(0) { $0 + $1.size })).font(.headline)
+          Text(size(store?.size ?? rows.reduce(0) { $0 + $1.size })).font(.heading)
             .monospacedDigit()
         }
       }
       Shelf {
-        ForEach(rows) { ModelTile(row: $0, list: list) }
+        ForEach(rows) { row in
+          let copies = list.rows.filter { $0.mode == "dedupe" }
+          let extra = copies.filter { $0.canSelect && Self.holds(row, $0.path) }
+          let stays = copies.contains { $0.canSelect && Self.holds(row, $0.original) }
+          ModelTile(
+            row: row, list: list,
+            copy: !extra.isEmpty ? "An extra copy" : stays ? "The copy that stays" : "",
+            share: extra.isEmpty ? nil : { sharing = extra })
+        }
       }
-    }.padding(14).card()
+    }.padding(16).card()
   }
 }
 
 private struct ModelTile: View {
   let row: Finding
   @ObservedObject var list: ListModel
+  var copy = ""  // which copy this is of one stored more than once
+  var share: (() -> Void)?
   @State private var preview: URL?
+
+  /// The same model in another place has the same colors, so you see it's one.
+  private static let same = LinearGradient(
+    colors: [
+      Color(light: 0x5A55EE, dark: 0x4643A8), Color(light: 0x9A52EA, dark: 0x6D3F9A),
+      Color(light: 0xD65A9C, dark: 0x8A4566),
+    ], startPoint: .leading, endPoint: .trailing)
 
   /// What the file's name adds to the model's: "Q4_K_M" after the same words again.
   static func extra(_ name: String, _ file: String) -> String {
@@ -127,29 +186,46 @@ private struct ModelTile: View {
     let on = list.chosen.contains(row.id)
     VStack(alignment: .leading, spacing: 0) {
       HStack(alignment: .top, spacing: 8) {
-        if row.canSelect { Check(ids: [row.id], list: list, label: row.name) }
+        if row.canSelect {
+          Check(ids: [row.id], list: list, label: row.name)
+            .overlay(
+              RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(.white.opacity(copy.isEmpty ? 0 : 0.7)).allowsHitTesting(false))
+        }
         Text(row.name).fontWeight(.medium).lineLimit(2).truncationMode(.middle)
       }
       Spacer(minLength: 8)
       HStack {
-        Text(row.date.map { ago($0) } ?? Self.extra(row.name, row.detail)).foregroundStyle(.secondary).lineLimit(1)
+        Text(copy.isEmpty ? row.date.map { ago($0) } ?? Self.extra(row.name, row.detail) : copy)
+          .foregroundStyle(
+            copy.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.white.opacity(0.8))
+          )
+          .lineLimit(1)
         Spacer(minLength: 6)
         Text(size(row.size)).fontWeight(.semibold).monospacedDigit().fixedSize()
-      }.font(.callout)
+      }.font(.note)
     }
-    .padding(10).frame(maxWidth: .infinity, minHeight: 66, alignment: .leading)
+    .padding(13).frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
+    .foregroundStyle(copy.isEmpty ? .primary : Color.white)
     .background(
-      on ? Color.accentColor.opacity(0.26) : .raised,
-      in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+      !copy.isEmpty
+        ? AnyShapeStyle(Self.same)
+        : AnyShapeStyle(on ? Color.accentColor.opacity(0.26) : Color.raised),
+      in: RoundedRectangle(cornerRadius: 12, style: .continuous)
     )
     .overlay(
-      RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(
-        on ? Color.accentColor : list.focus == row.id ? Color.primary.opacity(0.4) : .clear,
+      RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(
+        on
+          ? (copy.isEmpty ? Color.accentColor : .white)
+          : list.focus == row.id ? Color.primary.opacity(0.4) : .clear,
         lineWidth: 1.5)
     )
-    .contentShape(Rectangle())
+    .hovers(radius: 12, inset: 0)
     .onTapGesture { list.focus = list.focus == row.id ? nil : row.id }
-    .contextMenu { RowMenu(row: row, list: list, preview: $preview) }
+    .contextMenu {
+      if let share { Button("Share One Copy…", action: share) }
+      RowMenu(row: row, list: list, preview: $preview)
+    }
     .quickLookPreview($preview).help(row.name)
     .accessibilityElement(children: .contain)
   }
@@ -171,7 +247,8 @@ struct Shelf: Layout {
     let (fit, each) = fit(width)
     return stride(from: 0, to: subviews.count, by: fit).map { start in
       let line = start..<min(start + fit, subviews.count)
-      let tall = line.map { subviews[$0].sizeThatFits(.init(width: each, height: nil)).height }.max()
+      let tall = line.map { subviews[$0].sizeThatFits(.init(width: each, height: nil)).height }
+        .max()
       return (line, tall ?? 0)
     }
   }
@@ -238,7 +315,11 @@ struct EnvironmentsScreen: View {
       isEmpty: all.isEmpty
     ) {
       WithPane(shows: list.focused?.group == "Build files") {
-        Page(spacing: 22) {
+        Page {
+          let can = all.filter(\.canSelect).reduce(Int64(0)) { $0 + $1.size }
+          Headline(
+            can > 0 ? "\(size(can)) of venvs and packages" : "Venvs and packages",
+            note: "From projects you’re done with. Your next install or build makes them again.")
           HStack(spacing: 10) {
             ForEach(Self.kinds, id: \.0) { id, name, _ in
               tile(id, name, all.filter { $0.tag == id })
@@ -270,7 +351,6 @@ struct EnvironmentsScreen: View {
         verb: "Move to Trash"
       ) { confirming = $0 }
     }
-    .toolbar { Checking(list: list) }
     .modifier(ProjectSheet(list: list, items: $confirming))
   }
 
@@ -290,7 +370,7 @@ struct EnvironmentsScreen: View {
         }
         Meter(value: Double(can), of: Double(max(total, 1)), color: .look, height: 7)
         Text(can > 0 ? "\(size(can)) can go" : total > 0 ? "None can go" : "None found")
-          .font(.callout).foregroundStyle(.secondary)
+          .font(.note).foregroundStyle(.secondary)
       }
       .padding(14)
       .background(
@@ -301,33 +381,30 @@ struct EnvironmentsScreen: View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
           .strokeBorder(chosen ? Color.accentColor : .edge, lineWidth: chosen ? 1.5 : 1)
       ).contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
+    }.buttonStyle(Lit(radius: 12)).accessibilityAddTraits(chosen ? .isSelected : [])
   }
 
   private func group(_ title: String, _ note: String, _ rows: [Finding]) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       Title(title, note: note)
-      LazyVStack(spacing: 0) {
-        ForEach(rows) { row in
-          if row.id != rows.first?.id { Divider().padding(.horizontal, 14) }
-          Row(row: row, list: list, style: style) {
-            if row.detail.hasPrefix("nothing here lists") {
-              Label("No requirements file", systemImage: "exclamationmark.triangle").font(.callout)
-                .foregroundStyle(Color.look).lineLimit(1).fixedSize()
-            }
-            if !row.blocked.isEmpty {
-              Label(
-                row.blocked == "Synced across devices" ? "In iCloud" : row.blocked,
-                systemImage: row.blocked == "Synced across devices" ? "cloud" : "lock"
-              ).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-            }
-            if let date = row.date {
-              Text(ago(date)).foregroundStyle(.secondary).frame(width: 110, alignment: .trailing)
-                .lineLimit(1)
-            }
+      Rows(rows) { row in
+        Row(row: row, list: list, style: style) {
+          if row.detail.hasPrefix("nothing here lists") {
+            Label("No requirements file", systemImage: "exclamationmark.triangle").font(.note)
+              .foregroundStyle(Color.look).lineLimit(1).fixedSize()
+          }
+          if !row.blocked.isEmpty {
+            Label(
+              row.blocked == "Synced across devices" ? "In iCloud" : row.blocked,
+              systemImage: row.blocked == "Synced across devices" ? "cloud" : "lock"
+            ).font(.note).foregroundStyle(.secondary).lineLimit(1)
+          }
+          if let date = row.date {
+            Text(ago(date)).foregroundStyle(.secondary).frame(width: 110, alignment: .trailing)
+              .lineLimit(1)
           }
         }
-      }.card()
+      }
     }
   }
 }
@@ -397,7 +474,12 @@ struct ProjectsScreen: View {
       isEmpty: all.isEmpty && closed.isEmpty
     ) {
       WithPane(shows: current != nil) {
-        Page(spacing: 22) {
+        Page {
+          if !mine.isEmpty && list.query.isEmpty {
+            Headline(
+              "\(size(mine.reduce(0) { $0 + $1.size })) in \(plural(mine.count, "project"))",
+              note: "Pick one to see its Git status and remove only its build files.")
+          }
           if !closed.isEmpty {
             Banner(
               title: "Epura can’t look in \(closed.formatted(.list(type: .and)))",
@@ -423,7 +505,6 @@ struct ProjectsScreen: View {
       }
     }
     .overlay(alignment: .bottom) { ActionBar(list: list, items: [], verb: "") { _ in } }
-    .toolbar { Checking(list: list) }
     .modifier(ProjectSheet(list: list, items: $confirming))
     .onChange(of: [hidden, apps, drives]) { _ in list.load() }
   }
@@ -435,24 +516,22 @@ struct ProjectsScreen: View {
     @ViewBuilder trailing: () -> some View = { EmptyView() }
   ) -> some View {
     if !rows.isEmpty {
-      VStack(alignment: .leading, spacing: 6) {
+      VStack(alignment: .leading, spacing: 10) {
         Title(title, note: note, trailing: trailing)
-        LazyVStack(spacing: 2) {
-          ForEach(rows) { row in
-            Row(row: row, list: list, style: style, ticks: false) {
-              if row.tag == "icloud" {
-                Image(systemName: "cloud").foregroundStyle(.secondary).help("In iCloud")
-              }
-              if !row.blocked.isEmpty {
-                Image(systemName: "lock").foregroundStyle(.secondary).help(row.blocked)
-              }
-              if let date = row.date {
-                Text(ago(date)).foregroundStyle(.secondary).lineLimit(1)
-                  .frame(width: 110, alignment: .trailing)
-              }
+        Rows(rows) { row in
+          Row(row: row, list: list, style: style, ticks: false) {
+            if row.tag == "icloud" {
+              Image(systemName: "cloud").foregroundStyle(.secondary).help("In iCloud")
+            }
+            if !row.blocked.isEmpty {
+              Image(systemName: "lock").foregroundStyle(.secondary).help(row.blocked)
+            }
+            if let date = row.date {
+              Text(ago(date)).foregroundStyle(.secondary).lineLimit(1)
+                .frame(width: 110, alignment: .trailing)
             }
           }
-        }.padding(.horizontal, -14)
+        }
       }
     }
   }
@@ -484,7 +563,7 @@ struct ProjectsScreen: View {
         Text(
           short((row.path as NSString).deletingLastPathComponent)
             + (row.date.map { ", changed " + ago($0) } ?? "")
-        ).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        ).font(.note).foregroundStyle(.secondary).multilineTextAlignment(.center)
       }.frame(maxWidth: .infinity)
       VStack(alignment: .leading, spacing: 10) {
         HStack {
@@ -498,14 +577,16 @@ struct ProjectsScreen: View {
         Label(
           sentence(row.detail),
           systemImage: Self.fine(row.detail) ? "checkmark" : "exclamationmark.triangle"
-        ).foregroundStyle(Self.fine(row.detail) ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.look))
-          .fixedSize(horizontal: false, vertical: true)
+        ).foregroundStyle(
+          Self.fine(row.detail) ? AnyShapeStyle(.primary) : AnyShapeStyle(Color.look)
+        )
+        .fixedSize(horizontal: false, vertical: true)
         ForEach(other) { data in
           HStack(alignment: .firstTextBaseline) {
             Label("Also in \(data.name)", systemImage: "folder").lineLimit(2)
             Spacer()
             Text(size(data.size)).foregroundStyle(.secondary).monospacedDigit()
-          }.onTapGesture { reveal(data.path) }
+          }.hovers(radius: 7, inset: 6).onTapGesture { reveal(data.path) }.help("Show in Finder")
         }
         if !row.blocked.isEmpty {
           Label(row.blocked, systemImage: "lock").foregroundStyle(.secondary)
@@ -566,7 +647,11 @@ struct ToolsScreen: View {
       empty: Nothing(symbol: "terminal", title: "Nothing to clean up"), isEmpty: false
     ) {
       WithPane(shows: list.focused != nil && tab != .all) {
-        Page(spacing: 22) {
+        Page {
+          let can = (docker + xcode).filter(\.canSelect).reduce(Int64(0)) { $0 + $1.size }
+          Headline(
+            can > 0 ? "\(size(can)) in Docker and Xcode" : "Docker and tools",
+            note: "Old images, simulators and versions. You pick what goes.")
           if tab != .xcode { dockerCard(docker) }
           if tab == .docker { items(docker) }
           if tab == .all && !tools.isEmpty { cards(tools) }
@@ -585,7 +670,6 @@ struct ToolsScreen: View {
       ) { confirming = $0 }
     }
     .toolbar {
-      Checking(list: list)
       ToolbarItem {
         Picker("Show", selection: $tab) {
           ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -642,7 +726,7 @@ struct ToolsScreen: View {
       if off {
         Text(
           here
-            ? "Not running. Open it, then scan again to see its images and volumes."
+            ? "Not running. Open it, then rescan to see its images and volumes."
             : "Not running, or not installed on this Mac."
         ).foregroundStyle(.secondary)
       } else if rows.isEmpty {
@@ -669,8 +753,9 @@ struct ToolsScreen: View {
                 Spacer(minLength: 4)
                 Text(size(rows.reduce(0) { $0 + $1.size })).monospacedDigit()
               }
-              Text(sort.2).font(.callout)
-                .foregroundStyle(sort.0 == "Volume" ? AnyShapeStyle(Color.look) : AnyShapeStyle(.secondary))
+              Text(sort.2).font(.note)
+                .foregroundStyle(
+                  sort.0 == "Volume" ? AnyShapeStyle(Color.look) : AnyShapeStyle(.secondary))
             }.frame(maxWidth: 230, alignment: .leading)
           }
         }
@@ -685,22 +770,22 @@ struct ToolsScreen: View {
       LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 10)], spacing: 10) {
         ForEach(tools) { row in
           VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
-              VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
+              HStack {
                 Text(title(row)).fontWeight(.semibold)
-                Text(sentence(row.detail, after: title(row))).font(.callout)
-                  .foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                Spacer(minLength: 6)
+                Button("Run") { confirming = [row] }.buttonStyle(Raised())
+                  .disabled(list.isMoving([row]))
               }
-              Spacer(minLength: 6)
-              Button("Run") { confirming = [row] }.buttonStyle(Raised())
-                .disabled(list.isMoving([row]))
+              Text(sentence(row.detail, after: title(row))).font(.note)
+                .foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
             }
             Text(row.name).font(.system(.callout, design: .monospaced)).foregroundStyle(.secondary)
               .lineLimit(1).truncationMode(.tail).textSelection(.enabled)
               .padding(.horizontal, 9).padding(.vertical, 5)
               .frame(maxWidth: .infinity, alignment: .leading)
               .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
-          }.padding(13).card().help(row.detail)
+          }.padding(13).card().hovers(radius: 14, inset: 0).help(row.detail)
         }
       }
     }
@@ -729,17 +814,14 @@ struct ToolsScreen: View {
           }
         }
       }.padding(18).card().contentShape(Rectangle())
-    }.buttonStyle(.plain)
+    }.buttonStyle(Lit()).disabled(rows.isEmpty)
   }
 
   @ViewBuilder private func items(_ rows: [Finding]) -> some View {
     if !rows.isEmpty {
-      LazyVStack(spacing: 0) {
-        ForEach(rows) { row in
-          if row.id != rows.first?.id { Divider().padding(.horizontal, 14) }
-          Row(row: row, list: list, style: style)
-        }
-      }.card()
+      Rows(rows) { row in
+        Row(row: row, list: list, style: style)
+      }
     }
   }
 }

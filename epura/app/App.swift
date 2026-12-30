@@ -4,10 +4,34 @@ struct Workspace: View {
   @EnvironmentObject var app: AppModel
 
   var body: some View {
+    Group {
+      if app.welcoming { Welcome { app.welcome() } } else { screens }
+    }
+    .font(.words)
+    .frame(
+      minWidth: Opening.least.width, idealWidth: Opening.ideal.width, maxWidth: .infinity,
+      minHeight: Opening.least.height, idealHeight: Opening.ideal.height, maxHeight: .infinity
+    )
+    .onAppear {
+      app.start()
+      // With keyboard navigation on, the window would open with a ring around
+      // the first control in it. Tab still starts there.
+      DispatchQueue.main.async {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else {
+          return
+        }
+        window.makeFirstResponder(nil)
+        WindowPlace.keep(window)
+      }
+    }
+  }
+
+  private var screens: some View {
     NavigationSplitView {
       List(selection: $app.place) {
         Section {
           Entry(place: .overview, list: nil)
+          if AgentsModel.here { AgentsEntry(agents: app.agents) }
           Entry(place: .map, list: nil)
         }
         Section("Make Room") {
@@ -27,15 +51,11 @@ struct Workspace: View {
           SettingsEntry()
         }
       }
-      .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 30)
-      .navigationSplitViewColumnWidth(min: 244, ideal: 250, max: 300)
+      .listStyle(.sidebar).environment(\.defaultMinListRowHeight, 36)
+      .navigationSplitViewColumnWidth(min: 256, ideal: 262, max: 310)
     } detail: {
       Detail()
     }
-    .frame(
-      minWidth: 940, idealWidth: 1080, maxWidth: .infinity,
-      minHeight: 600, idealHeight: 760, maxHeight: .infinity
-    )
     .confirmationDialog("Empty the Trash?", isPresented: $app.emptying) {
       Button("Empty Trash", role: .destructive) { app.empty() }
     } message: {
@@ -46,30 +66,6 @@ struct Workspace: View {
           + ", including things Epura didn’t put there. You can’t undo it."
       )
     }
-    .onAppear {
-      app.start()
-      // With keyboard navigation on, the window would open with a ring around
-      // the first control in it. Tab still starts there.
-      DispatchQueue.main.async {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }) else {
-          return
-        }
-        window.makeFirstResponder(nil)
-        Self.place(window)
-      }
-    }
-  }
-
-  /// SwiftUI opens the window at its smallest. Open it at a comfortable size,
-  /// then wherever it was left.
-  private static func place(_ window: NSWindow) {
-    let name = "EpuraMain"
-    if !window.setFrameUsingName(name), let room = window.screen?.visibleFrame {
-      let size = NSSize(width: min(1160, room.width - 40), height: min(800, room.height - 40))
-      let corner = NSPoint(x: room.midX - size.width / 2, y: room.midY - size.height / 2)
-      window.setFrame(NSRect(origin: corner, size: size), display: true)
-    }
-    window.setFrameAutosaveName(name)
   }
 }
 
@@ -77,33 +73,103 @@ struct Workspace: View {
 private struct Entry: View {
   let place: Place
   let list: ListModel?
+  @EnvironmentObject var app: AppModel
+  @Environment(\.controlActiveState) private var state
+  var words = ""  // instead of a size
+  @State private var over = false
   var body: some View {
+    // Memory opens from Overview, and that's where it belongs in the sidebar.
+    let here = app.place == place || (place == .overview && app.place == .memory)
+    let front = state != .inactive
     Group {
-      if let list { Counted(place: place, list: list) } else { label }
-    }.tag(place)
+      if let list {
+        Counted(place: place, list: list, lit: here && front)
+      } else if !words.isEmpty {
+        HStack(spacing: 6) {
+          SideLabel(title: place.title, icon: place.icon, lit: here && front)
+          Spacer(minLength: 2)
+          Text(words).font(.note).fixedSize()
+            .foregroundStyle(here && front ? Color.white.opacity(0.85) : .look)
+        }
+      } else {
+        SideLabel(title: place.title, icon: place.icon, lit: here && front)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    .onHover { over = $0 }
+    .tag(place)
+    .listRowBackground(
+      RoundedRectangle(cornerRadius: 9, style: .continuous)
+        .fill(!here ? Color.primary.opacity(over ? 0.075 : 0) : front ? Color.accentColor : Color.primary.opacity(0.13))
+        .padding(.horizontal, 10).background(PlainSelection()))
   }
-
-  private var label: some View { Label(place.title, systemImage: place.icon) }
 
   private struct Counted: View {
     let place: Place
     @ObservedObject var list: ListModel
+    let lit: Bool
     var body: some View {
       let bytes = Way.bytes(place, list)
       HStack(spacing: 6) {
-        Label(place.title, systemImage: place.icon).lineLimit(1)
+        SideLabel(title: place.title, icon: place.icon, lit: lit)
         Spacer(minLength: 2)
         if bytes > 0 {
-          Text(size(bytes)).font(.callout).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+          Text(size(bytes)).font(.note).monospacedDigit().fixedSize()
+            .foregroundStyle(lit ? AnyShapeStyle(.white.opacity(0.85)) : AnyShapeStyle(.secondary))
         }
       }
     }
   }
 }
 
+private struct SideLabel: View {
+  let title: String
+  let icon: String
+  var lit = false
+  var body: some View {
+    Label {
+      Text(title).font(lit ? .words.weight(.semibold) : .words).lineLimit(1)
+        .foregroundStyle(lit ? Color.white : .primary)
+    } icon: {
+      Image(systemName: icon).foregroundStyle(lit ? Color.white : .accentColor)
+    }.padding(.vertical, 3)
+  }
+}
+
+/// The list still selects, moves with the arrow keys and tells VoiceOver. It
+/// only leaves drawing the chosen row to us, or grey would cover the blue.
+private struct PlainSelection: NSViewRepresentable {
+  final class Finder: NSView {
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      var view = superview
+      while let above = view, !(above is NSTableView) { view = above.superview }
+      (view as? NSTableView)?.selectionHighlightStyle = .none
+    }
+  }
+  func makeNSView(context: Context) -> NSView { Finder() }
+  func updateNSView(_ view: NSView, context: Context) {}
+}
+
+/// Says who waits for you, and nothing when nobody does.
+private struct AgentsEntry: View {
+  @ObservedObject var agents: AgentsModel
+  var body: some View {
+    Entry(place: .agents, list: nil, words: agents.waiting > 0 ? "\(agents.waiting) waiting" : "")
+      .tag(Place.agents)
+  }
+}
+
 /// Settings is a window of its own on a Mac, but people look for it here.
 private struct SettingsEntry: View {
+  @State private var over = false
   var body: some View {
+    entry.onHover { over = $0 }
+      .listRowBackground(
+        RoundedRectangle(cornerRadius: 9, style: .continuous)
+          .fill(Color.primary.opacity(over ? 0.075 : 0)).padding(.horizontal, 10))
+  }
+  @ViewBuilder private var entry: some View {
     if #available(macOS 14, *) {
       SettingsLink { label }.buttonStyle(.plain)
     } else {
@@ -115,7 +181,7 @@ private struct SettingsEntry: View {
     }
   }
   private var label: some View {
-    Label("Settings", systemImage: "slider.horizontal.3")
+    SideLabel(title: "Settings", icon: "slider.horizontal.3")
       .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
   }
 }
@@ -145,8 +211,13 @@ struct Detail: View {
     case .overview:
       OverviewScreen(
         map: app.map, cleanup: app.cleanup, history: app.history, compress: app.compress,
-        downloads: app.downloads, models: app.models, projects: app.projects)
+        downloads: app.downloads, models: app.models, projects: app.projects,
+        health: app.health, memory: app.memory)
     case .map: MapScreen(model: app.map, item: app.item)
+    case .memory: MemoryScreen(list: app.memory)
+    case .agents:
+      AgentsScreen(
+        model: app.agents, list: app.agents.list, copies: app.agents.copies, health: app.health)
     case .cleanup: CleanUpScreen(list: app.cleanup)
     case .downloads: DownloadsScreen(
         list: app.downloads, sorting: app.sorting, moves: app.moves)
@@ -174,11 +245,7 @@ struct Detail: View {
       }.disabled(app.ahead.isEmpty).help("Forward (⌘])")
     }
     ToolbarItemGroup {
-      Button {
-        app.refresh()
-      } label: {
-        Label("Scan Again", systemImage: "arrow.clockwise")
-      }.help("Scan again (⌘R)")
+      Rescan(place: place, app: app, map: app.map, list: app.list(place) ?? app.cleanup)
     }
   }
 }
@@ -214,13 +281,13 @@ struct EpuraApp: App {
     Window("Epura", id: "main") {
       Workspace().environmentObject(app).onAppear { delegate.attach(app) }
     }
-      .defaultSize(width: 1080, height: 760)
+      .defaultSize(Opening.ideal)
       // Otherwise the window takes its limits from the screen it shows, and can
       // shrink or stop resizing when that changes.
       .windowResizability(.contentMinSize)
       .commands {
         CommandGroup(replacing: .newItem) {
-          Button("Scan Again") { app.refresh() }.keyboardShortcut("r")
+          Button("Rescan") { app.refresh() }.keyboardShortcut("r").disabled(app.welcoming)
           Button("Clean Up Another Folder…") { chooseFolder() }.keyboardShortcut("o")
           Button("Export List…") { app.export() }.keyboardShortcut("e")
             .disabled(app.list(app.place) == nil)
@@ -242,7 +309,7 @@ struct EpuraApp: App {
           Divider()
         }
         CommandGroup(replacing: .help) {
-          Link("Epura Help", destination: URL(string: "https://github.com/Ekaansh-Jain/disksage")!)
+          Link("Epura Help", destination: URL(string: "https://github.com/Ekaansh-Jain/epura#readme")!)
         }
       }
     Settings { SettingsWindow() }
@@ -276,6 +343,7 @@ struct EpuraApp: App {
       return FileHandle.standardOutput.write(data)
     }
     if arguments.dropFirst().first == "--automatic" { return try Notices.run() }
+    MainActor.assumeIsolated { WindowPlace.prepare() }
     EpuraApp.main()
   }
 }

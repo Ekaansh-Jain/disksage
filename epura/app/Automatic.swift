@@ -84,6 +84,12 @@ enum Notices {
 final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
   weak var app: AppModel?
   private var waiting: [() -> Void] = []
+  private var kept = Date.distantPast  // when you last chose to keep going
+
+  func applicationWillFinishLaunching(_ notification: Notification) {
+    // One window, so no tabs and none of their menu items.
+    NSWindow.allowsAutomaticWindowTabbing = false
+  }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     UNUserNotificationCenter.current().delegate = self
@@ -94,14 +100,28 @@ final class Delegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterD
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     let left = MainActor.assumeIsolated { app?.unfinished ?? 0 }
     guard left > 0 else { return .terminateNow }
+    // Closing the window asks to quit twice, and one answer is enough.
+    if Date().timeIntervalSince(kept) < 1 { return .terminateCancel }
+    let main = sender.windows.first { $0.frameAutosaveName == WindowPlace.name }
+    let frame = main?.frame
     let alert = NSAlert()
     alert.messageText = "Epura is still working"
     alert.informativeText =
       "\(plural(left, "item")) \(left == 1 ? "isn’t" : "aren’t") done yet. If you quit, what hasn’t started stays where it is."
     alert.addButton(withTitle: "Keep Going")
     alert.addButton(withTitle: "Quit")
-    return alert.runModal() == .alertFirstButtonReturn ? .terminateCancel : .terminateNow
+    guard alert.runModal() == .alertFirstButtonReturn else { return .terminateNow }
+    kept = Date()
+    // Asked because the window was closed: without it, there'd be nothing to see.
+    DispatchQueue.main.async {
+      guard let main, let frame, !main.isVisible else { return }
+      main.makeKeyAndOrderFront(nil)
+      main.setFrame(frame, display: true)  // SwiftUI would show it at its smallest
+    }
+    return .terminateCancel
   }
+
+  func applicationWillTerminate(_ notification: Notification) { Engine.stopLooking() }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 

@@ -68,3 +68,12 @@ def _fresh_scan_and_no_docker(monkeypatch):
     for path in (automatic.CONFIG, automatic.STATE, automatic.AGENT):
         if os.path.exists(path):
             os.remove(path)
+    # The apps open on this Mac are real. No test may quit or open one: a test
+    # that needs to replaces these itself.
+    from epura import macapps
+
+    def real_app(*a, **k):
+        raise AssertionError("a test tried to quit or open a real app")
+    monkeypatch.setattr(macapps, "quit_app", real_app)
+    monkeypatch.setattr(macapps, "open_app", real_app)
+

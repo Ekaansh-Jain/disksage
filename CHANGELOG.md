@@ -4,6 +4,45 @@ Notable changes to epura. The format follows [Keep a Changelog](https://keepacha
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
+### Added
+
+- Install the terminal command with `pip install epura`. The old package, `disksage`, now installs Epura.
+- Agents, a new screen in the Mac app: which Claude Code and Codex sessions work, wait for you or have finished, what changed in their folders line by line, and whether that's committed and pushed. It warns when two work in one folder.
+- Keep what agents delete, off until you turn it on: before an agent's command deletes files or throws away changes, Epura copies them, and Put Back returns them for a week.
+- Remove the copies of projects (Git worktrees) agents left behind. Only ones with nothing to lose can go.
+- Overview explains Memory, Heat and Battery as well as Storage: the last hour, which app, agent or command is behind it, and what to do about it. Battery shows how much time each one costs you.
+- Stop a test run, build or dev server from Heat or Battery. It asks first, works like Control-C, and never forces.
+- Park several apps at once. Each is checked again before it's asked to quit.
+- Memory, a new screen in the Mac app: see what memory each app holds, helpers included, quit big apps you aren't using, and reopen them later. Nothing is ever forced to quit. Apps in use, or that can't be checked, are refused, and a browser is offered only in the cases where its tabs were tested to come back.
+
+### Changed
+
+- `epura` in the terminal is redesigned, and it's for storage only. It opens with what can go safely and a bar of your disk, uses the app's words and colors (Safe to remove, Check first), and offers to clean just the safe things with one key.
+- The terminal's checklist fills the window: tick a whole group from its heading, find with `/`, show an item in Finder with `o`, see the running total at the top and what will happen to the highlighted item at the bottom.
+- Before anything is cleaned, the terminal says what is deleted now and what goes to the Trash. Afterwards it says how much free space went up, and what's still in the Trash.
+- `epura -h` shows the same short guide as `epura help`.
+- Every list in the Mac app looks and works the same way: one card, the same rows, the same highlight.
+- Every button, card and row in the Mac app answers the pointer.
+- Less on each screen, with everything still there: Overview says what can go instead of repeating the free space, details have one row of buttons, and Downloads names how many files wait for each folder.
+- The first time it opens, the Mac app says what it does and that macOS will ask about your folders, before it scans anything.
+- History is one list in plain words. Clean-ups of Downloads on the same day are one line, a click shows what was in it, and the weekly chart is behind By Week.
+- Rescan is a button with its name on it, and says when it's scanning.
+- The Mac app's screens are arranged like the window on the website, with everything they could do before. Text and rows are larger, the chosen place in the sidebar is blue, and an item's details fill the right side instead of floating in a card.
+- AI Models, Venvs & Packages, Projects and Docker & Tools open with one line that says how much is there.
+- Copies of one AI model have the same colors in every app that keeps it, marked as an extra copy or the one that stays. Share One Copy does all of them at once; right-click an extra copy to do just that one.
+- Overview's Make Room is one list, what's safe first. Its two sides end level.
+- Downloads shows a few of the files it would sort, and Clear Out says it has duplicates and old installers.
+
+### Fixed
+
+- `epura grew --json` prints `null` instead of a sentence when there is nothing to compare with yet.
+- Names with [brackets] are shown whole in the terminal.
+- The window opens where you left it, without jumping, and comes back into view if that display is gone.
+- Closing the window while Epura is still working asks once, and Keep Going brings the window back.
+- Quitting stops scans at once instead of letting them finish unseen.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added

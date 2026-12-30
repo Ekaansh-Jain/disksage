@@ -4,8 +4,8 @@
 set -eu
 
 main() {
-  version=0.8.0
-  sum=4bc93794e56d6a41c6abbf41ab744ef7c395c87d37c738eedfc3e6afddcc39d4
+  version=0.9.0
+  sum=55e57558876127bb3ed078a2b8ce816a8a78e95c0ec120ac03905d24f03976dd
   url=https://github.com/Ekaansh-Jain/epura/releases/download/macos-$version/Epura-$version-arm64.dmg
   folder=${EPURA_FOLDER:-/Applications}
 

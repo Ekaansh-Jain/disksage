@@ -40,13 +40,13 @@ if (!matchMedia('(prefers-reduced-motion:reduce)').matches) for (const icon of d
   new IntersectionObserver((seen, io) => {
     if (!seen.some(e => e.isIntersecting)) return; io.disconnect();
     img.decode().catch(() => {}).then(() => {
-      const c = document.createElement('canvas'), dpr = Math.min(3, devicePixelRatio || 1), T = 3.4, size = icon.offsetHeight * .66; let t = -.9, last = 0;   // once the page has risen into place
+      const c = document.createElement('canvas'), dpr = Math.min(3, devicePixelRatio || 1), T = 1.7, size = icon.offsetHeight * .66; let t = -.25, last = 0;   // once the page has risen into place
       c.className = 'air'; c.width = 300 * dpr; c.height = 330 * dpr; icon.append(c); const f = Feather(c, img, dpr);
       const step = now => {
         t += last ? Math.min(.05, (now - last) / 1000) : 0; last = now;
-        if (t > T + 1.6) { img.style.visibility = ''; c.remove(); return; }
-        const o = Feather.fall(Math.max(0, t), T, {drop: 2.9, swings: 1.85});
-        f.draw({...o, x: 150 + o.x * size * 1.15, y: 260 + o.y * size, size: size * (1 + .45 * o.near), alpha: Math.min(1, Math.max(0, t * 2.5))}); requestAnimationFrame(step);
+        if (t > T + 1.2) { img.style.visibility = ''; c.remove(); return; }
+        const o = Feather.fall(Math.max(0, t), T, {drop: 2.7, swings: 1.2});
+        f.draw({...o, x: 150 + o.x * size * 1.15, y: 260 + o.y * size, size: size * (1 + .45 * o.near), alpha: Math.min(1, Math.max(0, t * 4))}); requestAnimationFrame(step);
       };
       requestAnimationFrame(step);
     });

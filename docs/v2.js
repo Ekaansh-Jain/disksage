@@ -191,7 +191,6 @@ const shell = window.EpuraShell = Epura($('#shell'), {onuse: () => { using = tru
 const TRY = ['epura', '<Enter>'];
 const turnTo = (n, by) => { face = n; document.documentElement.classList.toggle('term', !!n); for (const g of $$('.faces')) [...g.children].forEach((b, i) => b.setAttribute('aria-pressed', i === n)); if (n && !using && by !== 'tour') (shell.pace = .3, shell.play(TRY, .4).then(() => setTimeout(() => shell.pace = 1, 900))); for (const c of stops) { c.el.classList.remove('on', 'done'); c.last = -1; c.up = false; } scale(); measure(); };
 for (const g of $$('.faces')) [...g.children].forEach((b, i) => b.onclick = () => turnTo(i, g.dataset.by));
-$('#useterm').onclick = () => { turnTo(1); $('.stage').scrollIntoView({behavior: calm ? 'auto' : 'smooth', block: 'center'}); };
 
 // ---------- The tour: seven features down the page, each with its own picture. The page scrolls by itself and nothing gets in its way;
 // the pictures follow it: windows swing in, files fly to their folders, three copies slide into one.

@@ -28,7 +28,7 @@ const bot = `<svg class="bot" viewBox="0 0 28 28" aria-hidden="true"><rect x="1"
 const codex = `<svg class="bot" viewBox="0 0 28 28" aria-hidden="true"><rect x="1" y="1" width="26" height="26" rx="7" fill="#e9ebef"/><path d="M9 10l4 4-4 4M15 18h5" fill="none" stroke="#15161a" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 // ---------- The app's window. Each one is its own Mac: what you do in one doesn't show in another.
 let made = 0;
-const Mac = (win, {tour = false, wheel, parts} = {}) => { const $ = (s, r = win) => r.querySelector(s), $$ = (s, r = win) => [...r.querySelectorAll(s)], uid = 'w' + ++made;
+const Mac = (win, {wheel, parts} = {}) => { const $ = (s, r = win) => r.querySelector(s), $$ = (s, r = win) => [...r.querySelectorAll(s)], uid = 'w' + ++made;
 html(win, '<div class="side"><i class="lights"></i><div role="tablist" aria-orientation="vertical" aria-label="Look around Epura" data-x="tabs"></div></div><div class="panes" data-x="panes"></div>');
 // What each screen has freed so far, and where on the disk that was
 const freed = {clean: 0, models: 0, press: 0, projects: 0, venvs: 0, tools: 0, apps: 0, downloads: 0};
@@ -101,12 +101,11 @@ for (const n in lists) { const l = lists[n]; screens[n] = `<div class="title"><h
 const groups = [['', ['Overview', 'Agents', 'Disk Map']], ['Make Room', ['Clean Up', 'Downloads', 'Apps', 'Compress']], ['Developer', ['AI Models', 'Venvs & Packages', 'Projects', 'Docker & Tools']], ['', ['History']]], names = groups.flatMap(g => g[1]), mark = ['Overview', 'Disk Map', 'Clean Up', 'Downloads', 'Apps', 'Compress', 'AI Models', 'Venvs & Packages', 'Projects', 'Docker & Tools', 'History', 'Agents'];
 html($('[data-x=tabs]'), groups.map(([t, l], g) => (t ? `<h6>${t}</h6>` : g ? '<h6 aria-hidden="true"></h6>' : '') + l.map(n => { const i = names.indexOf(n); return `<button type="button" role="tab" id="${uid}t${i}" aria-controls="${uid}p${i}">${icon('s' + mark.indexOf(n), 'si')}<span>${n}</span><b></b></button>`; }).join('')).join(''));
 html($('[data-x=panes]'), names.map((n, i) => `<div class="pane" data-name="${n}" role="tabpanel" id="${uid}p${i}" aria-labelledby="${uid}t${i}">${screens[n]}</div>`).join(''));
-const tabs = $$('[data-x=tabs] button'), panes = $$('.pane'), pane = n => panes[names.indexOf(n)]; let open_ = 0, touring = tour && !calm, near = false;
+const tabs = $$('[data-x=tabs] button'), panes = $$('.pane'), pane = n => panes[names.indexOf(n)]; let open_ = 0;
 const turn = i => { open_ = i; tabs.forEach((t, q) => { t.setAttribute('aria-selected', q === i); t.tabIndex = q === i ? 0 : -1; }); panes.forEach((p, q) => p.classList.toggle('on', q === i)); const t = tabs[i], r = $('[data-x=tabs]'); if (r.scrollWidth > r.clientWidth + 2) r.scrollTo({left: t.offsetLeft - r.clientWidth / 2 + t.offsetWidth / 2, behavior: calm ? 'auto' : 'smooth'}); };
 tabs.forEach((t, i) => { t.onclick = () => turn(i); t.onkeydown = e => { const d = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1}[e.key]; if (d) { e.preventDefault(); turn((i + d + tabs.length) % tabs.length); tabs[open_].focus(); } }; });
-turn(0); for (const e of ['pointerdown', 'keydown']) win.addEventListener(e, () => touring = false); win.addEventListener('click', e => { if (e.isTrusted) win.classList.add('opened'); });
-if (tour) { const stops = ['Overview', 'Disk Map', 'Clean Up', 'Downloads', 'Agents', 'Apps', 'AI Models'].map(n => names.indexOf(n)); let i = 0; setInterval(() => { if (touring && near && !document.hidden) turn(stops[i = (i + 1) % stops.length]); }, 4800); }
-new IntersectionObserver(l => near = l[0].isIntersecting, {threshold: .3}).observe(win);
+turn(0); win.addEventListener('click', e => { if (e.isTrusted) win.classList.add('opened'); });
+
 
 // ---------- One disk, shared by every screen
 const left = {'Clean Up': () => 30.8, Compress: () => 8 - freed.press, Downloads: () => 3.2 - freed.downloads, 'AI Models': () => 45 - freed.models, 'Venvs & Packages': () => 7.2 - freed.venvs, Projects: () => 14 - freed.projects, 'Docker & Tools': () => 18.9 - freed.tools}, log = [['Shared one AI model', 'Monday', 13], ['Moved 3 projects’ build files', '18 December', 9.4], ['Cleaned caches', '12 December', 21], ['Compressed apps and tools', '4 December', 6]].map(([title, when, size]) => ({title, when, size}));
@@ -185,7 +184,7 @@ for (const b of $$('[data-go]')) b.onclick = () => { const [n, m] = b.dataset.go
 refresh();
 return {win, pane, log, room, open: n => turn(names.indexOf(n))};
 };
-const main = Mac($('#window'), {tour: true, wheel: $('#wheel'), parts: $('#parts')});
+const main = Mac($('#window'), {wheel: $('#wheel'), parts: $('#parts')});
 
 // ---------- App or Terminal: one choice for the whole page
 const shell = window.EpuraShell = Epura($('#shell'), {onuse: () => { using = true; }}); let using = false, face = 0;

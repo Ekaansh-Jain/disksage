@@ -103,7 +103,7 @@ html($('[data-x=panes]'), names.map((n, i) => `<div class="pane" data-name="${n}
 const tabs = $$('[data-x=tabs] button'), panes = $$('.pane'), pane = n => panes[names.indexOf(n)]; let open_ = 0, touring = tour && !calm, near = false;
 const turn = i => { open_ = i; tabs.forEach((t, q) => { t.setAttribute('aria-selected', q === i); t.tabIndex = q === i ? 0 : -1; }); panes.forEach((p, q) => p.classList.toggle('on', q === i)); const t = tabs[i], r = $('[data-x=tabs]'); if (r.scrollWidth > r.clientWidth + 2) r.scrollTo({left: t.offsetLeft - r.clientWidth / 2 + t.offsetWidth / 2, behavior: calm ? 'auto' : 'smooth'}); };
 tabs.forEach((t, i) => { t.onclick = () => turn(i); t.onkeydown = e => { const d = {ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1}[e.key]; if (d) { e.preventDefault(); turn((i + d + tabs.length) % tabs.length); tabs[open_].focus(); } }; });
-turn(0); for (const e of ['pointerdown', 'keydown']) win.addEventListener(e, () => touring = false);
+turn(0); for (const e of ['pointerdown', 'keydown']) win.addEventListener(e, () => touring = false); win.addEventListener('click', e => { if (e.isTrusted) win.classList.add('opened'); });
 if (tour) { const stops = ['Overview', 'Disk Map', 'Clean Up', 'Downloads', 'Agents', 'Apps', 'AI Models'].map(n => names.indexOf(n)); let i = 0; setInterval(() => { if (touring && near && !document.hidden) turn(stops[i = (i + 1) % stops.length]); }, 4800); }
 new IntersectionObserver(l => near = l[0].isIntersecting, {threshold: .3}).observe(win);
 

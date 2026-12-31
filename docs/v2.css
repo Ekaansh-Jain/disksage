@@ -206,3 +206,6 @@ main>.ask{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,7fr);gap:6vw
 .copy span{grid-area:2/1}.copy em{grid-row:3}.copy .shared{opacity:0;color:#fff}@media(min-width:1061px){:is(.left_,.right_) .half_{display:inline-block}}@media(max-width:760px){.tour .rise{--w:calc(100vw - 32px)}.copy em{grid-row:1/3}}
 @media(max-width:760px){.press .size{top:22px;translate:0;font-size:36px}.tiles svg{top:auto;bottom:16px;margin:0}.press em{top:32px}}
 @media(min-width:761px){.tour article{min-height:min(100vh,1040px)}.tour .rise{min-height:min(108vh,1100px)}.term .tour>article:not(.left_,.right_){--w:min(1180px,86vw,calc((100vh - 340px)*1.66));justify-content:center;padding-top:110px}.term .back_ h3{font-size:clamp(34px,min(4.3vw,7.2vh),68px)}}
+/* On a phone, nothing in the window or the terminal takes a swipe from the page. The window is short until it's tapped, then as tall as what's in it */
+@media(max-width:760px){#window .pane{overflow:hidden;overflow:clip}#shell .screen{overflow:hidden}#window{overflow:clip}#window::after{content:"";position:absolute;z-index:3;inset:auto 0 0;height:90px;pointer-events:none;background:linear-gradient(transparent,rgb(24 25 28/.96))}#window.opened::after{display:none}
+#window.opened{height:auto;min-height:680px}#window.opened .pane.on{position:relative;min-height:596px}.make input{touch-action:pan-y}}
